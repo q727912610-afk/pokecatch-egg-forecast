@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.18
+// @version      1.2.19
 // @description  孵蛋预测、游走重开与地下通道收获预览
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -262,7 +262,6 @@
     }
 
     function mountRoamer(controls) {
-        controls.append(element('p', '等待战斗界面加载…', 'muted'));
         const BUTTON_ID = 'pokecatch-roamer-restart';
         const ESCAPE_MESSAGES = {
             'zh-Hans': ['糟糕！{mon}挣脱了！它还在附近徘徊……'],
@@ -310,7 +309,8 @@
         }
 
         function matchesMessage(templates, name, message) {
-            const variants = templates[document.documentElement.lang] ?? templates.en;
+            // Untranslated game messages can still be displayed in French or English.
+            const variants = [...(templates[document.documentElement.lang] ?? []), ...templates.fr, ...templates.en];
             return variants.some(template => normalize(template.replace('{mon}', () => name)) === message);
         }
 
@@ -320,8 +320,12 @@
             return match ? Number(match[1]) : null;
         }
 
-        function battleSpecies(adventure, save) {
-            const enemy = adventure.querySelector('#enemy-slot .enemy');
+        function battleEnemy(adventure) {
+            return adventure?.querySelector('#enemy-slot .enemy.in-ball[data-uid]:not(.fxclone)')
+                ?? adventure?.querySelector('#enemy-slot .enemy[data-uid]:not(.fxclone)');
+        }
+
+        function battleSpecies(enemy, save) {
             if (!enemy) return null;
             const species = spriteSpecies(enemy.querySelector('.wrap img'));
             if (species !== null) return species;
@@ -344,20 +348,20 @@
 
             mapTrigger.click();
             const map = document.querySelector('#screen-map.active #map-root');
-            const current = map?.querySelector('button.mp-row.current.sel[data-ch]');
+            const current = map?.querySelector('button.mp-row.current[data-ch]');
             const matches = Array.from(map?.querySelectorAll('button.mp-row.rm-here[data-ch]') ?? [])
                 .map(row => ({ row, id: spriteSpecies(row.querySelector('.bd .mp-ev img')) }))
                 .filter(({row, id}) => {
-                    if (target.id !== null) return id === target.id;
-                    // The game can crop a combat sprite into a data URL, losing its filename.
+                    if (target.id !== null && id !== null) return id === target.id;
+                    // A localized map label also works when a sprite has no usable URL.
                     const label = row.querySelector('.rm-pill')?.getAttribute('title') ?? '';
-                    return id !== null && matchesMessage(MAP_LABELS, target.name, normalize(label));
+                    return matchesMessage(MAP_LABELS, target.name, normalize(label));
                 });
             const destination = matches.length === 1 ? matches[0].row : null;
             const chapter = destination?.dataset.ch;
             let result = 'unavailable';
             if (current && chapter && /^\d+$/.test(chapter)) {
-                target.id = matches[0].id;
+                target.id ??= matches[0].id;
                 const sameChapter = chapter === current.dataset.ch;
                 if (sameChapter && !retryIfHere) {
                     result = 'here';
@@ -385,11 +389,6 @@
         }
 
         function mount() {
-            const adventure = document.getElementById('screen-adventure');
-            const log = adventure?.querySelector('#battle-log');
-            if (!log) return false;
-            if (controls.querySelector('#' + BUTTON_ID)) return true;
-
             const toggle = document.createElement('button');
             toggle.id = BUTTON_ID;
             toggle.type = 'button';
@@ -402,7 +401,10 @@
 
             let enabled = false;
             let target = null;
-            let lastLog = normalize(log.textContent);
+            let log = null;
+            let lastLog = '';
+            let lastLogName = null;
+            let lastFailedUid = null;
             let lastSaveText;
             let snapshot = null;
             let missedCount = 0;
@@ -433,53 +435,65 @@
                 showToggle(`已捕捉：${name}`);
             }
 
-            function navigate(retryIfHere) {
-                const result = navigateToRoamer(adventure, target, retryIfHere);
-                if (result === 'unavailable') {
-                    showToggle(`${target.name}：位置待核对`);
-                    return;
-                }
-                const status = result === 'moved' ? '已换章' : result === 'restarted' ? '已重开' : '追踪中';
-                showToggle(`${status}：${target.name}`);
-            }
-
             function checkLocation() {
-                if (target?.id == null || document.hidden || !adventure.classList.contains('active')) return;
+                const adventure = document.getElementById('screen-adventure');
+                if (!target || document.hidden || !adventure?.classList.contains('active')) return;
 
                 const save = readSave();
                 if (Array.isArray(save?.roam?.caught) && save.roam.caught.includes(target.id)) {
                     finishCapture();
                     return;
                 }
-                const chapter = savedRoamerChapter(save, target.id);
-                if (chapter === null || chapter === target.lastSavedChapter) return;
-
-                const state = save.adv;
-                if (!Number.isSafeInteger(state?.chapter) || state.zone || state.league || state.tower || state.event
-                    || battleSpecies(adventure, save) === target.id || adventure.querySelector('#enemy-slot .enemy.in-ball')
+                const state = save?.adv;
+                if (state?.zone || state?.league || state?.tower || state?.event
                     || document.querySelector('#modal-root.open')) return;
 
-                target.lastSavedChapter = chapter;
-                if (chapter !== state.chapter) navigate(false);
+                const now = Date.now();
+                if (target.restartUntil && now >= target.restartUntil) {
+                    target.restartUntil = 0;
+                    showToggle(`${target.name}：尚未重开`);
+                }
+                if (now < target.nextAttemptAt) return;
+
+                const retryIfHere = target.restartUntil > 0;
+                const enemy = battleEnemy(adventure);
+                if (enemy?.classList.contains('in-ball') && (!retryIfHere || enemy.dataset.uid !== target.failedUid)) return;
+                const chapter = savedRoamerChapter(save, target.id);
+                if (!retryIfHere) {
+                    if (!Number.isSafeInteger(state?.chapter) || chapter === null || chapter === state.chapter
+                        || chapter === target.lastSavedChapter || battleSpecies(enemy, save) === target.id) return;
+                    if (chapter !== target.moveChapter) {
+                        target.moveChapter = chapter;
+                        target.moveAttempts = 0;
+                    }
+                    if (target.moveAttempts >= 3) return;
+                    target.moveAttempts++;
+                }
+
+                target.nextAttemptAt = now + 2000;
+                const result = navigateToRoamer(adventure, target, retryIfHere);
+                if (result === 'unavailable') {
+                    showToggle(`${target.name}：位置待核对`);
+                    return;
+                }
+                target.restartUntil = 0;
+                target.lastSavedChapter = savedRoamerChapter(readSave(), target.id);
+                const status = result === 'moved' ? '已换章' : result === 'restarted' ? '已重开' : '追踪中';
+                showToggle(`${status}：${target.name}`);
             }
 
-            toggle.addEventListener('click', () => {
-                enabled = !enabled;
-                target = null;
-                missedCount = 0;
-                lastLog = normalize(log.textContent);
-                showToggle();
-            });
-            showToggle();
-            setInterval(checkLocation, 1000);
-
-            new MutationObserver(() => {
-                const message = normalize(log.textContent);
-                if (message === lastLog) return;
+            function readLog() {
+                if (!log) return;
+                // With reduced capture animations, the game appends a probability to the same log line.
+                const message = normalize(log.textContent).replace(/\s*\(\d+\s*%\)$/, '');
+                const nameNode = log.querySelector('b');
+                if (message === lastLog && nameNode === lastLogName) return;
                 lastLog = message;
-                if (!enabled || document.hidden || !adventure.classList.contains('active')) return;
+                lastLogName = nameNode;
+                const adventure = document.getElementById('screen-adventure');
+                if (!enabled || document.hidden || !adventure?.classList.contains('active')) return;
 
-                const name = log.querySelector('b')?.textContent.trim();
+                const name = nameNode?.textContent.trim();
                 if (!name) return;
                 if (target?.name === name && matchesMessage(CAPTURE_MESSAGES, name, message)) {
                     finishCapture();
@@ -488,23 +502,51 @@
                 if (!matchesMessage(ESCAPE_MESSAGES, name, message)) return;
 
                 const save = readSave();
-                const id = battleSpecies(adventure, save);
+                const enemy = battleEnemy(adventure);
+                const failedUid = enemy?.dataset.uid ?? null;
+                if (failedUid ? failedUid === lastFailedUid : target?.restartUntil && target.name === name) return;
+                const id = battleSpecies(enemy, save);
                 if (Array.isArray(save?.roam?.caught) && save.roam.caught.includes(id)) return;
 
+                lastFailedUid = failedUid;
                 missedCount += 1;
-                target = { id, name, lastSavedChapter: savedRoamerChapter(save, id) };
-                navigate(true);
-                target.lastSavedChapter = savedRoamerChapter(readSave(), target.id);
-            }).observe(log, { childList: true, subtree: true, characterData: true });
-            return true;
+                target = { id, name, failedUid, restartUntil: Date.now() + 15000, nextAttemptAt: 0 };
+                showToggle(`${name}：准备重开`);
+                checkLocation();
+            }
+
+            const observer = new MutationObserver(readLog);
+            function bindLog() {
+                const next = document.querySelector('#screen-adventure #battle-log');
+                if (next === log) return;
+                observer.disconnect();
+                log = next;
+                if (log) {
+                    readLog();
+                    observer.observe(log, { childList: true, subtree: true, characterData: true });
+                }
+            }
+
+            toggle.addEventListener('click', () => {
+                const nextEnabled = !enabled;
+                enabled = false;
+                target = null;
+                missedCount = 0;
+                lastFailedUid = null;
+                bindLog();
+                readLog();
+                enabled = nextEnabled;
+                showToggle();
+            });
+            showToggle();
+            setInterval(() => {
+                if (!enabled) return;
+                bindLog();
+                checkLocation();
+            }, 1000);
         }
 
-        if (!mount()) {
-            const waitForAdventure = new MutationObserver(() => {
-                if (mount()) waitForAdventure.disconnect();
-            });
-            waitForAdventure.observe(document.documentElement, { childList: true, subtree: true });
-        }
+        mount();
     }
 
     // Simplified Chinese labels from the game’s Underground tables and language pack.
