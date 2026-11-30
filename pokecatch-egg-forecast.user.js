@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.23
+// @version      1.2.24
 // @description  孵蛋预测、指定神兽捕获、特殊获取与地下通道收获预览
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -875,7 +875,7 @@
             skies: ['blizzard'], climate: {blizzard: 6, snow: 2}},
         {id: 47901, name: '加热洛托姆', region: 'sinnoh', chapter: 65, once: 'rotom-heat', place: '227号道路',
             skies: ['ash', 'sun'], climate: {ash: 3, sun: .5}},
-        {name: '牙牙的断牙', region: 'unova', chapter: 72, once: 'axew-nest', place: '吹寄洞穴', item: 'axew-fang'},
+        {id: 610, name: '牙牙任务', region: 'unova', chapter: 72, once: 'axew-nest', place: '吹寄洞穴', item: 'axew-fang'},
         {id: 349, name: '丑丑鱼（丰缘）', region: 'hoenn', daily: 'hoenn'},
         {id: 349, name: '丑丑鱼（神奥）', region: 'sinnoh', daily: 'sinnoh'},
         ...[...HONEY_BURMY_FORMS, [415, '三蜜蜂'], [420, '樱花宝'], [265, '刺尾虫'],
@@ -999,7 +999,7 @@
     function specialAvailability(target, save, now) {
         if (!save?.adv) return {reason: '找不到冒险存档'};
         const acquired = target.item
-            ? save.adv.gifts?.[target.once] || specialItemCount(save, target) >= 10
+            ? save.adv.gifts?.[target.once]
             : wasCaptured(save, target.id) || (target.once && save.adv.gifts?.[target.once]);
         if (acquired) return {acquired: true};
 
@@ -1010,6 +1010,12 @@
                 return {reason: `今日热点可遇到${HONEY_BURMY_FORMS.get(burmyId)}`, place};
             }
             destination = {...target, site, chapter, place};
+        }
+        if (target.item && specialItemCount(save, target) >= 10) {
+            if (save.adv.capture?.on === false) return {reason: '已集齐断牙，请先开启游戏的自动捕捉'};
+            // A newly generated route contains the den encounter once the required fangs are held.
+            const {item, ...encounter} = target;
+            destination = encounter;
         }
         const {chapter, place} = destination;
         if (!Number.isSafeInteger(save.adv.unlocked) || chapter > save.adv.unlocked) {
@@ -1097,8 +1103,11 @@
             const {save, now} = inspect();
             for (const target of SPECIAL_TARGETS) {
                 const result = specialAvailability(target, save, now);
-                const count = target.item && !result.acquired ? ` · ${specialItemCount(save, target)}/10` : '';
-                const detail = result.acquired ? '已获取' : result.reason ?? '可尝试';
+                const count = target.item && !result.acquired ? ` · 断牙 ${specialItemCount(save, target)}/10` : '';
+                const available = target.item && result.destination
+                    ? (result.destination.item ? '继续收集断牙' : '可以捕捉巢穴牙牙')
+                    : '可尝试';
+                const detail = result.acquired ? '已获取' : result.reason ?? available;
                 const row = element('div', undefined, 'special-target');
                 row.append(element('span', [target.name + count, result.place ?? target.place, detail].filter(Boolean).join(' · ')));
                 if (result.destination) {
@@ -1145,7 +1154,7 @@
             const {save, now} = inspect();
             const result = specialAvailability(active, save, now);
             if (result.acquired) {
-                stop(active.item ? '断牙收集完成。集齐后可重开吹寄洞穴章节触发牙牙巢穴。' : `已获取${active.name}，自动重开已停止。`);
+                stop(active.item ? '巢穴牙牙已捕获，任务完成。' : `已获取${active.name}，自动重开已停止。`);
                 return;
             }
             if (result.reason) {
@@ -1177,9 +1186,9 @@
                     return;
                 }
                 const upcoming = state.nodes.some((node, index) => index >= state.node && specialNodeMatches(node, target));
-                const battling = target.id != null && state.battle?.enemies?.some(enemy => enemy?.id === target.id);
+                const battling = !target.item && target.id != null && state.battle?.enemies?.some(enemy => enemy?.id === target.id);
                 if (upcoming || battling) {
-                    const detail = target.daily ? '正在跑今日热点' : target.item ? '这趟有断牙，等待拾取' : '这趟有洛托姆，等待捕获';
+                    const detail = target.daily ? '正在跑今日热点' : target.item ? '这趟有断牙，等待拾取' : `这趟有${active.item ? '巢穴牙牙' : '洛托姆'}，等待捕获`;
                     const message = `${target.name} · ${detail}（已换章或重开 ${rounds} 次）`;
                     if (status.textContent !== message) status.textContent = message;
                     return;
