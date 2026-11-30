@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.22
+// @version      1.2.23
 // @description  孵蛋预测、指定神兽捕获、特殊获取与地下通道收获预览
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -859,6 +859,11 @@
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
     const SPECIAL_BUILDS = new Set(['355cbfe644']);
+    const HONEY_BURMY_FORMS = new Map([
+        [412, '结草儿（草木蓑衣）'],
+        [41201, '结草儿（砂土蓑衣）'],
+        [41202, '结草儿（垃圾蓑衣）'],
+    ]);
     const SPECIAL_TARGETS = [
         {id: 479, name: '普通洛托姆', region: 'sinnoh', chapter: 49, once: 'rotom-tv', timing: 'night', place: '森之洋馆'},
         {id: 47904, name: '旋转洛托姆', region: 'sinnoh', chapter: 49, once: 'rotom-fan', place: '山谷发电厂',
@@ -873,7 +878,7 @@
         {name: '牙牙的断牙', region: 'unova', chapter: 72, once: 'axew-nest', place: '吹寄洞穴', item: 'axew-fang'},
         {id: 349, name: '丑丑鱼（丰缘）', region: 'hoenn', daily: 'hoenn'},
         {id: 349, name: '丑丑鱼（神奥）', region: 'sinnoh', daily: 'sinnoh'},
-        ...[[412, '结草儿'], [415, '三蜜蜂'], [420, '樱花宝'], [265, '刺尾虫'],
+        ...[...HONEY_BURMY_FORMS, [415, '三蜜蜂'], [420, '樱花宝'], [265, '刺尾虫'],
             [190, '长尾怪手'], [214, '赫拉克罗斯'], [446, '小卡比兽']].map(([id, name]) =>
             ({id, name: '蜂蜜树 · ' + name, region: 'sinnoh', daily: 'honey'})),
     ];
@@ -896,13 +901,13 @@
         ],
         sinnoh: [['Mont Couronné|dppt:mt-coronet-1f-route-207+dppt:mt-coronet-b1f', 50, '天冠山']],
         honey: [
-            ['Route 205 (sud)', 49, '205号道路南段'], ['Route 206', 50, '206号道路'],
+            ['Route 205 (sud)', 49, '205号道路南段'], ['Route 206', 50, '206号道路', 41201],
             ['Route 208', 50, '208号道路'], ['Route 209', 51, '209号道路'],
-            ['Route 210 (sud)', 51, '210号道路南段'], ['Route 211', 53, '211号道路'],
+            ['Route 210 (sud)', 51, '210号道路南段'], ['Route 211', 53, '211号道路', 41201],
             ['Route 212 (nord)', 52, '212号道路北段'], ['Route 214', 52, '214号道路'],
             ['Route 215', 51, '215号道路'], ['Route 218', 53, '218号道路'],
             ['Pré de Floraville', 49, '花苑花田'], ['Les Éoliennes', 49, '山谷发电厂'],
-            ['Forêt Vestigion', 49, '百代森林'], ['Square Paisible', 50, '互动广场'],
+            ['Forêt Vestigion', 49, '百代森林'], ['Square Paisible', 50, '互动广场', 41202],
         ],
     };
     const HONEY_START_DAY = Date.UTC(2026, 10, 2) / 86400000;
@@ -995,13 +1000,15 @@
         if (!save?.adv) return {reason: '找不到冒险存档'};
         const acquired = target.item
             ? save.adv.gifts?.[target.once] || specialItemCount(save, target) >= 10
-            : wasCaptured(save, target.id) || (target.id === 412 && [41201, 41202].some(id => wasCaptured(save, id)))
-                || (target.once && save.adv.gifts?.[target.once]);
+            : wasCaptured(save, target.id) || (target.once && save.adv.gifts?.[target.once]);
         if (acquired) return {acquired: true};
 
         let destination = target;
         if (target.daily) {
-            const [site, chapter, place] = dailySite(target.daily, now);
+            const [site, chapter, place, burmyId = 412] = dailySite(target.daily, now);
+            if (HONEY_BURMY_FORMS.has(target.id) && target.id !== burmyId) {
+                return {reason: `今日热点可遇到${HONEY_BURMY_FORMS.get(burmyId)}`, place};
+            }
             destination = {...target, site, chapter, place};
         }
         const {chapter, place} = destination;
