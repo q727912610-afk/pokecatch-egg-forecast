@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.19
-// @description  孵蛋预测、游走重开与地下通道收获预览
+// @version      1.2.20
+// @description  孵蛋预测、指定神兽捕获与地下通道收获预览
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
 // @grant        none
@@ -20,8 +20,9 @@
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
+        ['355cbfe644', 4],
     ]);
-    const APP_BUNDLE = /^https:\/\/pokecatch-online\.pages\.dev\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
+    const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -263,6 +264,16 @@
 
     function mountRoamer(controls) {
         const BUTTON_ID = 'pokecatch-roamer-restart';
+        const ROAMERS = new Map([
+            [243, { name: '雷公', region: 'johto' }],
+            [244, { name: '炎帝', region: 'johto' }],
+            [245, { name: '水君', region: 'johto' }],
+            [380, { name: '拉帝亚斯', region: 'hoenn' }],
+            [381, { name: '拉帝欧斯', region: 'hoenn' }],
+            [481, { name: '艾姆利多', region: 'sinnoh' }],
+            [641, { name: '龙卷云', region: 'unova' }],
+            [642, { name: '雷电云', region: 'unova' }],
+        ]);
         const ESCAPE_MESSAGES = {
             'zh-Hans': ['糟糕！{mon}挣脱了！它还在附近徘徊……'],
             'zh-Hant': ['糟糕！{mon}掙脫了！它還在附近徘徊……'],
@@ -275,6 +286,11 @@
                 '이런! {mon}이 볼에서 나왔다! 아직 이 근처를 배회하고 있어…',
                 '이런! {mon}가 볼에서 나왔다! 아직 이 근처를 배회하고 있어…',
             ],
+        };
+        const FIXED_ESCAPE_MESSAGES = {
+            'zh-Hans': ['糟糕！{mon}挣脱后逃走了！'],
+            en: ["Oh no! {mon} broke free and fled!"],
+            fr: ["Oh non ! {mon} s'est libéré et s'enfuit !"],
         };
 
         const CAPTURE_MESSAGES = {
@@ -341,51 +357,144 @@
             return Number.isSafeInteger(chapter) && chapter >= 0 ? chapter : null;
         }
 
-        function navigateToRoamer(adventure, target, retryIfHere) {
+        function wasCaptured(save, id) {
+            return Boolean(save?.dex?.[id]
+                || (Array.isArray(save?.roam?.caught) && save.roam.caught.includes(id))
+                || (Array.isArray(save?.mons) && save.mons.some(mon => mon?.id === id)));
+        }
+
+        function selectMapRegion(map, region) {
+            const regionButton = Array.from(map.querySelectorAll('button.rg.open[data-rg]'))
+                .find(button => button.dataset.rg === region);
+            if (!regionButton || regionButton.disabled) return null;
+            if (!regionButton.classList.contains('active')) regionButton.click();
+            return document.querySelector('#screen-map.active #map-root');
+        }
+
+        function openMap(region) {
             const mapTrigger = ['chapter-btn', 'side-chapter']
                 .map(id => document.getElementById(id)).find(isVisible);
-            if (!mapTrigger) return 'unavailable';
+            if (!mapTrigger) return null;
 
             mapTrigger.click();
-            const map = document.querySelector('#screen-map.active #map-root');
+            let map = document.querySelector('#screen-map.active #map-root');
             const current = map?.querySelector('button.mp-row.current[data-ch]');
-            const matches = Array.from(map?.querySelectorAll('button.mp-row.rm-here[data-ch]') ?? [])
-                .map(row => ({ row, id: spriteSpecies(row.querySelector('.bd .mp-ev img')) }))
-                .filter(({row, id}) => {
-                    if (target.id !== null && id !== null) return id === target.id;
-                    // A localized map label also works when a sprite has no usable URL.
-                    const label = row.querySelector('.rm-pill')?.getAttribute('title') ?? '';
-                    return matchesMessage(MAP_LABELS, target.name, normalize(label));
-                });
-            const destination = matches.length === 1 ? matches[0].row : null;
-            const chapter = destination?.dataset.ch;
-            let result = 'unavailable';
-            if (current && chapter && /^\d+$/.test(chapter)) {
-                target.id ??= matches[0].id;
-                const sameChapter = chapter === current.dataset.ch;
-                if (sameChapter && !retryIfHere) {
-                    result = 'here';
-                } else {
-                    const selector = sameChapter
-                        ? `.ch-det button.mp-restart[data-restart="${chapter}"]`
-                        : `.ch-det button.mp-go[data-go="${chapter}"]`;
-                    let action = map.querySelector(selector);
-                    if (!isVisible(action) && isVisible(destination)) {
-                        // Selecting the row renders its details and opens the mobile drawer.
-                        destination.click();
-                        action = map.querySelector(selector);
-                    }
-                    if (isVisible(action)) {
-                        action.click();
-                        if (adventure.classList.contains('active')) return sameChapter ? 'restarted' : 'moved';
-                    }
-                }
-            }
+            if (region && map) map = selectMapRegion(map, region);
+            return map ? { map, currentChapter: current?.dataset.ch } : null;
+        }
 
+        function closeMap() {
             if (document.querySelector('#screen-map.active')) {
                 document.querySelector('#tabs [data-screen="adventure"]')?.click();
             }
-            return result;
+        }
+
+        function findRoamer(map, target) {
+            const matches = Array.from(map.querySelectorAll('button.mp-row.rm-here[data-ch]'))
+                .map(row => ({ row, id: rowSpecies(row) }))
+                .filter(({row, id}) => {
+                    if (target.id !== null && id !== null) return id === target.id;
+                    const label = row.querySelector('.rm-pill')?.getAttribute('title') ?? '';
+                    return matchesMessage(MAP_LABELS, target.name, normalize(label));
+                });
+            if (matches.length !== 1) return null;
+            target.id ??= matches[0].id;
+            return matches[0].row;
+        }
+
+        function fixedZoneRows(map) {
+            return Array.from(map.querySelectorAll('button.mp-row.lz-open:not(.lz-closed)[data-ch^="Z"]'));
+        }
+
+        function rowSpecies(row) {
+            return spriteSpecies(row.querySelector('.bd .mp-ev img'));
+        }
+
+        function rowTitle(row) {
+            const heading = row.querySelector('.t > b')?.cloneNode(true);
+            heading?.querySelector('.rm-pill')?.remove();
+            return heading?.textContent.trim() ?? '';
+        }
+
+        function chapterName(row) {
+            const number = row.querySelector('.n')?.textContent.trim();
+            return [number, rowTitle(row)].filter(Boolean).join(' · ') || `章节 ${row.dataset.ch}`;
+        }
+
+        function scanMap(save) {
+            try {
+                const initial = openMap();
+                if (!initial) return null;
+                const entries = new Map();
+                const regions = new Map(Array.from(initial.map.querySelectorAll('button.rg.open[data-rg]'),
+                    button => [button.dataset.rg, button.querySelector('.rg-top b')?.textContent.trim()]));
+                for (const [region, regionName] of regions) {
+                    const currentMap = document.querySelector('#screen-map.active #map-root');
+                    if (!currentMap) break;
+                    const map = selectMapRegion(currentMap, region);
+                    if (!map) continue;
+                    const chapters = Array.from(map.querySelectorAll('button.mp-row:not(.locked)[data-ch]'))
+                        .filter(row => /^\d+$/.test(row.dataset.ch))
+                        .map(row => ({value: row.dataset.ch, label: chapterName(row)}));
+                    for (const [id, roamer] of ROAMERS) {
+                        if (roamer.region !== region || wasCaptured(save, id)) continue;
+                        const row = findRoamer(map, { id, ...roamer });
+                        const chapter = chapters.find(item => item.value === row?.dataset.ch);
+                        if (chapter) entries.set(id, {id, ...roamer, chapters, location: chapter.label});
+                    }
+                    for (const row of fixedZoneRows(map)) {
+                        const zone = /^Z(\d+)$/.exec(row.dataset.ch);
+                        const id = rowSpecies(row);
+                        const name = rowTitle(row);
+                        if (!zone || id === null || !name || wasCaptured(save, id)) continue;
+                        const location = regionName ? `${regionName} · 固定传说区域` : '固定传说区域';
+                        entries.set(id, {id, name, region, zoneId: Number(zone[1]), location});
+                    }
+                }
+                return entries;
+            } finally {
+                closeMap();
+            }
+        }
+
+        function navigateToRoamer(adventure, target, retryIfHere, savedChapter) {
+            try {
+                const result = openMap(target.region);
+                if (!result) return 'unavailable';
+                const {map, currentChapter = String(savedChapter ?? '')} = result;
+                if (target.zoneId != null) {
+                    const row = fixedZoneRows(map).find(item =>
+                        item.dataset.ch === `Z${target.zoneId}` && rowSpecies(item) === target.id);
+                    if (!row) return 'unavailable';
+                    row.click();
+                    const action = map.querySelector(`button.mp-go[data-zone="${target.zoneId}"]:not([data-tier])`);
+                    if (!isVisible(action)) return 'unavailable';
+                    action.click();
+                    return adventure.classList.contains('active') ? 'zone' : 'unavailable';
+                }
+                const destination = target.startChapter != null
+                    ? map.querySelector(`button.mp-row:not(.locked)[data-ch="${target.startChapter}"]`)
+                    : findRoamer(map, target);
+                const chapter = destination?.dataset.ch;
+                if (!currentChapter || !chapter || !/^\d+$/.test(chapter)) return 'unavailable';
+                const sameChapter = chapter === currentChapter;
+                if (sameChapter && !retryIfHere) return 'here';
+
+                const selector = sameChapter
+                    ? `.ch-det button.mp-restart[data-restart="${chapter}"]`
+                    : `.ch-det button.mp-go[data-go="${chapter}"]`;
+                let action = map.querySelector(selector);
+                if (!isVisible(action) && isVisible(destination)) {
+                    // Selecting the row renders its details and opens the mobile drawer.
+                    destination.click();
+                    action = map.querySelector(selector);
+                }
+                if (!isVisible(action)) return 'unavailable';
+                action.click();
+                return adventure.classList.contains('active') ? (sameChapter ? 'restarted' : 'moved') : 'unavailable';
+            } finally {
+                closeMap();
+            }
         }
 
         function mount() {
@@ -397,7 +506,55 @@
             const toggleLabel = document.createElement('span');
             const missedLabel = document.createElement('small');
             toggle.append(toggleLabel, missedLabel);
-            controls.replaceChildren(toggle);
+            const settings = element('div', undefined, 'roamer-settings');
+            const species = element('select');
+            species.setAttribute('aria-label', '未捕获神兽');
+            const chapterPicker = element('select');
+            chapterPicker.setAttribute('aria-label', '起始章节');
+            const loadTargets = element('button', '读取可捕获神兽');
+            loadTargets.type = 'button';
+            const addTarget = element('button', '加入捕获队列');
+            addTarget.type = 'button';
+            const queueList = element('ol', undefined, 'roamer-queue');
+            queueList.setAttribute('aria-label', '捕获队列');
+            const queue = [];
+            let available = new Map();
+            const settingsStatus = element('p', undefined, 'muted');
+            settingsStatus.setAttribute('role', 'status');
+
+            function appendOption(select, value, label) {
+                const option = element('option', label);
+                option.value = value;
+                select.append(option);
+            }
+
+            const speciesLabel = element('label', '未捕获神兽');
+            speciesLabel.append(species);
+            const chapterLabel = element('label', '起始章节');
+            chapterLabel.append(chapterPicker);
+            settings.append(speciesLabel, chapterLabel, addTarget);
+            controls.replaceChildren(loadTargets, settingsStatus, settings, queueList, toggle);
+
+            function resetChapters() {
+                chapterPicker.replaceChildren();
+                const entry = available.get(Number(species.value));
+                chapterLabel.hidden = !entry?.chapters;
+                if (!entry?.chapters) return;
+                appendOption(chapterPicker, '', '直接跟随当前位置');
+                for (const {value, label} of entry.chapters) appendOption(chapterPicker, value, label);
+            }
+
+            function renderAvailable() {
+                const previous = species.value;
+                species.replaceChildren();
+                appendOption(species, '', '选择神兽');
+                for (const entry of available.values()) {
+                    appendOption(species, String(entry.id), `${entry.name} · ${entry.location}`);
+                }
+                if (available.has(Number(previous))) species.value = previous;
+                settings.hidden = available.size === 0;
+                resetChapters();
+            }
 
             let enabled = false;
             let target = null;
@@ -409,11 +566,59 @@
             let snapshot = null;
             let missedCount = 0;
 
+            function selectedTarget() {
+                const entry = available.get(Number(species.value));
+                if (!entry) return null;
+                const option = chapterPicker.selectedOptions[0];
+                const startChapter = option?.value ? Number(option.value) : null;
+                return { ...entry, startChapter, chapterLabel: option?.textContent ?? entry.location };
+            }
+
+            function beginTarget(entry) {
+                return { ...entry, restartPending: false, started: false, nextAttemptAt: 0 };
+            }
+
+            function removeCaptured(save) {
+                for (const id of available.keys()) {
+                    if (wasCaptured(save, id)) available.delete(id);
+                }
+                for (let i = queue.length - 1; i >= 0; i--) {
+                    if (wasCaptured(save, queue[i].id)) queue.splice(i, 1);
+                }
+            }
+
+            function renderQueue() {
+                queueList.replaceChildren();
+                queueList.hidden = queue.length === 0;
+                for (const [index, entry] of queue.entries()) {
+                    const current = enabled && entry.id === target?.id ? '正在捕获 · ' : '';
+                    const row = element('li', `${current}${entry.name} · ${entry.chapterLabel}`);
+                    const remove = element('button', '移除');
+                    remove.type = 'button';
+                    remove.disabled = enabled;
+                    remove.setAttribute('aria-label', `从队列移除${entry.name}`);
+                    remove.addEventListener('click', () => {
+                        queue.splice(index, 1);
+                        renderQueue();
+                        showToggle();
+                    });
+                    row.append(remove);
+                    queueList.append(row);
+                }
+            }
+
             function showToggle(label = '') {
-                toggleLabel.textContent = label || `游走重开：${enabled ? '开' : '关'}`;
-                missedLabel.textContent = `未捕获 ${missedCount} 次`;
+                const caption = label || (enabled ? '停止捕获' : '开始捕获');
+                if (toggleLabel.textContent !== caption) toggleLabel.textContent = caption;
+                const missed = `未捕获 ${missedCount} 次`;
+                if (missedLabel.textContent !== missed) missedLabel.textContent = missed;
                 toggle.setAttribute('aria-pressed', String(enabled));
-                toggle.title = '开启时记录游走传说未捕获次数，关闭时清零。点击切换。';
+                toggle.title = enabled ? '点击停止捕获' : '按队列顺序捕获未拥有的神兽';
+                toggle.disabled = !enabled && !queue.length && !species.value;
+                species.disabled = enabled;
+                chapterPicker.disabled = enabled || !species.value;
+                loadTargets.disabled = enabled;
+                addTarget.disabled = enabled || !species.value;
             }
 
             function readSave() {
@@ -431,53 +636,70 @@
 
             function finishCapture() {
                 const name = target.name;
-                target = null;
-                showToggle(`已捕捉：${name}`);
+                available.delete(target.id);
+                queue.shift();
+                removeCaptured(readSave());
+                target = queue.length ? beginTarget(queue[0]) : null;
+                enabled = Boolean(target);
+                renderAvailable();
+                renderQueue();
+                showToggle(target ? `已捕捉${name}，接着捕获${target.name}` : `已捕捉：${name}`);
             }
 
             function checkLocation() {
-                const adventure = document.getElementById('screen-adventure');
-                if (!target || document.hidden || !adventure?.classList.contains('active')) return;
+                if (!target || document.hidden) return;
 
                 const save = readSave();
-                if (Array.isArray(save?.roam?.caught) && save.roam.caught.includes(target.id)) {
+                if (!save) return;
+                if (wasCaptured(save, target.id)) {
                     finishCapture();
                     return;
                 }
+                const adventure = document.getElementById('screen-adventure');
+                if (!adventure?.classList.contains('active')) return;
                 const state = save?.adv;
                 if (state?.zone || state?.league || state?.tower || state?.event
                     || document.querySelector('#modal-root.open')) return;
 
                 const now = Date.now();
-                if (target.restartUntil && now >= target.restartUntil) {
-                    target.restartUntil = 0;
-                    showToggle(`${target.name}：尚未重开`);
-                }
                 if (now < target.nextAttemptAt) return;
 
-                const retryIfHere = target.restartUntil > 0;
+                const starting = target.startChapter != null;
                 const enemy = battleEnemy(adventure);
-                if (enemy?.classList.contains('in-ball') && (!retryIfHere || enemy.dataset.uid !== target.failedUid)) return;
+                if (enemy?.classList.contains('in-ball')
+                    && (!target.restartPending || enemy.dataset.uid !== target.failedUid)) return;
                 const chapter = savedRoamerChapter(save, target.id);
-                if (!retryIfHere) {
-                    if (!Number.isSafeInteger(state?.chapter) || chapter === null || chapter === state.chapter
-                        || chapter === target.lastSavedChapter || battleSpecies(enemy, save) === target.id) return;
-                    if (chapter !== target.moveChapter) {
-                        target.moveChapter = chapter;
-                        target.moveAttempts = 0;
+                if (target.zoneId == null && !target.restartPending && !starting) {
+                    if (battleSpecies(enemy, save) === target.id) {
+                        target.started = true;
+                        return;
                     }
-                    if (target.moveAttempts >= 3) return;
-                    target.moveAttempts++;
+                    if (target.started && chapter !== null && chapter === state?.chapter) {
+                        showToggle(`在本章追踪：${target.name}`);
+                        return;
+                    }
                 }
-
-                target.nextAttemptAt = now + 2000;
-                const result = navigateToRoamer(adventure, target, retryIfHere);
+                target.nextAttemptAt = now + 8000;
+                // Starting a fresh chapter run lets the game schedule an encounter that moved here mid-run.
+                const retryIfHere = target.restartPending || (target.zoneId == null && !target.started);
+                const result = navigateToRoamer(adventure, target, retryIfHere, state?.chapter);
                 if (result === 'unavailable') {
-                    showToggle(`${target.name}：位置待核对`);
+                    const waiting = target.zoneId != null || starting ? '等待区域可进入' : '位置待核对';
+                    showToggle(`${target.name}：${waiting}`);
                     return;
                 }
-                target.restartUntil = 0;
-                target.lastSavedChapter = savedRoamerChapter(readSave(), target.id);
+                target.started = true;
+                if (starting) {
+                    target.startChapter = null;
+                    target.nextAttemptAt = now + 2000;
+                    showToggle(`已到起始章节：${target.name}`);
+                    return;
+                }
+                target.restartPending = false;
+                if (result === 'zone') {
+                    showToggle(`已进入固定区域：${target.name}`);
+                    return;
+                }
                 const status = result === 'moved' ? '已换章' : result === 'restarted' ? '已重开' : '追踪中';
                 showToggle(`${status}：${target.name}`);
             }
@@ -491,26 +713,33 @@
                 lastLog = message;
                 lastLogName = nameNode;
                 const adventure = document.getElementById('screen-adventure');
-                if (!enabled || document.hidden || !adventure?.classList.contains('active')) return;
+                if (!target || document.hidden || !adventure?.classList.contains('active')) return;
 
                 const name = nameNode?.textContent.trim();
+                const fixed = target.zoneId != null;
                 if (!name) return;
-                if (target?.name === name && matchesMessage(CAPTURE_MESSAGES, name, message)) {
+                const captured = matchesMessage(CAPTURE_MESSAGES, name, message);
+                if (!captured && !matchesMessage(fixed ? FIXED_ESCAPE_MESSAGES : ESCAPE_MESSAGES, name, message)) return;
+                const save = readSave();
+                const enemy = battleEnemy(adventure);
+                const id = battleSpecies(enemy, save);
+                const matchesTarget = id === null ? target.name === name : target.id === id;
+                if (!matchesTarget) return;
+                if (captured) {
                     finishCapture();
                     return;
                 }
-                if (!matchesMessage(ESCAPE_MESSAGES, name, message)) return;
-
-                const save = readSave();
-                const enemy = battleEnemy(adventure);
                 const failedUid = enemy?.dataset.uid ?? null;
-                if (failedUid ? failedUid === lastFailedUid : target?.restartUntil && target.name === name) return;
-                const id = battleSpecies(enemy, save);
-                if (Array.isArray(save?.roam?.caught) && save.roam.caught.includes(id)) return;
+                if (failedUid ? failedUid === lastFailedUid : target.restartPending) return;
+                if (wasCaptured(save, target.id)) return;
 
                 lastFailedUid = failedUid;
                 missedCount += 1;
-                target = { id, name, failedUid, restartUntil: Date.now() + 15000, nextAttemptAt: 0 };
+                if (fixed) {
+                    showToggle(`继续挑战：${target.name}`);
+                    return;
+                }
+                Object.assign(target, {name, failedUid, startChapter: null, restartPending: true, nextAttemptAt: 0});
                 showToggle(`${name}：准备重开`);
                 checkLocation();
             }
@@ -527,6 +756,55 @@
                 }
             }
 
+            species.addEventListener('change', () => {
+                resetChapters();
+                showToggle();
+            });
+            addTarget.addEventListener('click', () => {
+                const entry = selectedTarget();
+                if (!entry) return;
+                if (wasCaptured(readSave(), entry.id)) {
+                    available.delete(entry.id);
+                    renderAvailable();
+                    showToggle();
+                    settingsStatus.textContent = `${entry.name}已捕捉，已从可选列表移除。`;
+                    return;
+                }
+                const index = queue.findIndex(item => item.id === entry.id);
+                if (index === -1) queue.push(entry);
+                else queue[index] = entry;
+                settingsStatus.textContent = `已加入${entry.name}。将按加入顺序捕获。`;
+                renderQueue();
+                showToggle();
+            });
+            loadTargets.addEventListener('click', () => {
+                const save = readSave();
+                if (!save) {
+                    settingsStatus.textContent = '未读到本地存档。';
+                    return;
+                }
+                const state = save.adv;
+                if (!document.querySelector('#screen-adventure.active')
+                    || state?.zone || state?.league || state?.tower || state?.event
+                    || document.querySelector('#modal-root.open')
+                    || battleEnemy(document.getElementById('screen-adventure'))?.classList.contains('in-ball')) {
+                    settingsStatus.textContent = '请在普通冒险章节中读取地图。';
+                    return;
+                }
+                const candidates = scanMap(save);
+                if (!candidates) {
+                    settingsStatus.textContent = '暂时无法读取章节地图。';
+                    return;
+                }
+                available = candidates;
+                removeCaptured(save);
+                renderAvailable();
+                renderQueue();
+                showToggle();
+                settingsStatus.textContent = available.size
+                    ? `${available.size} 只未捕获神兽目前可进入。选中后可加入队列。`
+                    : '当前没有可进入的未捕获神兽。';
+            });
             toggle.addEventListener('click', () => {
                 const nextEnabled = !enabled;
                 enabled = false;
@@ -535,10 +813,23 @@
                 lastFailedUid = null;
                 bindLog();
                 readLog();
-                enabled = nextEnabled;
-                showToggle();
+                if (nextEnabled) {
+                    const picked = selectedTarget();
+                    if (!queue.length && picked) queue.push(picked);
+                    removeCaptured(readSave());
+                    if (queue.length) {
+                        target = beginTarget(queue[0]);
+                        enabled = true;
+                    }
+                    renderAvailable();
+                }
+                renderQueue();
+                showToggle(target ? `捕获目标：${target.name}` : '');
+                checkLocation();
             });
+            renderAvailable();
             showToggle();
+            renderQueue();
             setInterval(() => {
                 if (!enabled) return;
                 bindLog();
@@ -766,7 +1057,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -808,6 +1099,11 @@
             [hidden] { display: none !important; }
             .plugin-menu { display: grid; gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
+            .roamer-settings { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+            .roamer-settings label { display: grid; gap: 3px; min-width: 0; }
+            .roamer-settings select { max-width: 100%; }
+            .roamer-queue { margin: 6px 0; padding-inline-start: 24px; }
+            .roamer-queue button { margin-inline-start: 6px; }
             .plugin-menu button[aria-pressed="true"] { outline: 2px solid #a9ecce; outline-offset: 2px; }
             select { color: #e5f1ee; background: #213a36; }
             .output { max-height: min(55vh, 460px); overflow: auto; }
@@ -851,7 +1147,7 @@
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
         const views = [eggView, roamerView, undergroundView];
-        const choices = ['孵蛋预测', '游走重开', '地下通道模拟'].map((label, index) => {
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
