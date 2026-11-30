@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.26
+// @version      1.2.27
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -921,6 +921,10 @@
     let honeyRound = [];
     const PARIS_DATE = new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit'});
 
+    function parisDateParts(now) {
+        return Object.fromEntries(PARIS_DATE.formatToParts(now).map(part => [part.type, part.value]));
+    }
+
     function honeyRoll(value) {
         value = Math.imul(value ^ value >>> 16, 2146121005);
         value = Math.imul(value ^ value >>> 15, 2221713035);
@@ -928,7 +932,7 @@
     }
 
     function dailySite(kind, now) {
-        const date = Object.fromEntries(PARIS_DATE.formatToParts(now).map(part => [part.type, part.value]));
+        const date = parisDateParts(now);
         const day = Date.UTC(Number(date.year), Number(date.month) - 1, Number(date.day)) / 86400000;
         const sites = DAILY_SITES[kind];
         if (kind !== 'honey' || day < HONEY_START_DAY) {
@@ -1728,8 +1732,9 @@
                 const ug = a.Underground;
                 game.load();
                 if (!ug.unlocked()) throw Error('本机存档还未解锁地下通道。');
+                if (ug.left() === 0) throw Error('今日探险次数已用完。');
                 const {ready, unknown, openSlots} = themeSlots(ug, a.CONFIG.UNDERGROUND, game.S.under);
-                if (openSlots === 0 || !ug.left()) throw Error('现在没有可出发的槽位或派遣次数。');
+                if (openSlots === 0) throw Error('当前没有空闲的探险槽位。');
                 if (!ready.length) throw Error('本机存档还没有生成空槽主题。等游戏显示主题并保存后再读取。');
                 const available = game.S.mons.filter(mon => game.DEX[mon?.id] && mon.uid && !ug.why(mon));
                 if (available.length < 3) throw Error('今天还能派遣的宝可梦不足三只。');
@@ -1825,7 +1830,7 @@
                 if (build !== UNDERGROUND_TEAM_BUILD) throw Error('此游戏构建的配队模拟尚未核对。');
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
-                const now = Math.max(Date.now(), Number(localStorage.getItem('pokecatch.clock')) || 0);
+                const now = undergroundNow();
                 const {signal} = run.controller;
                 const [response, names] = await Promise.all([
                     fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(signal),
@@ -1879,6 +1884,23 @@
                 finish(run);
             }
         });
+    }
+
+    function undergroundNow() {
+        const clock = Number(localStorage.getItem('pokecatch.clock'));
+        return Math.max(Date.now(), Number.isFinite(clock) ? clock : 0);
+    }
+
+    function undergroundAttempts(save, now) {
+        const under = save?.under;
+        const badges = save?.adv?.badges;
+        if (Array.isArray(badges) ? !badges.includes('Forêt') : !under) return null;
+        const extra = under?.extra ?? 0;
+        if (!isCounter(extra)) return null;
+        const limit = [8, 9, 10, 12][Math.min(extra, 3)];
+        const {year, month, day} = parisDateParts(now);
+        const used = under?.day === `${year}-${month}-${day}` ? under.sent : 0;
+        return isCounter(used) ? {limit, remaining: Math.max(0, limit - used)} : null;
     }
 
     function mountUnderground(view) {
@@ -1946,11 +1968,17 @@
                 const slots = save?.under?.slots;
                 if (slots != null && !Array.isArray(slots)) throw new Error('地下通道槽位格式无法识别。');
                 const active = slots?.filter(Boolean) ?? [];
+                const now = undergroundNow();
+                const attempts = undergroundAttempts(save, now);
+                if (attempts) {
+                    const message = attempts.remaining === 0 ? '今日探险次数已用完。' :
+                        `今日探险还剩 ${attempts.remaining} 次（每日共 ${attempts.limit} 次）。`;
+                    output.append(element('p', message, attempts.remaining === 0 ? 'notice' : 'muted'));
+                }
                 if (active.length === 0) {
-                    output.append(element('p', '没有已出发的探险。', 'muted'));
+                    if (attempts?.remaining !== 0) output.append(element('p', '没有已出发的探险。', 'muted'));
                     return;
                 }
-                const now = Date.now();
                 active.forEach((slot, index) => output.append(renderSlot(slot, index, now)));
                 output.append(element('p', '显示存档中的原始掉落。领取时游戏可能转换重复石板，并另行判定化石异色。', 'muted'));
             } catch (error) {
