@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.21
+// @version      1.2.22
 // @description  孵蛋预测、指定神兽捕获、特殊获取与地下通道收获预览
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -1471,18 +1471,24 @@
         const root = host.attachShadow({mode: 'open'});
         const style = element('style', `
             :host { all: initial; position: fixed; right: 14px; bottom: 14px; z-index: 2147483000;
+                bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+                display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+                max-height: calc(100vh - 28px);
+                max-height: calc(100dvh - 28px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
                 color-scheme: dark; }
             .panel { box-sizing: border-box; padding: 12px 13px; border: 1px solid #41605d;
                 width: min(420px, calc(100vw - 28px));
+                min-height: 0; overflow: auto; overscroll-behavior: contain;
                 border-radius: 12px; background: #142523; color: #e5f1ee;
                 box-shadow: 0 8px 24px #0008; font: 13px/1.55 system-ui, sans-serif; }
             .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
             button, select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid #539087; }
             button { background: #a9ecce; color: #10251e; font-weight: 650; cursor: pointer; }
             .launcher { padding: 4px 8px; font: 600 12px/1.5 system-ui, sans-serif;
-                color: #e5f1ee; background: #142523; }
+                flex: none; min-height: 36px; color: #e5f1ee; background: #142523; }
             [hidden] { display: none !important; }
-            .plugin-menu { display: grid; gap: 6px; margin-bottom: 10px; }
+            .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
             .roamer-settings { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
             .roamer-settings label { display: grid; gap: 3px; min-width: 0; }
@@ -1494,7 +1500,6 @@
             .special-target button { flex-shrink: 0; }
             .plugin-menu button[aria-pressed="true"] { outline: 2px solid #a9ecce; outline-offset: 2px; }
             select { color: #e5f1ee; background: #213a36; }
-            .output { max-height: min(55vh, 460px); overflow: auto; }
             p { margin: 6px 0; }
             details { margin: 6px 0; }
             summary { cursor: pointer; color: #a9ecce; }
@@ -1552,7 +1557,7 @@
             return choice;
         });
         panel.append(menu, ...views);
-        root.append(style, launcher, panel);
+        root.append(style, panel, launcher);
         document.body.append(host);
         mountRoamer(roamerView, automation);
         mountUnderground(undergroundView);
@@ -1561,6 +1566,7 @@
         launcher.addEventListener('click', () => {
             panel.hidden = !panel.hidden;
             launcher.setAttribute('aria-expanded', String(!panel.hidden));
+            launcher.textContent = panel.hidden ? 'pokecatch插件' : '收起插件';
         });
 
         button.addEventListener('click', () => {
@@ -1582,7 +1588,6 @@
             } finally {
                 status.append(element('p', `读取于 ${new Date().toLocaleTimeString()} · 结果不会自动更新`, 'muted'));
                 output.replaceChildren(status);
-                output.scrollTop = 0;
                 button.disabled = false;
             }
         });
