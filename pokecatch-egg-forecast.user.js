@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.24
-// @description  孵蛋预测、指定神兽捕获、特殊获取与地下通道收获预览
+// @version      1.2.25
+// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
 // @grant        none
@@ -1349,10 +1349,161 @@
         "566": "始祖小鸟",
     }));
 
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644']);
+    const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
+    const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
+    const GEODE_SCAN_LIMIT = 2000;
+    const GEODE_TYPE_NAMES = {
+        normal: '一般', fire: '火', water: '水', electric: '电', grass: '草', ice: '冰',
+        fighting: '格斗', poison: '毒', ground: '地面', flying: '飞行', psychic: '超能力',
+        bug: '虫', rock: '岩石', ghost: '幽灵', dragon: '龙', dark: '恶', steel: '钢', fairy: '妖精',
+    };
+    // Keep the game's region order and each tier's order of first occurrence in the Pokédex.
+    const GEODE_REGIONS = [
+        {name: '关都', chapter: 13, badge: 'Maître', fallbackFrom: 0, types: [
+            'bug poison normal flying electric ground fairy fire grass water fighting psychic rock steel ghost',
+            'bug poison normal flying electric ground fairy grass fighting water psychic rock steel ice ghost',
+            'grass poison fire flying water bug normal ground fairy fighting psychic rock ice ghost electric dragon',
+            'ice flying electric fire psychic',
+        ]},
+        {name: '城都', chapter: 29, badge: 'Maître Johto', types: [
+            'normal flying bug poison water electric fairy psychic grass ground fire ice',
+            'normal flying bug poison water electric psychic fairy rock grass ground steel dark ice fire fighting',
+            'grass fire water poison flying fairy electric normal psychic dark ghost steel ground bug rock fighting ice dragon',
+            'electric fire water psychic flying grass',
+        ]},
+        {name: '丰缘', chapter: 47, badge: 'Maître Hoenn', types: [
+            'dark normal bug water grass flying psychic fairy ground fighting rock steel electric poison fire ghost ice',
+            'dark normal bug water grass psychic fairy flying fighting steel rock electric poison fire ground dragon ghost ice',
+            'grass fire fighting water ground bug flying poison dark normal psychic fairy ghost steel rock electric dragon ice',
+            'rock ice steel dragon psychic water ground flying',
+        ]},
+        {name: '神奥', chapter: 64, badge: 'Maître Sinnoh', types: [
+            'normal flying bug electric grass poison water ghost dark steel psychic rock fairy ground fighting',
+            'normal flying water electric bug grass ground ghost psychic poison dark fighting ice',
+            'grass ground fire fighting water steel normal flying bug electric poison rock ghost dark psychic dragon ice fairy',
+            'psychic steel dragon water fire normal ghost dark grass',
+        ]},
+        {name: '合众', chapter: 82, badge: 'Maître Unys', types: [
+            'normal dark psychic flying electric rock fighting water bug grass poison fairy ground ghost ice steel fire',
+            'normal dark psychic flying electric rock fighting water ground bug grass poison fairy fire ghost ice steel',
+            'grass fire fighting water normal flying rock psychic ground steel bug poison dark ice electric ghost dragon',
+            'psychic fire steel fighting rock grass flying electric dragon ground ice water normal bug',
+        ]},
+    ];
+    const GEODE_ARCEUS_TYPES = [
+        'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
+        'flying', 'psychic', 'bug', 'rock', 'ghost', 'dragon', 'dark', 'steel',
+    ];
+
+    function geodePool(save) {
+        const unlocked = save?.adv?.unlocked;
+        const badges = save?.adv?.badges ?? [];
+        if (!isCounter(unlocked) || !Array.isArray(badges)) throw Error('找不到可识别的地区进度。');
+        const completed = GEODE_REGIONS.filter(region => unlocked > region.chapter || badges.includes(region.badge));
+        const regions = completed.length ? completed : GEODE_REGIONS.filter(region =>
+            region.fallbackFrom !== undefined && unlocked >= region.fallbackFrom);
+        const collection = save.fmt === 2 ? save.mz?.m : save.mons;
+        if (!Array.isArray(collection) || (save.fmt !== undefined && save.fmt !== 2)) {
+            throw Error('存档中的宝可梦列表格式无法识别。');
+        }
+        const arceus = new Set();
+        const rememberForm = mon => {
+            const id = Array.isArray(mon) ? mon[7]?.id ?? mon[1] : mon?.id;
+            const type = GEODE_ARCEUS_TYPES[id - 49301];
+            if (type) arceus.add(type);
+        };
+        collection.forEach(rememberForm);
+        save.pension?.mons?.forEach(entry => rememberForm(entry?.mon));
+        save.under?.slots?.forEach(slot => slot?.mons?.forEach(rememberForm));
+        const pools = GEODE_TIERS.map((_, tier) => {
+            const types = new Set(regions.flatMap(region => region.types[tier].split(' ')));
+            if (tier === 3) for (const type of arceus) types.add(type);
+            return [...types];
+        });
+        return {completed, regions, pools};
+    }
+
+    function geodeResult(seed, tier, number, pools) {
+        const roll = draw => hashRoll(`${seed}|geode${tier}|${number}|${draw}`);
+        let to = tier;
+        while (to < 3 && roll(to) < GEODE_UPGRADE_RATES[to]) to++;
+        const types = pools[to];
+        return {to, type: types[Math.floor(roll(9) * types.length)]};
+    }
+
+    function forecastGeodes(save) {
+        const {completed, regions, pools} = geodePool(save);
+        const {since, id} = save.trainer ?? {};
+        if (!isSeedPart(since) || !isSeedPart(id)) throw Error('找不到可识别的训练家存档。');
+        const seed = `${since}:${id}`;
+        const tiers = GEODE_TIERS.map((_, tier) => {
+            const opened = save.under?.opened?.[tier] ?? 0;
+            const stock = save.under?.geodes?.[tier] ?? 0;
+            if (!isCounter(opened) || !isCounter(stock) || !Number.isSafeInteger(opened + GEODE_SCAN_LIMIT)) {
+                throw Error('晶洞库存或开启次数格式无法识别。');
+            }
+            const next = geodeResult(seed, tier, opened, pools);
+            const upgrades = [];
+            for (let offset = 0; tier < 3 && offset < GEODE_SCAN_LIMIT && upgrades.length < 5; offset++) {
+                const result = offset === 0 ? next : geodeResult(seed, tier, opened + offset, pools);
+                if (result.to > tier) upgrades.push({...result, position: offset + 1});
+            }
+            return {opened, stock, next, upgrades};
+        });
+        return {completed, regions, tiers};
+    }
+
+    function mountGeodeForecast(view) {
+        const group = element('details');
+        const refresh = element('button', '读取晶洞预测');
+        refresh.type = 'button';
+        const output = element('div', undefined, 'output');
+        output.setAttribute('role', 'status');
+        group.append(element('summary', '晶洞预测'), refresh, output);
+        view.append(group);
+
+        const describe = ({to, type}) => `${GEODE_TIERS[to]}宝石 · ${GEODE_TYPE_NAMES[type]}属性`;
+        const upgradeText = (result, stock) => `本档第 ${result.position} 颗 · ${describe(result)}` +
+            (result.position > stock ? `（还差 ${result.position - stock} 颗库存）` : '');
+
+        refresh.addEventListener('click', () => {
+            output.replaceChildren();
+            try {
+                const {build, problem} = gameBuild();
+                if (problem) throw Error(problem);
+                if (!GEODE_FORECAST_BUILDS.has(build)) throw Error('此游戏构建的晶洞规则尚未核对。');
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (raw === null) throw Error('找不到本机游戏存档。');
+                const {completed, regions, tiers} = forecastGeodes(JSON.parse(raw));
+                const names = regions.map(region => region.name).join('、');
+                field(output, '已完成地区　', `${completed.length} / ${GEODE_REGIONS.length}` +
+                    (completed.length ? ` · ${names}` : ` · 当前使用已解锁的${names}奖池`));
+                output.append(element('p', '颗数按每档分别从当前存档往后数。开过晶洞或地区进度变化后可重新读取。', 'muted'));
+                tiers.forEach(({opened, stock, next, upgrades}, tier) => {
+                    const section = element('section');
+                    field(section, `${GEODE_TIERS[tier]}晶洞　`, `库存 ${stock} · 已开启 ${opened}`);
+                    field(section, '下一颗　', describe(next));
+                    if (tier === 3) field(section, '升档　', '已是最高档');
+                    else if (upgrades.length) field(section, '下次升档　', upgradeText(upgrades[0], stock));
+                    else field(section, '下次升档　', `未来 ${GEODE_SCAN_LIMIT} 颗内未出现`);
+                    if (upgrades.length > 1) {
+                        const more = element('details');
+                        more.append(element('summary', '更多升档预测'));
+                        for (const result of upgrades.slice(1)) more.append(element('p', upgradeText(result, stock)));
+                        section.append(more);
+                    }
+                    output.append(section);
+                });
+            } catch (error) {
+                output.append(element('p', error.message, 'notice'));
+            }
+        });
+    }
+
     function summarizeUndergroundLoot(floors, count) {
         const totals = new Map();
         const descriptions = new Map();
-        const geodeNames = ["普通晶洞","少见晶洞","稀有晶洞","传说晶洞"];
         for (const rewards of floors.slice(0, count)) {
             if (!Array.isArray(rewards)) throw new Error('逐层掉落格式无法识别。');
             for (const reward of rewards) {
@@ -1368,7 +1519,7 @@
                             descriptions.set(label, UNDERGROUND_ITEM_DESCRIPTIONS.get(id));
                         }
                         break;
-                    case 'geode': label = geodeNames[t]; break;
+                    case 'geode': label = GEODE_TIERS[t] && `${GEODE_TIERS[t]}晶洞`; break;
                     case 'plate':
                         label = (UNDERGROUND_PLATE_NAMES.get(type) ?? ('未收录石板 · ' + type)) + '（档位 ' + t + '）';
                         break;
@@ -1411,6 +1562,7 @@
         output.setAttribute('role', 'status');
         output.append(element('p', '可预览已出发探险的掉落，并模拟不同楼层召回。出发前队伍模拟尚未加入。', 'muted'));
         view.append(refresh, output);
+        mountGeodeForecast(view);
 
         function renderSlot(slot, index, now) {
             const group = element('details');
