@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.28
+// @version      1.2.29
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -1005,12 +1005,27 @@
         return Number(items?.[target.item]) || 0;
     }
 
-    function specialAvailability(target, save, now) {
+    function specialWarehouse(save) {
+        const roster = save?.fmt === 2 ? save.mz?.m : save?.mons;
+        if (!Array.isArray(roster) || (save.fmt !== undefined && save.fmt !== 2)) return null;
+        const team = new Set(save.team ?? []);
+        const ids = new Set();
+        for (const mon of roster) {
+            const compact = Array.isArray(mon);
+            const uid = compact ? mon[7]?.uid ?? mon[0] : mon?.uid;
+            const id = compact ? mon[7]?.id ?? mon[1] : mon?.id;
+            if (!team.has(uid)) ids.add(id);
+        }
+        return ids;
+    }
+
+    function specialAvailability(target, save, now, warehouse = specialWarehouse(save)) {
         if (!save?.adv) return {reason: '找不到冒险存档'};
-        const acquired = target.item
-            ? save.adv.gifts?.[target.once]
-            : wasCaptured(save, target.id) || (target.once && save.adv.gifts?.[target.once]);
-        if (acquired) return {acquired: true};
+        if (!warehouse) return {reason: '无法读取仓库'};
+        if (warehouse.has(target.id)) return {acquired: true};
+        if (target.once && save.adv.gifts?.[target.once]) {
+            return {reason: '本章的一次性遇敌事件已完成'};
+        }
 
         let destination = target;
         if (target.daily) {
@@ -1071,16 +1086,20 @@
         let scanned = false;
         let lastSaveText;
         let saveSnapshot = null;
+        let warehouse = null;
 
         function inspect() {
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (raw !== lastSaveText) {
-                    lastSaveText = raw;
                     saveSnapshot = raw ? JSON.parse(raw) : null;
+                    warehouse = specialWarehouse(saveSnapshot);
+                    lastSaveText = raw;
                 }
             } catch {
                 saveSnapshot = null;
+                warehouse = null;
+                lastSaveText = undefined;
             }
             const save = saveSnapshot;
             const wall = Date.now();
@@ -1111,14 +1130,15 @@
             }
             const {save, now} = inspect();
             for (const target of SPECIAL_TARGETS) {
-                const result = specialAvailability(target, save, now);
+                const result = specialAvailability(target, save, now, warehouse);
                 const count = target.item && !result.acquired ? ` · 断牙 ${specialItemCount(save, target)}/10` : '';
                 const available = target.item && result.destination
                     ? (result.destination.item ? '继续收集断牙' : '可以捕捉巢穴牙牙')
                     : '可尝试';
                 const detail = result.acquired ? '已获取' : result.reason ?? available;
                 const row = element('div', undefined, 'special-target');
-                row.append(element('span', [target.name + count, result.place ?? target.place, detail].filter(Boolean).join(' · ')));
+                const dexLabel = !result.acquired && Boolean(save?.dex?.[target.id]) ? '图鉴已解锁' : '';
+                row.append(element('span', [dexLabel, target.name + count, result.place ?? target.place, detail].filter(Boolean).join(' · ')));
                 if (result.destination) {
                     const button = element('button', active === target ? '运行中' : '开启');
                     button.type = 'button';
@@ -1161,7 +1181,7 @@
                 return;
             }
             const {save, now} = inspect();
-            const result = specialAvailability(active, save, now);
+            const result = specialAvailability(active, save, now, warehouse);
             if (result.acquired) {
                 stop(active.item ? '巢穴牙牙已捕获，任务完成。' : `已获取${active.name}，自动重开已停止。`);
                 return;
@@ -1174,7 +1194,7 @@
                 stop('已停止 · 今日热点已更换，请重新读取。');
                 return;
             }
-            const next = specialAvailability(active, save, now + 4000);
+            const next = specialAvailability(active, save, now + 4000, warehouse);
             if (next.reason || next.destination?.chapter !== result.destination.chapter
                 || next.destination?.site !== result.destination.site) {
                 stop('已停止 · 天气、时间或今日地点正在切换，请重新读取。');
@@ -1221,7 +1241,7 @@
                 return;
             }
             const {save, now} = inspect();
-            const result = specialAvailability(target, save, now);
+            const result = specialAvailability(target, save, now, warehouse);
             if (!supported() || !result.destination) {
                 stop('该目标当前不可获取，请重新读取条件。');
                 return;
