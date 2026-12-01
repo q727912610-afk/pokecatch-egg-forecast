@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.31
+// @version      1.2.32
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -20,28 +20,29 @@
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4],
     ]);
-    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23']);
+    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a']);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
+    const FIRST_DITTO_BUILDS = new Set(['f382fb907a']);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
         [41201, 41202], [41301, 41302], [42201, 42201], [42301, 42301],
         [47901, 47905], [48701, 48701], [49201, 49201], [49301, 49316],
         [58501, 58503], [58601, 58603], [64101, 64101], [64201, 64201],
-        [64501, 64501], [64601, 64602], [64801, 64801], [64901, 64904], [90025, 90025],
+        [64501, 64501], [64601, 64602], [64801, 64801], [64901, 64904], [90025, 90025], [90125, 90125],
     ];
     // Species for which the verified native canLay({id}) returns false.
     const NO_EGGS = new Set([
-        132, 137, 144, 145, 146, 150, 151, 233, 243, 244, 245, 249, 250, 251,
+        137, 144, 145, 146, 150, 151, 233, 243, 244, 245, 249, 250, 251,
         377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 442, 474, 479,
         480, 481, 482, 483, 484, 485, 486, 487, 488, 491, 492, 493, 494, 556,
         638, 639, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649,
         38601, 38602, 38603, 47901, 47902, 47903, 47904, 47905, 48701,
         49201, 49301, 49302, 49303, 49304, 49305, 49306, 49307, 49308, 49309,
         49310, 49311, 49312, 49313, 49314, 49315, 49316, 64101, 64201,
-        64501, 64601, 64602, 64801, 64901, 64902, 64903, 64904, 90025,
+        64501, 64601, 64602, 64801, 64901, 64902, 64903, 64904, 90025, 90125,
     ]);
     const SCAN_OPTIONS = [100, 500, 2000, 10000];
     const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -49,8 +50,9 @@
     const validFlag = value => value === undefined || [true, false, 1, 0].includes(value);
     const isSeedPart = value => (typeof value === 'string' && value.trim() !== '') || Number.isFinite(value);
 
-    function parentSlots(pension) {
+    function parentSlots(pension, build) {
         if (!Array.isArray(pension.mons)) throw Error('找不到寄养亲本列表。');
+        const firstDitto = FIRST_DITTO_BUILDS.has(build) ? pension.mons.findIndex(entry => entry?.mon?.id === DITTO) : -1;
         return pension.mons.map((entry, index) => {
             const mon = entry?.mon;
             if (!Number.isSafeInteger(mon?.id) || !RANGES.some(([min, max]) => mon.id >= min && mon.id <= max)) {
@@ -59,12 +61,13 @@
             if (!validFlag(mon.shiny) || !validFlag(mon.noEgg)) {
                 throw Error(`槽位 ${index + 1} 的亲本标记无法识别。`);
             }
-            return {slot: index + 1, id: mon.id, shiny: Boolean(mon.shiny),
-                eligible: !mon.noEgg && !NO_EGGS.has(mon.id)};
+            const pairing = mon.id === DITTO && (firstDitto === -1 || index === firstDitto);
+            return {slot: index + 1, id: mon.id, shiny: Boolean(mon.shiny), pairing,
+                eligible: !pairing && !mon.noEgg && !NO_EGGS.has(mon.id)};
         });
     }
 
-    function inspectSave(raw) {
+    function inspectSave(raw, build) {
         if (raw === null) throw Error('找不到本机游戏存档。请先进入游戏，等游戏保存一次再试。');
         let save;
         try {
@@ -90,7 +93,7 @@
         const seed = isSeedPart(trainer?.since) && isSeedPart(trainer?.id) ?
             `${trainer.since}:${trainer.id}` : null;
         return {
-            slots: parentSlots(pension),
+            slots: parentSlots(pension, build),
             next: isCounter(next) ? next : null, counterSource,
             pendingBerries: isCounter(queued) ? queued : null, eggs,
             berryStock: isCounter(save.items?.['belue-berry']) ? save.items['belue-berry'] : null,
@@ -144,7 +147,7 @@
         if (!snapshot.slots.some(parent => parent.id === DITTO)) {
             return {reason: '当前没有寄养百变怪，无法自然产蛋。'};
         }
-        if (layers.length === 0) return {reason: '当前没有可产蛋的非百变怪亲本。'};
+        if (layers.length === 0) return {reason: '当前没有可产蛋的亲本。'};
         if (snapshot.next === null) return {reason: '共享蛋号缺失或无效。'};
         if (snapshot.seed === null) return {reason: '缺少完整的训练家种子。'};
         if (snapshot.pendingBerries === null || snapshot.pendingBerries > maxQueuedBerries) {
@@ -199,7 +202,7 @@
 
     function describeParent(parent) {
         const species = parent.id === DITTO ? '百变怪 #132' : `#${parent.id}`;
-        const status = parent.id === DITTO ? '配对' : parent.eligible ? '可产蛋' : '不产蛋';
+        const status = parent.pairing ? '配对' : parent.eligible ? '可产蛋' : '不产蛋';
         return `槽 ${parent.slot} ${species}${parent.shiny ? ' ✦' : ''}（${status}）`;
     }
 
@@ -871,7 +874,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -1386,7 +1389,7 @@
         "566": "始祖小鸟",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
     const GEODE_SCAN_LIMIT = 2000;
@@ -1599,6 +1602,8 @@
             timer: 'Jt', names: '/bundle/lang-zh-Hans.c86210ae37.js'}],
         ['f0f2fa4e23', {hash: 'f0f2fa4e238c6a102fcdf47e659659cd4d8089762b831cd7cd835f6d57f2479e',
             timer: 'Jt', names: '/bundle/lang-zh-Hans.e0bebc14f0.js'}],
+        ['f382fb907a', {hash: 'f382fb907a1cda4afbd538362d45e0336243b77f0c8199fc0a0b79165bda2868',
+            timer: 'Yt', interval: 'so', names: '/bundle/lang-zh-Hans.a869b004bc.js'}],
     ]);
     const UNDERGROUND_THEME_NAMES = {
         flooded: '水淹', volcanic: '火山', crystal: '水晶', dark: '幽暗', ancient: '远古', galleries: '坑道',
@@ -1818,7 +1823,8 @@
                     const {team, from, peak, median, mean, reached150, reached200, trials} = finalists.sort(byDepth)[0];
                     results.push({bay, theme: theme.key, team: describeTeam(team), from, peak, median, mean, reached150, reached200, trials});
                 }
-                const best = results.filter(item => item.team).sort(byDepth)[0];
+                results.sort((left, right) => left.team && right.team ? byDepth(left, right) : Boolean(right.team) - Boolean(left.team));
+                const best = results[0]?.team ? results[0] : null;
                 if (!best) throw Error('当前存档没有找到可以同时上场的三人队。');
                 self.postMessage({type: 'result', best, results, unknown, available: available.length});
             } catch (error) {
@@ -1881,7 +1887,7 @@
                 if (hash !== native.hash) throw Error('战斗模块校验失败，请刷新游戏后再试。');
                 if (running !== run) return;
                 const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
-                const source = `(${runUndergroundTeamWorker})(function (a, e, ${native.timer}, uo, localStorage, document, location, Math) {\n${engine}\n});`;
+                const source = `(${runUndergroundTeamWorker})(function (a, e, ${native.timer}, ${native.interval ?? 'uo'}, localStorage, document, location, Math) {\n${engine}\n});`;
                 run.url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
                 run.worker = new Worker(run.url);
                 run.worker.onerror = () => {
@@ -1999,7 +2005,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -2308,8 +2314,8 @@
             button.disabled = true;
             const status = element('div');
             try {
-                const snapshot = inspectSave(localStorage.getItem(SAVE_KEY));
                 const {build, problem, maxQueuedBerries} = gameBuild();
+                const snapshot = inspectSave(localStorage.getItem(SAVE_KEY), build);
                 renderSnapshot(status, snapshot, problem ? null : build);
                 if (problem) throw Error(problem);
                 const limit = Number(range.value);
