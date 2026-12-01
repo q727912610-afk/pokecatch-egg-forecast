@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.29
+// @version      1.2.30
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2017,6 +2017,180 @@
         });
     }
 
+    function mountTradeBadges() {
+        const selector = '.pc-cell[data-uid], #team-mini .slot[data-uid], #team-slots .slot[data-uid]';
+        const day = 86400000;
+        let lastRaw, arrivals = new Map(), tradeState = null;
+
+        function readArrivals() {
+            const raw = localStorage.getItem(SAVE_KEY);
+            if (raw === lastRaw) return;
+            lastRaw = raw;
+            arrivals = new Map();
+            const save = JSON.parse(raw);
+            for (const mon of (save?.fmt === 2 ? save.mz?.m : save?.mons) ?? []) {
+                const packed = Array.isArray(mon);
+                const data = packed ? mon[7] : mon;
+                if (!data?.shiny) continue;
+                const uid = data.uid ?? mon[0];
+                let at = data.caughtAt;
+                if (at == null && packed && /^[0-9a-z]{8}/.test(uid) &&
+                    Number.isSafeInteger(mon[6]) && Math.abs(mon[6]) < 1e15) {
+                    at = parseInt(uid.slice(0, 8), 36) + mon[6];
+                }
+                if (typeof uid === 'string') arrivals.set(uid, Number(at) || 0);
+            }
+        }
+
+        // Read only the game's own trade-state response when it requests one.
+        const originalFetch = window.fetch;
+        if (originalFetch) {
+            let generation = 0;
+            window.fetch = function (input, ...options) {
+                const result = originalFetch.call(this, input, ...options);
+                if (/\/rest\/v1\/rpc\/trade_me(?:[?#]|$)/.test(String(input?.url ?? input))) {
+                    const request = ++generation;
+                    result.then(reply => reply.ok ? reply.clone().json() : null).then(state => {
+                        if (request !== generation) return;
+                        tradeState = Array.isArray(state?.rules) ? {
+                            wait: new Map(state.wait ?? []), known: new Set(state.known ?? []),
+                            young: state.rules.includes('young'), at: Date.now()
+                        } : null;
+                        refresh();
+                    }).catch(() => {});
+                }
+                return result;
+            };
+        }
+        document.head.append(element('style', `
+            .pc-trade-badge { position:absolute; inset:1px 0 auto; z-index:2; pointer-events:none;
+                text-align:center; container-type:inline-size; }
+            .pc-trade-badge > span { display:block; margin:auto; width:max-content; max-width:100%;
+                white-space:nowrap; color:#ffdf94; background:#211c15e8; border-radius:3px;
+                font:700 9px/1.3 system-ui,sans-serif; font-size:clamp(7px,14cqi,11px); }
+            .pc-trade-badge .compact { display:none; }
+            @container (max-width:56px) { .pc-trade-badge .long { display:none; }
+                .pc-trade-badge .compact { display:block; } }
+        `));
+        function refresh() {
+            if (document.hidden) return;
+            const cards = document.querySelectorAll(selector);
+            if (!cards.length) return;
+            try { readArrivals(); } catch { arrivals.clear(); }
+            const now = Date.now();
+            for (const card of cards) {
+                const uid = card.dataset.uid;
+                const arrival = arrivals.get(uid);
+                const confirmed = tradeState?.wait.get(uid);
+                const fresh = tradeState && now - tradeState.at < 60000;
+                const estimate = confirmed == null && arrival > 0 &&
+                    !tradeState?.known.has(uid) && (!fresh || tradeState.young);
+                const until = confirmed ?? (estimate ? arrival + day : 0);
+                let badge = card.querySelector('.pc-trade-badge');
+                if (arrival === undefined || !(until > now)) {
+                    badge?.remove();
+                    continue;
+                }
+                const minutes = Math.ceil((until - now) / 60000);
+                const key = uid + ':' + minutes + ':' + estimate;
+                if (badge?.dataset.label === key) continue;
+                const h = Math.floor(minutes / 60), m = minutes % 60;
+                const prefix = estimate ? '约' : '';
+                const time = (h ? h + '时' : '') + m + '分';
+                if (!badge) {
+                    badge = element('span', undefined, 'pc-trade-badge');
+                    card.append(badge);
+                }
+                badge.dataset.label = key;
+                badge.setAttribute('aria-label', '距离交换还剩' + prefix + time);
+                badge.replaceChildren(element('span', '交换 ' + prefix + time, 'long'),
+                    element('span', '交换' + prefix + h + ':' + String(m).padStart(2, '0'), 'compact'));
+            }
+        }
+        function tick() {
+            refresh();
+            window.setTimeout(tick, document.hidden ? 15000 : 1500);
+        }
+        document.addEventListener('visibilitychange', refresh);
+        tick();
+    }
+
+    function mountLauncher(host, panel, launcher) {
+        const key = 'pokecatch-plugin.launcher-position';
+        const clamp = (n, max) => Math.max(0, Math.min(max, n));
+        let position, drag, suppressClick = false;
+        try {
+            const saved = JSON.parse(localStorage.getItem(key));
+            if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) position = saved;
+        } catch {}
+        function layout(pointer) {
+            const viewport = window.visualViewport;
+            const left = (viewport?.offsetLeft ?? 0) + 8, top = (viewport?.offsetTop ?? 0) + 8;
+            const width = (viewport?.width ?? innerWidth) - 16, height = (viewport?.height ?? innerHeight) - 16;
+            const rect = launcher.getBoundingClientRect();
+            const dx = Math.max(0, width - rect.width), dy = Math.max(0, height - rect.height);
+            if (pointer) position = {
+                x: clamp(pointer.clientX - drag.offsetX - left, dx) / (dx || 1),
+                y: clamp(pointer.clientY - drag.offsetY - top, dy) / (dy || 1)
+            };
+            let x = rect.left, y = rect.top;
+            if (position) {
+                x = left + clamp(position.x * dx, dx);
+                y = top + clamp(position.y * dy, dy);
+                Object.assign(host.style, {left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto'});
+            }
+            if (panel.hidden) return;
+            const above = y - top - 6, below = top + height - y - rect.height - 6;
+            const panelWidth = Math.min(420, width);
+            Object.assign(panel.style, {
+                width: panelWidth + 'px', left: (left + clamp(x + rect.width - panelWidth - left, width - panelWidth) - x) + 'px',
+                top: above >= below ? 'auto' : 'calc(100% + 6px)',
+                bottom: above >= below ? 'calc(100% + 6px)' : 'auto',
+                maxHeight: Math.max(0, above, below) + 'px'
+            });
+        }
+        launcher.title = '点击展开或收起，拖动可移动位置';
+        launcher.addEventListener('pointerdown', event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            const rect = launcher.getBoundingClientRect();
+            suppressClick = false;
+            drag = {id: event.pointerId, x: event.clientX, y: event.clientY,
+                offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top};
+        });
+        window.addEventListener('pointermove', event => {
+            if (event.pointerId !== drag?.id) return;
+            if (!suppressClick && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+            suppressClick = true;
+            layout(event);
+        }, true);
+        function toggle() {
+            panel.hidden = !panel.hidden;
+            launcher.setAttribute('aria-expanded', String(!panel.hidden));
+            launcher.textContent = panel.hidden ? 'pokecatch插件' : '收起插件';
+            layout();
+        }
+        function finish(event) {
+            if (event.pointerId !== drag?.id) return;
+            drag = null;
+            if (suppressClick && position) {
+                try { localStorage.setItem(key, JSON.stringify(position)); } catch {}
+            } else if (event.type === 'pointerup' && event.pointerType === 'touch') {
+                toggle();
+                suppressClick = true;
+            }
+        }
+        window.addEventListener('pointerup', finish, true);
+        window.addEventListener('pointercancel', finish, true);
+        launcher.addEventListener('click', event => {
+            if (suppressClick && event.detail) return;
+            toggle();
+        });
+        window.addEventListener('resize', () => layout());
+        window.visualViewport?.addEventListener('resize', () => layout());
+        window.visualViewport?.addEventListener('scroll', () => layout());
+        layout();
+    }
+
     function mount() {
         const host = element('div');
         host.id = 'pc-egg-forecast';
@@ -2029,7 +2203,7 @@
                 max-height: calc(100vh - 28px);
                 max-height: calc(100dvh - 28px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
                 color-scheme: dark; }
-            .panel { box-sizing: border-box; padding: 12px 13px; border: 1px solid #41605d;
+            .panel { position: absolute; box-sizing: border-box; padding: 12px 13px; border: 1px solid #41605d;
                 width: min(420px, calc(100vw - 28px));
                 min-height: 0; overflow: auto; overscroll-behavior: contain;
                 border-radius: 12px; background: #142523; color: #e5f1ee;
@@ -2038,7 +2212,8 @@
             button, select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid #539087; }
             button { background: #a9ecce; color: #10251e; font-weight: 650; cursor: pointer; }
             .launcher { padding: 4px 8px; font: 600 12px/1.5 system-ui, sans-serif;
-                flex: none; min-height: 36px; color: #e5f1ee; background: #142523; }
+                flex: none; min-height: 36px; color: #e5f1ee; background: #142523;
+                touch-action: none; user-select: none; -webkit-user-select: none; }
             [hidden] { display: none !important; }
             .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 6px; margin-bottom: 10px; }
@@ -2116,11 +2291,8 @@
         mountUnderground(undergroundView);
         mountSpecial(specialView, automation);
 
-        launcher.addEventListener('click', () => {
-            panel.hidden = !panel.hidden;
-            launcher.setAttribute('aria-expanded', String(!panel.hidden));
-            launcher.textContent = panel.hidden ? 'pokecatch插件' : '收起插件';
-        });
+        mountLauncher(host, panel, launcher);
+        mountTradeBadges();
 
         button.addEventListener('click', () => {
             button.disabled = true;
