@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.27
+// @version      1.2.28
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -20,8 +20,9 @@
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4],
     ]);
+    const SERVER_EGG_BUILDS = new Set(['c6e894e455']);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
     const DITTO = 132;
     const RANGES = [
@@ -123,6 +124,7 @@
 
     function incubatingShiny(egg, seed, build) {
         if (!isObject(egg)) return null;
+        if (SERVER_EGG_BUILDS.has(build) && Number.isInteger(egg.so)) return egg.so === 1;
         if (Object.hasOwn(egg, 'shiny')) {
             return egg.shiny !== undefined && validFlag(egg.shiny) ? Boolean(egg.shiny) : null;
         }
@@ -222,9 +224,12 @@
         eggs.forEach((egg, index) => {
             const number = isCounter(egg?.k) ? `#${egg.k}` : `第 ${index + 1} 枚（无编号）`;
             const shiny = incubatingShiny(egg, seed, build);
-            const badge = shiny === true ? '✦ 闪光' : shiny === false ? '普通' : '待确认';
+            const conditional = SERVER_EGG_BUILDS.has(build) && Number.isInteger(egg?.k) &&
+                !Number.isInteger(egg.so) && !Object.hasOwn(egg, 'shiny');
+            const localResult = shiny === true ? '闪光' : shiny === false ? '普通' : '待确认';
+            const badge = conditional ? `绑定账号待开蛋确认 · 本地推算${localResult}` : shiny ? '✦ 闪光' : localResult;
             const item = element('span', undefined, 'egg-item');
-            item.append(number, ' ', element('span', badge, shiny ? 'egg-shiny' : 'muted'));
+            item.append(number, ' ', element('span', badge, shiny && !conditional ? 'egg-shiny' : 'muted'));
             list.append(item);
         });
         return list;
@@ -858,7 +863,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -1353,7 +1358,7 @@
         "566": "始祖小鸟",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
     const GEODE_SCAN_LIMIT = 2000;
@@ -1559,9 +1564,12 @@
         return {completed, floors, from, loot, end, recalled};
     }
 
-    const UNDERGROUND_TEAM_BUILD = '355cbfe644';
-    const UNDERGROUND_ENGINE_HASH = '355cbfe644c17de4067d40b713fdac1468245ad84d25ea4252bf33e50bb905c5';
-    const UNDERGROUND_ZH_URL = '/bundle/lang-zh-Hans.8966451780.js';
+    const UNDERGROUND_TEAM_BUILDS = new Map([
+        ['355cbfe644', {hash: '355cbfe644c17de4067d40b713fdac1468245ad84d25ea4252bf33e50bb905c5',
+            timer: 'Kt', names: '/bundle/lang-zh-Hans.8966451780.js'}],
+        ['c6e894e455', {hash: 'c6e894e455e64e4c7d6f057088c64ff69e198b9bb699180ef4f1da1c7bec674a',
+            timer: 'Jt', names: '/bundle/lang-zh-Hans.c86210ae37.js'}],
+    ]);
     const UNDERGROUND_THEME_NAMES = {
         flooded: '水淹', volcanic: '火山', crystal: '水晶', dark: '幽暗', ancient: '远古', galleries: '坑道',
     };
@@ -1579,13 +1587,13 @@
         }).join(';\n');
     }
 
-    async function undergroundTeamNames(signal) {
+    async function undergroundTeamNames(url, signal) {
         const loaded = window.I18N_DATA?.['zh-Hans']?.pokemon;
         if (loaded?.[1]?.[0] === '妙蛙种子') {
             return Object.fromEntries(Object.entries(loaded).map(([id, info]) => [id, info[0]]));
         }
         try {
-            const response = await fetch(UNDERGROUND_ZH_URL, {signal, credentials: 'omit'});
+            const response = await fetch(url, {signal, credentials: 'omit'});
             if (!response.ok) return {};
             const text = await response.text();
             const start = text.indexOf('pokemon:{');
@@ -1790,13 +1798,13 @@
     }
 
     function mountUndergroundTeams(view) {
-        const group = element('details');
-        const button = element('button', '比较可出发主题');
+        const label = '模拟可出发主题';
+        const button = element('button', label);
         button.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        group.append(element('summary', '多主题配队模拟'), button, output);
-        view.append(group);
+        output.append(element('p', '出发前比较所有可用主题，推荐队伍和起始层。', 'muted'));
+        view.append(button, output);
         let running = null;
 
         function finish(run) {
@@ -1805,7 +1813,7 @@
             run.worker?.terminate();
             if (run.url) URL.revokeObjectURL(run.url);
             running = null;
-            button.textContent = '比较可出发主题';
+            button.textContent = label;
         }
 
         const describe = item => `${UNDERGROUND_THEME_NAMES[item.theme]} · 槽位 ${item.bay + 1}`;
@@ -1827,22 +1835,23 @@
             try {
                 const {build, problem} = gameBuild();
                 if (problem) throw Error(problem);
-                if (build !== UNDERGROUND_TEAM_BUILD) throw Error('此游戏构建的配队模拟尚未核对。');
+                const native = UNDERGROUND_TEAM_BUILDS.get(build);
+                if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
                 const now = undergroundNow();
                 const {signal} = run.controller;
                 const [response, names] = await Promise.all([
-                    fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(signal),
+                    fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(native.names, signal),
                 ]);
                 if (!response.ok) throw Error('无法读取游戏的公开战斗模块。');
                 const bytes = await response.arrayBuffer();
                 const digest = await crypto.subtle.digest('SHA-256', bytes);
                 const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-                if (hash !== UNDERGROUND_ENGINE_HASH) throw Error('战斗模块校验失败，请刷新游戏后再试。');
+                if (hash !== native.hash) throw Error('战斗模块校验失败，请刷新游戏后再试。');
                 if (running !== run) return;
                 const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
-                const source = `(${runUndergroundTeamWorker})(function (a, e, Kt, uo, localStorage, document, location, Math) {\n${engine}\n});`;
+                const source = `(${runUndergroundTeamWorker})(function (a, e, ${native.timer}, uo, localStorage, document, location, Math) {\n${engine}\n});`;
                 run.url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
                 run.worker = new Worker(run.url);
                 run.worker.onerror = () => {
@@ -1904,13 +1913,14 @@
     }
 
     function mountUnderground(view) {
-        const refresh = element('button', '读取探险存档');
+        const preview = element('details');
+        const refresh = element('button', '读取队伍进度');
         refresh.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        output.append(element('p', '可预览已出发探险的掉落，并模拟不同楼层召回。', 'muted'));
         mountUndergroundTeams(view);
-        view.append(refresh, output);
+        preview.append(element('summary', '已出发队伍的进度与掉落'), refresh, output);
+        view.append(preview);
         mountGeodeForecast(view);
 
         function renderSlot(slot, index, now) {
@@ -1959,7 +1969,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -2102,7 +2112,14 @@
                 if (problem) throw Error(problem);
                 const limit = Number(range.value);
                 if (!SCAN_OPTIONS.includes(limit)) throw Error('预测范围无法识别。');
-                renderForecast(status, snapshot, predict(snapshot, limit, maxQueuedBerries), limit);
+                let forecastOutput = status;
+                if (SERVER_EGG_BUILDS.has(build)) {
+                    status.append(element('p', '绑定游戏账号后，开蛋时由服务器确认闪光。未来哪一枚会闪，单凭本机存档无法确定。', 'notice'));
+                    forecastOutput = element('details');
+                    forecastOutput.append(element('summary', '查看按本地孵化规则推算的结果'));
+                    status.append(forecastOutput);
+                }
+                renderForecast(forecastOutput, snapshot, predict(snapshot, limit, maxQueuedBerries), limit);
                 status.append(element('p', `依据：本机游戏存档 · 原生蛋序号与随机规则 · 构建 ${build}`, 'muted'));
             } catch (error) {
                 const message = error?.name === 'SecurityError' ? '浏览器禁止访问本机存档。' :
