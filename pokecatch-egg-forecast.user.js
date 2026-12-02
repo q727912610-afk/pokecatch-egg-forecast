@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.32
+// @version      1.2.33
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -881,6 +881,8 @@
         [41202, '结草儿（垃圾蓑衣）'],
     ]);
     const SPECIAL_TARGETS = [
+        {id: 637, name: '火神蛾', region: 'unova', chapter: 69, place: '荒野名胜区',
+            site: 'Désert Délassant', climate: {sand: 5, sun: 1}},
         {id: 479, name: '普通洛托姆', region: 'sinnoh', chapter: 49, once: 'rotom-tv', timing: 'night', place: '森之洋馆'},
         {id: 47904, name: '旋转洛托姆', region: 'sinnoh', chapter: 49, once: 'rotom-fan', place: '山谷发电厂',
             skies: ['storm'], climate: {storm: 2, rain: 2, sun: .25}},
@@ -900,6 +902,7 @@
     ];
 
     const SPECIAL_CHAPTER_CLIMATES = {
+        69: {sand: 9, sun: 2},
         49: {rain: 16, sun: 4.75, storm: 5},
         52: {rain: 20, sun: 5.5, storm: 3, fog: 2},
         55: {snow: 16, blizzard: 17},
@@ -1030,6 +1033,50 @@
         return ids;
     }
 
+    function desertSun(target, save, now) {
+        // Tornadus and Thundurus temporarily replace the chapter weather.
+        for (const id of [641, 642]) {
+            const visit = save?.roam?.at?.[id];
+            if (visit?.ch === target.chapter && visit.until > now && !save.roam.caught?.includes(id)) return false;
+        }
+        return specialWeather(target, isSpecialNight(save, now), now) === 'sun';
+    }
+
+    function desertForecast(target, save, now) {
+        const hour = 3600000;
+        const current = desertSun(target, save, now);
+        let previous = current;
+        const departures = [641, 642].map(id => save.roam?.at?.[id])
+            .filter(visit => visit?.ch === target.chapter && visit.until > now).map(visit => visit.until);
+        let at = now;
+        while (at < now + 90 * 24 * hour) {
+            at = Math.min((Math.floor(at / hour) + 1) * hour, ...departures.filter(time => time > at));
+            const sunny = desertSun(target, save, at);
+            if (sunny && !previous) {
+                const date = new Date(at).toLocaleString('zh-CN', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false});
+                return (current ? '当前烈日 · ' : '') + '下次烈日预计 ' + date + '（本地时间）';
+            }
+            previous = sunny;
+        }
+        return '未来90天未找到下一次烈日';
+    }
+
+    function volcaronaAvailability(target, save, now) {
+        const roster = save.fmt === 2 ? save.mz.m : save.mons;
+        const hasLarvesta = roster.some(mon => (Array.isArray(mon) ? mon[7]?.id ?? mon[1] : mon?.id) === 636)
+            || save.pension?.mons?.some(entry => entry.mon?.id === 636);
+        if (hasLarvesta) return {reason: '已有燃烧虫，升至59级可进化为火神蛾'};
+        if ([...(save.pension?.eggs ?? []), ...(save.pension?.wait ?? [])].some(egg => egg?.id === 636)) {
+            return {reason: '燃烧虫蛋已领取，孵化后升至59级可进化'};
+        }
+        const wild = Boolean(save.adv.gifts?.['egg:636']);
+        if (!wild && !save.adv.badges?.includes('Maître Unys')) return {reason: '首次领蛋需要合众冠军徽章'};
+        if (!desertSun(target, save, now)) return {reason: '等待烈日'};
+        if (wild && save.adv.capture?.on === false) return {reason: '请先开启游戏的自动捕捉'};
+        return {destination: {...target, id: 636, desertMode: wild ? 'wild' : 'egg'},
+            available: wild ? '可尝试捕捉燃烧虫' : '可领取燃烧虫蛋'};
+    }
+
     function specialAvailability(target, save, now, warehouse = specialWarehouse(save)) {
         if (!save?.adv) return {reason: '找不到冒险存档'};
         if (!warehouse) return {reason: '无法读取仓库'};
@@ -1056,6 +1103,7 @@
         if (!Number.isSafeInteger(save.adv.unlocked) || chapter > save.adv.unlocked) {
             return {reason: '对应章节未解锁', place};
         }
+        if (target.id === 637) return volcaronaAvailability(target, save, now);
         if (target.id > 47900 && !wasCaptured(save, 479)) return {reason: '须先捕获普通洛托姆', place};
         const night = isSpecialNight(save, now);
         if (target.timing && (target.timing === 'night') !== night) {
@@ -1071,6 +1119,8 @@
     }
 
     function specialNodeMatches(node, target) {
+        if (target.desertMode) return node?.name === target.site && (target.desertMode === 'wild'
+            ? node.type === 'wild' : node.type === 'item' && !node.find && Boolean(node.loot?.['egg:636']));
         if (target.item) return node?.type === 'item' && node.find?.item === target.item;
         if (!target.daily) return node?.type === 'static' && node.id === target.id && node.once === target.once;
         if (node?.type !== 'wild') return false;
@@ -1146,10 +1196,11 @@
                 const available = target.item && result.destination
                     ? (result.destination.item ? '继续收集断牙' : '可以捕捉巢穴牙牙')
                     : '可尝试';
-                const detail = result.acquired ? '已获取' : result.reason ?? available;
+                const detail = result.acquired ? '已获取' : result.reason ?? result.available ?? available;
+                const forecast = target.id === 637 && save?.adv ? desertForecast(target, save, now) : '';
                 const row = element('div', undefined, 'special-target');
                 const dexLabel = !result.acquired && Boolean(save?.dex?.[target.id]) ? '图鉴已解锁' : '';
-                row.append(element('span', [dexLabel, target.name + count, result.place ?? target.place, detail].filter(Boolean).join(' · ')));
+                row.append(element('span', [dexLabel, target.name + count, result.place ?? target.place, detail, forecast].filter(Boolean).join(' · ')));
                 if (result.destination) {
                     const button = element('button', active === target ? '运行中' : '开启');
                     button.type = 'button';
@@ -1228,7 +1279,8 @@
                 const upcoming = state.nodes.some((node, index) => index >= state.node && specialNodeMatches(node, target));
                 const battling = !target.item && target.id != null && state.battle?.enemies?.some(enemy => enemy?.id === target.id);
                 if (upcoming || battling) {
-                    const detail = target.daily ? '正在跑今日热点' : target.item ? '这趟有断牙，等待拾取' : `这趟有${active.item ? '巢穴牙牙' : '洛托姆'}，等待捕获`;
+                    const detail = target.desertMode === 'egg' ? '等待拾取燃烧虫蛋' : target.desertMode === 'wild' ? '正在寻找野生燃烧虫'
+                        : target.daily ? '正在跑今日热点' : target.item ? '这趟有断牙，等待拾取' : `这趟有${active.item ? '巢穴牙牙' : '洛托姆'}，等待捕获`;
                     const message = `${target.name} · ${detail}（已换章或重开 ${rounds} 次）`;
                     if (status.textContent !== message) status.textContent = message;
                     return;
