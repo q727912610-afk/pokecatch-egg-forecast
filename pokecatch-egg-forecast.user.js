@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.36
+// @version      1.2.37
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -1094,8 +1094,9 @@
         const repeat = Boolean(save.adv.gifts?.spiritomb);
         const souls = specialItemCount(save, {region: target.region, item: 'soul'});
         const farming = !repeat && souls < 108;
-        const chapter = farming ? 49 : 51;
-        const place = farming ? '森之洋馆' : repeat ? '209号道路' : target.place;
+        const chapter = farming && save.adv.unlocked < 51 ? 49 : 51;
+        const farmPlace = chapter === 51 ? '209号道路 → 迷失塔' : '森之洋馆';
+        const place = farming ? farmPlace : repeat ? '209号道路' : target.place;
         const progress = repeat ? '' : `灵魂 ${souls}/108`;
         if (!repeat) {
             const missing = [...SPIRITOMB_GHOSTS].filter(([id]) => !save.dex?.[id]).map(([, name]) => name);
@@ -1159,7 +1160,10 @@
     }
 
     function specialNodeMatches(node, target) {
-        if (target.spiritombStage === 'souls') return node?.type === 'wild' && node.name === 'Vieux Château';
+        if (target.spiritombStage === 'souls') {
+            const lastArea = target.chapter === 51 ? 'Tour Perdue' : 'Vieux Château';
+            return node?.type === 'wild' && node.name === lastArea;
+        }
         if (target.spiritombStage === 'wild') return node?.type === 'wild' && node.name === 'Route 209';
         if (target.spiritombStage === 'tower') return node?.type === 'static' && node.once === 'spiritomb' && node.id === 442;
         if (target.desertMode) return node?.name === target.site && (target.desertMode === 'wild'
