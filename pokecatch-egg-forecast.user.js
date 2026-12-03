@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.35
+// @version      1.2.36
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -882,7 +882,13 @@
         [41201, '结草儿（砂土蓑衣）'],
         [41202, '结草儿（垃圾蓑衣）'],
     ]);
+    const SPIRITOMB_GHOSTS = new Map([
+        [92, '鬼斯'], [93, '鬼斯通'], [94, '耿鬼'], [200, '梦妖'], [429, '梦妖魔'], [302, '勾魂眼'],
+        [353, '怨影娃娃'], [354, '诅咒娃娃'], [355, '夜巡灵'], [356, '彷徨夜灵'], [477, '黑夜魔灵'],
+        [292, '脱壳忍者'], [425, '飘飘球'], [426, '随风球'], [478, '雪妖女'], [479, '普通洛托姆'],
+    ]);
     const SPECIAL_TARGETS = [
+        {id: 442, name: '花岩怪', region: 'sinnoh', chapter: 51, place: '御灵塔'},
         {id: 637, name: '火神蛾', region: 'unova', chapter: 69, place: '荒野名胜区',
             site: 'Désert Délassant', climate: {sand: 5, sun: 1}},
         {id: 479, name: '普通洛托姆', region: 'sinnoh', chapter: 49, once: 'rotom-tv', timing: 'night', place: '森之洋馆'},
@@ -1084,10 +1090,37 @@
             available: wild ? '可尝试捕捉燃烧虫' : '可领取燃烧虫蛋'};
     }
 
+    function spiritombAvailability(target, save, now) {
+        const repeat = Boolean(save.adv.gifts?.spiritomb);
+        const souls = specialItemCount(save, {region: target.region, item: 'soul'});
+        const farming = !repeat && souls < 108;
+        const chapter = farming ? 49 : 51;
+        const place = farming ? '森之洋馆' : repeat ? '209号道路' : target.place;
+        const progress = repeat ? '' : `灵魂 ${souls}/108`;
+        if (!repeat) {
+            const missing = [...SPIRITOMB_GHOSTS].filter(([id]) => !save.dex?.[id]).map(([, name]) => name);
+            if (missing.length) return {place, progress, reason: '图鉴还缺' + missing.join('、')};
+        }
+        if (!Number.isInteger(save.adv.unlocked) || save.adv.unlocked < chapter) {
+            return {place, progress, reason: '对应章节未解锁'};
+        }
+        if (!farming && !isSpecialNight(save, now)) return {place, progress, reason: '等待本地时间20:00进入夜间'};
+        if (!farming && save.adv.capture?.on === false) return {place, progress, reason: '请先开启游戏的自动捕捉'};
+        const destination = {...target, chapter, place, spiritombStage: farming ? 'souls' : repeat ? 'wild' : 'tower'};
+        const available = farming ? '刷幽灵系收集灵魂' : repeat ? '寻找野生花岩怪' : '捕捉御灵塔花岩怪';
+        return {place, progress, destination, available};
+    }
+
+    function spiritombCatchCount(save) {
+        const entry = save?.dex?.[442];
+        return Number(Array.isArray(entry) ? entry[0] : entry?.caught) || 0;
+    }
+
     function specialAvailability(target, save, now, warehouse = specialWarehouse(save)) {
         if (!save?.adv) return {reason: '找不到冒险存档'};
         if (!warehouse) return {reason: '无法读取仓库'};
         if (warehouse.has(target.id)) return {acquired: true};
+        if (target.id === 442) return spiritombAvailability(target, save, now);
         if (target.once && save.adv.gifts?.[target.once]) {
             return {reason: '本章的一次性遇敌事件已完成'};
         }
@@ -1126,6 +1159,9 @@
     }
 
     function specialNodeMatches(node, target) {
+        if (target.spiritombStage === 'souls') return node?.type === 'wild' && node.name === 'Vieux Château';
+        if (target.spiritombStage === 'wild') return node?.type === 'wild' && node.name === 'Route 209';
+        if (target.spiritombStage === 'tower') return node?.type === 'static' && node.once === 'spiritomb' && node.id === 442;
         if (target.desertMode) return node?.name === target.site && (target.desertMode === 'wild'
             ? node.type === 'wild' : node.type === 'item' && !node.find && Boolean(node.loot?.['egg:636']));
         if (target.item) return node?.type === 'item' && node.find?.item === target.item;
@@ -1149,6 +1185,8 @@
 
         let active = null;
         let activeSite = null;
+        let initialSpiritombCount = 0;
+        let displayedSpiritombProgress;
         let retryAt = 0;
         let rounds = 0;
         let scanned = false;
@@ -1199,6 +1237,7 @@
             const {save, now} = inspect();
             for (const target of SPECIAL_TARGETS) {
                 const result = specialAvailability(target, save, now, warehouse);
+                if (target.id === 442) displayedSpiritombProgress = result.progress;
                 const count = target.item && !result.acquired ? ` · 断牙 ${specialItemCount(save, target)}/10` : '';
                 const available = target.item && result.destination
                     ? (result.destination.item ? '继续收集断牙' : '可以捕捉巢穴牙牙')
@@ -1207,7 +1246,7 @@
                 const forecast = target.id === 637 && save?.adv ? desertForecast(target, save, now) : '';
                 const row = element('div', undefined, 'special-target');
                 const dexLabel = !result.acquired && Boolean(save?.dex?.[target.id]) ? '图鉴已解锁' : '';
-                row.append(element('span', [dexLabel, target.name + count, result.place ?? target.place, detail, forecast].filter(Boolean).join(' · ')));
+                row.append(element('span', [dexLabel, target.name + count, result.progress, result.place ?? target.place, detail, forecast].filter(Boolean).join(' · ')));
                 if (result.destination) {
                     const button = element('button', active === target ? '运行中' : '开启');
                     button.type = 'button';
@@ -1251,6 +1290,11 @@
             }
             const {save, now} = inspect();
             const result = specialAvailability(active, save, now, warehouse);
+            if (active.id === 442 && spiritombCatchCount(save) > initialSpiritombCount) {
+                stop('花岩怪已捕获，自动重开已停止。');
+                return;
+            }
+            if (active.id === 442 && result.progress !== displayedSpiritombProgress) display();
             if (result.acquired) {
                 stop(active.item ? '巢穴牙牙已捕获，任务完成。' : `已获取${active.name}，自动重开已停止。`);
                 return;
@@ -1285,8 +1329,11 @@
                 }
                 const upcoming = state.nodes.some((node, index) => index >= state.node && specialNodeMatches(node, target));
                 const battling = !target.item && target.id != null && state.battle?.enemies?.some(enemy => enemy?.id === target.id);
-                if (upcoming || battling) {
-                    const detail = target.desertMode === 'egg' ? '等待拾取燃烧虫蛋' : target.desertMode === 'wild' ? '正在寻找野生燃烧虫'
+                const ghostBattle = target.spiritombStage === 'souls' && state.battle?.kind === 'wild'
+                    && state.battle.enemies?.some(enemy => SPIRITOMB_GHOSTS.has(enemy?.id));
+                if (upcoming || battling || ghostBattle) {
+                    const detail = target.spiritombStage ? [result.available, result.progress].filter(Boolean).join(' · ')
+                        : target.desertMode === 'egg' ? '等待拾取燃烧虫蛋' : target.desertMode === 'wild' ? '正在寻找野生燃烧虫'
                         : target.daily ? '正在跑今日热点' : target.item ? '这趟有断牙，等待拾取' : `这趟有${active.item ? '巢穴牙牙' : '洛托姆'}，等待捕获`;
                     const message = `${target.name} · ${detail}（已换章或重开 ${rounds} 次）`;
                     if (status.textContent !== message) status.textContent = message;
@@ -1317,6 +1364,7 @@
                 return;
             }
             active = target;
+            if (target.id === 442) initialSpiritombCount = spiritombCatchCount(save);
             activeSite = result.destination.site ?? null;
             rounds = 0;
             retryAt = 0;
