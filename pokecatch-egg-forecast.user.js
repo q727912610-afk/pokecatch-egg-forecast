@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.34
+// @version      1.2.35
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -20,11 +20,11 @@
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4],
     ]);
-    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937']);
+    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077']);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937']);
+    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077']);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -50,7 +50,7 @@
     const validFlag = value => value === undefined || [true, false, 1, 0].includes(value);
     const isSeedPart = value => (typeof value === 'string' && value.trim() !== '') || Number.isFinite(value);
 
-    function parentSlots(pension, build) {
+    function parentSlots(pension, build, gifts) {
         if (!Array.isArray(pension.mons)) throw Error('找不到寄养亲本列表。');
         const firstDitto = FIRST_DITTO_BUILDS.has(build) ? pension.mons.findIndex(entry => entry?.mon?.id === DITTO) : -1;
         return pension.mons.map((entry, index) => {
@@ -62,8 +62,10 @@
                 throw Error(`槽位 ${index + 1} 的亲本标记无法识别。`);
             }
             const pairing = mon.id === DITTO && (firstDitto === -1 || index === firstDitto);
+            const questGift = build === '6cf4932077' ? QUEST_EGG_GIFTS.get(mon.id) : undefined;
+            const canLay = questGift ? Boolean(gifts?.[questGift] && (mon.id === 442 || gifts?.['rotom-tv'])) : !NO_EGGS.has(mon.id);
             return {slot: index + 1, id: mon.id, shiny: Boolean(mon.shiny), pairing,
-                eligible: !pairing && !mon.noEgg && !NO_EGGS.has(mon.id)};
+                eligible: !pairing && !mon.noEgg && canLay};
         });
     }
 
@@ -93,7 +95,7 @@
         const seed = isSeedPart(trainer?.since) && isSeedPart(trainer?.id) ?
             `${trainer.since}:${trainer.id}` : null;
         return {
-            slots: parentSlots(pension, build),
+            slots: parentSlots(pension, build, save.adv?.gifts),
             next: isCounter(next) ? next : null, counterSource,
             pendingBerries: isCounter(queued) ? queued : null, eggs,
             berryStock: isCounter(save.items?.['belue-berry']) ? save.items['belue-berry'] : null,
@@ -874,7 +876,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -900,6 +902,11 @@
             [190, '长尾怪手'], [214, '赫拉克罗斯'], [446, '小卡比兽']].map(([id, name]) =>
             ({id, name: '蜂蜜树 · ' + name, region: 'sinnoh', daily: 'honey'})),
     ];
+
+    const QUEST_EGG_GIFTS = new Map([
+        [442, 'spiritomb'],
+        ...SPECIAL_TARGETS.filter(target => target.once?.startsWith('rotom-')).map(({id, once}) => [id, once]),
+    ]);
 
     const SPECIAL_CHAPTER_CLIMATES = {
         69: {sand: 9, sun: 2},
@@ -1441,7 +1448,7 @@
         "566": "始祖小鸟",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
     const GEODE_SCAN_LIMIT = 2000;
@@ -1658,6 +1665,8 @@
             timer: 'Yt', interval: 'so', names: '/bundle/lang-zh-Hans.a869b004bc.js'}],
         ['e7d3b7b937', {hash: 'e7d3b7b937136aaf3dd8e2275eb1a5586c3bb9bc83aff1924b1d5e0c0fe91d26',
             timer: 'Wt', interval: 'lo', names: '/bundle/lang-zh-Hans.8cb13dd9da.js'}],
+        ['6cf4932077', {hash: '6cf49320775ebb22f6dcf43443b9620493083448a0270d739436c895bd14383a',
+            timer: 'Yt', interval: 'oo', names: '/bundle/lang-zh-Hans.41c9f7ee07.js'}],
     ]);
     const UNDERGROUND_THEME_NAMES = {
         flooded: '水淹', volcanic: '火山', crystal: '水晶', dark: '幽暗', ancient: '远古', galleries: '坑道',
@@ -2059,7 +2068,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
