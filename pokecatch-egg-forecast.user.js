@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.54
+// @version      1.2.55
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -284,6 +284,50 @@
     function isVisible(button) {
         return Boolean(button && !button.disabled && button.getClientRects().length
             && getComputedStyle(button).visibility === 'visible');
+    }
+
+    function mountUpdateReentry() {
+        const key = 'pokecatch-plugin.update-reentry';
+        const timeout = 5 * 60000;
+        let started = 0;
+        try {
+            started = Number(sessionStorage.getItem(key)) || 0;
+            sessionStorage.removeItem(key);
+        } catch {}
+        let returning = started > 0 && Date.now() >= started && Date.now() - started < timeout;
+        let readySince = 0;
+        const clicked = new WeakSet();
+
+        function check() {
+            if (document.hidden) return;
+            const dialog = document.querySelector('#modal-root.open > .modal');
+            const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
+            if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
+                started = Date.now();
+                try { sessionStorage.setItem(key, String(started)); } catch {}
+                clicked.add(reload);
+                reload.click();
+                return;
+            }
+            if (!returning || Date.now() - started >= timeout) return;
+            const title = document.querySelector('.title-fx .ti-menu > button.ti-go');
+            const recap = dialog?.querySelector(':scope.oc-modal > .modal-actions.solo > button.gold:only-child');
+            const label = title?.textContent.trim();
+            const translation = window.I18N?.[document.documentElement.lang]?.Continuer;
+            const canContinue = label && [translation, 'Continuer', 'Continue', '继续', '繼續'].includes(label);
+            const resume = dialog ? recap : canContinue ? title : null;
+            if (isVisible(resume) && !clicked.has(resume)) {
+                clicked.add(resume);
+                resume.click();
+            }
+            if (dialog || title || document.querySelector('.cu-veil, body.launching, body.titled') ||
+                !document.querySelector('#screen-adventure.active')) readySince = 0;
+            else if (!readySince) readySince = Date.now();
+            else if (Date.now() - readySince >= 3000) returning = false;
+        }
+        check();
+        document.addEventListener('visibilitychange', check);
+        setInterval(check, 1500);
     }
 
     function wasCaptured(save, id) {
@@ -2457,6 +2501,7 @@
         panel.append(menu, ...views);
         root.append(style, panel, launcher);
         document.body.append(host);
+        mountUpdateReentry();
         mountRoamer(roamerView, automation);
         mountUnderground(undergroundView);
         mountSpecial(specialView, automation);
