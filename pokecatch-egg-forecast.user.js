@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.58
+// @version      1.2.59
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -15,17 +15,18 @@
     'use strict';
 
     const SAVE_KEY = 'gachamon-save-v1';
+    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f']);
     const VERIFIED_BUILDS = new Map([
         ['f1ef0dd44e', 1], ['afec80c6e0', 1],
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4],
     ]);
-    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b']);
+    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f']);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b']);
-    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b']);
+    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f']);
+    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f']);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -45,6 +46,23 @@
         49310, 49311, 49312, 49313, 49314, 49315, 49316, 64101, 64201,
         64501, 64601, 64602, 64801, 64901, 64902, 64903, 64904, 90025, 90125,
     ]);
+    const KALOS_PARENT_FORMS = new Set([
+        42101, 55001, 55501, 67801, 68101,
+        66601, 66602, 66603, 66604, 66605, 66606, 66607, 66608, 66609, 66610,
+        66611, 66612, 66613, 66614, 66615, 66616, 66617, 66618, 66619,
+        66901, 66902, 66903, 66904, 67001, 67002, 67003, 67004, 67101, 67102, 67103, 67104,
+        67601, 67602, 67603, 67604, 67605, 67606, 67607, 67608, 67609,
+        71001, 71002, 71003, 71101, 71102, 71103,
+    ]);
+    const KALOS_NO_EGGS = new Set([
+        707, 716, 717, 718, 719, 720, 721, 17201, 71811, 72001, 90225,
+        // Mega forms.
+        70031, 70061, 70062, 70091, 70151, 70181, 70651, 70801, 70941, 71151,
+        71271, 71301, 71421, 71501, 71502, 72081, 72121, 72141, 72291, 72481,
+        72541, 72571, 72601, 72821, 73021, 73031, 73061, 73081, 73101, 73191,
+        73231, 73341, 73541, 73591, 73621, 73731, 73761, 73801, 73811, 73821,
+        73831, 73841, 74281, 74451, 74481, 74601, 74751, 75311, 77191,
+    ]);
     const SCAN_OPTIONS = [100, 500, 2000, 10000];
     const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     const isCounter = value => Number.isSafeInteger(value) && value >= 0;
@@ -56,7 +74,10 @@
         const firstDitto = FIRST_DITTO_BUILDS.has(build) ? pension.mons.findIndex(entry => entry?.mon?.id === DITTO) : -1;
         return pension.mons.map((entry, index) => {
             const mon = entry?.mon;
-            if (!Number.isSafeInteger(mon?.id) || !RANGES.some(([min, max]) => mon.id >= min && mon.id <= max)) {
+            const id = mon?.id;
+            const additionalSpecies = KALOS_BUILDS.has(build) &&
+                ((id >= 650 && id <= 721) || KALOS_PARENT_FORMS.has(id) || KALOS_NO_EGGS.has(id));
+            if (!Number.isSafeInteger(id) || (!additionalSpecies && !RANGES.some(([min, max]) => id >= min && id <= max))) {
                 throw Error(`槽位 ${index + 1} 的物种编号无法识别。`);
             }
             if (!validFlag(mon.shiny) || !validFlag(mon.noEgg)) {
@@ -64,7 +85,8 @@
             }
             const pairing = mon.id === DITTO && (firstDitto === -1 || index === firstDitto);
             const questGift = QUEST_EGG_BUILDS.has(build) ? QUEST_EGG_GIFTS.get(mon.id) : undefined;
-            const canLay = questGift ? Boolean(gifts?.[questGift] && (mon.id === 442 || gifts?.['rotom-tv'])) : !NO_EGGS.has(mon.id);
+            const canLay = questGift ? Boolean(gifts?.[questGift] && (id === 442 || gifts?.['rotom-tv'])) :
+                !NO_EGGS.has(id) && !(KALOS_BUILDS.has(build) && KALOS_NO_EGGS.has(id));
             return {slot: index + 1, id: mon.id, shiny: Boolean(mon.shiny), pairing,
                 eligible: !pairing && !mon.noEgg && canLay};
         });
@@ -963,7 +985,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -1587,8 +1609,9 @@
         "566": "始祖小鸟",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
+    const OPAL_TIER = '蛋白石';
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
     const GEODE_SCAN_LIMIT = 2000;
     const GEODE_TYPE_NAMES = {
@@ -1633,14 +1656,59 @@
         'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
         'flying', 'psychic', 'bug', 'rock', 'ghost', 'dragon', 'dark', 'steel',
     ];
+    // The Kalos build reorders the earlier regions' species tiers as well.
+    const KALOS_GEODE_REGIONS = [
+        {...GEODE_REGIONS[0], key: 'kanto', fallbackFrom: 0, types: [
+            'bug poison normal flying electric ground fairy fire grass water fighting psychic rock steel ghost',
+            'bug flying poison normal electric ground fairy fire grass water fighting psychic rock steel ice ghost',
+            'grass poison fire flying water ice fighting normal bug electric rock dragon',
+            'ice flying electric fire psychic',
+        ]},
+        {...GEODE_REGIONS[1], key: 'johto', fallbackFrom: 14, types: [
+            'normal flying bug poison water electric fairy psychic grass ground dark ghost ice fire',
+            'normal flying bug poison water electric psychic grass fairy rock ground steel fire ice dark dragon fighting',
+            'grass fire water fairy flying psychic dark normal bug steel rock fighting ice electric ground',
+            'electric fire water psychic flying grass',
+        ]},
+        {...GEODE_REGIONS[2], key: 'hoenn', fallbackFrom: 31, types: [
+            'dark normal bug water grass flying ground fighting fairy rock ghost steel psychic electric poison fire ice',
+            'dark normal bug flying poison water grass psychic fairy fighting ghost steel rock electric fire ground dragon ice',
+            'grass fire fighting water ground psychic fairy normal rock bug dragon flying steel',
+            'rock ice steel dragon psychic water ground flying',
+        ]},
+        {...GEODE_REGIONS[3], key: 'sinnoh', fallbackFrom: 48, types: [
+            'normal flying bug electric grass poison water ghost dark steel psychic rock fairy ground fighting ice',
+            'normal flying water bug electric grass poison ground ghost dark psychic steel fighting ice rock',
+            'grass ground fire fighting water steel rock ghost dark dragon flying normal fairy ice psychic electric',
+            'psychic steel dragon water fire normal ghost dark grass',
+        ]},
+        {...GEODE_REGIONS[4], key: 'unova', fallbackFrom: 66, types: [
+            'normal dark psychic flying electric rock fighting bug poison grass fairy water ground fire ghost ice steel',
+            'normal dark grass fire water psychic flying electric rock fighting ground bug poison fairy ghost ice steel dragon',
+            'grass fire fighting water ground steel normal rock flying dark electric dragon ice bug',
+            'psychic fire steel fighting rock grass flying electric dragon ground ice water normal bug',
+        ]},
+        {key: 'kalos', name: '卡洛斯', chapter: 100, badge: 'Maître Kalos', fallbackFrom: 84, types: [
+            'normal flying bug fighting psychic poison water electric ghost grass',
+            'normal ground fire flying bug fairy grass fighting dark psychic steel ghost rock water poison dragon electric ice',
+            'grass fighting fire psychic water dark normal fairy steel ghost rock dragon ice flying electric',
+            'fairy dark flying dragon ground rock psychic ghost fire water',
+        ]},
+    ];
+    const OPAL_TYPES = 'grass poison fire dragon flying water bug normal psychic ghost dark rock fighting electric steel ground fairy ice'.split(' ');
 
-    function geodePool(save) {
+    function geodePool(save, build) {
         const unlocked = save?.adv?.unlocked;
         const badges = save?.adv?.badges ?? [];
         if (!isCounter(unlocked) || !Array.isArray(badges)) throw Error('找不到可识别的地区进度。');
-        const completed = GEODE_REGIONS.filter(region => unlocked > region.chapter || badges.includes(region.badge));
-        const regions = completed.length ? completed : GEODE_REGIONS.filter(region =>
-            region.fallbackFrom !== undefined && unlocked >= region.fallbackFrom);
+        const kalos = KALOS_BUILDS.has(build);
+        const allRegions = kalos ? KALOS_GEODE_REGIONS : GEODE_REGIONS;
+        const traveled = kalos ? save.travel?.to ?? [] : [];
+        if (!Array.isArray(traveled)) throw Error('存档中的旅行记录格式无法识别。');
+        const completed = allRegions.filter(region => unlocked > region.chapter || badges.includes(region.badge));
+        const regions = completed.length ? completed : allRegions.filter(region =>
+            region.fallbackFrom !== undefined && unlocked >= region.fallbackFrom &&
+            (!kalos || region.key === 'kanto' || traveled.includes(region.key)));
         const collection = save.fmt === 2 ? save.mz?.m : save.mons;
         if (!Array.isArray(collection) || (save.fmt !== undefined && save.fmt !== 2)) {
             throw Error('存档中的宝可梦列表格式无法识别。');
@@ -1659,7 +1727,8 @@
             if (tier === 3) for (const type of arceus) types.add(type);
             return [...types];
         });
-        return {completed, regions, pools};
+        if (kalos) pools.push(OPAL_TYPES);
+        return {completed, regions, pools, totalRegions: allRegions.length};
     }
 
     function geodeResult(seed, tier, number, pools) {
@@ -1670,12 +1739,12 @@
         return {to, type: types[Math.floor(roll(9) * types.length)]};
     }
 
-    function forecastGeodes(save) {
-        const {completed, regions, pools} = geodePool(save);
+    function forecastGeodes(save, build) {
+        const {completed, regions, pools, totalRegions} = geodePool(save, build);
         const {since, id} = save.trainer ?? {};
         if (!isSeedPart(since) || !isSeedPart(id)) throw Error('找不到可识别的训练家存档。');
         const seed = `${since}:${id}`;
-        const tiers = GEODE_TIERS.map((_, tier) => {
+        const tiers = pools.map((_, tier) => {
             const opened = save.under?.opened?.[tier] ?? 0;
             const stock = save.under?.geodes?.[tier] ?? 0;
             if (!isCounter(opened) || !isCounter(stock) || !Number.isSafeInteger(opened + GEODE_SCAN_LIMIT)) {
@@ -1689,7 +1758,7 @@
             }
             return {opened, stock, next, upgrades};
         });
-        return {completed, regions, tiers};
+        return {completed, regions, tiers, totalRegions};
     }
 
     function mountGeodeForecast(view) {
@@ -1701,7 +1770,7 @@
         group.append(element('summary', '晶洞预测'), refresh, output);
         view.append(group);
 
-        const describe = ({to, type}) => `${GEODE_TIERS[to]}宝石 · ${GEODE_TYPE_NAMES[type]}属性`;
+        const describe = ({to, type}) => `${to === 4 ? OPAL_TIER : GEODE_TIERS[to] + '宝石'} · ${GEODE_TYPE_NAMES[type]}属性`;
         const upgradeText = (result, stock) => `本档第 ${result.position} 颗 · ${describe(result)}` +
             (result.position > stock ? `（还差 ${result.position - stock} 颗库存）` : '');
 
@@ -1713,16 +1782,16 @@
                 if (!GEODE_FORECAST_BUILDS.has(build)) throw Error('此游戏构建的晶洞规则尚未核对。');
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (raw === null) throw Error('找不到本机游戏存档。');
-                const {completed, regions, tiers} = forecastGeodes(JSON.parse(raw));
+                const {completed, regions, tiers, totalRegions} = forecastGeodes(JSON.parse(raw), build);
                 const names = regions.map(region => region.name).join('、');
-                field(output, '已完成地区　', `${completed.length} / ${GEODE_REGIONS.length}` +
+                field(output, '已完成地区　', `${completed.length} / ${totalRegions}` +
                     (completed.length ? ` · ${names}` : ` · 当前使用已解锁的${names}奖池`));
                 output.append(element('p', '颗数按每档分别从当前存档往后数。开过晶洞或地区进度变化后可重新读取。', 'muted'));
                 tiers.forEach(({opened, stock, next, upgrades}, tier) => {
                     const section = element('section');
-                    field(section, `${GEODE_TIERS[tier]}晶洞　`, `库存 ${stock} · 已开启 ${opened}`);
+                    field(section, `${tier === 4 ? OPAL_TIER : GEODE_TIERS[tier]}晶洞　`, `库存 ${stock} · 已开启 ${opened}`);
                     field(section, '下一颗　', describe(next));
-                    if (tier === 3) field(section, '升档　', '已是最高档');
+                    if (tier >= 3) field(section, '升档　', '无升档');
                     else if (upgrades.length) field(section, '下次升档　', upgradeText(upgrades[0], stock));
                     else field(section, '下次升档　', `未来 ${GEODE_SCAN_LIMIT} 颗内未出现`);
                     if (upgrades.length > 1) {
@@ -1757,7 +1826,7 @@
                             descriptions.set(label, UNDERGROUND_ITEM_DESCRIPTIONS.get(id));
                         }
                         break;
-                    case 'geode': label = GEODE_TIERS[t] && `${GEODE_TIERS[t]}晶洞`; break;
+                    case 'geode': label = t === 4 ? OPAL_TIER + '晶洞' : GEODE_TIERS[t] && `${GEODE_TIERS[t]}晶洞`; break;
                     case 'plate':
                         label = (UNDERGROUND_PLATE_NAMES.get(type) ?? ('未收录石板 · ' + type)) + '（档位 ' + t + '）';
                         break;
@@ -1848,6 +1917,12 @@
             timer: 'Xt', interval: 'io', names: '/bundle/lang-zh-Hans.21da756262.js'}],
         ['19aec1c39b', {hash: '19aec1c39b6ea61ae367408105d39fe1602e532a316ae3c09d2dc604d64ad542',
             timer: 'Vt', interval: 'ro', names: '/bundle/lang-zh-Hans.21da756262.js'}],
+        ['6a9833760e', {hash: '6a9833760ea59af82167b9a0b7f8eda583705175071f998dec7fdcb612a28542',
+            timer: 'us', interval: 'ir', names: '/bundle/lang-zh-Hans.371cc40366.js'}],
+        ['451f56eae2', {hash: '451f56eae266b75fdbec90c6595979c3eceb6141a5977459872158ef1cd9d716',
+            timer: 'us', interval: 'ir', names: '/bundle/lang-zh-Hans.371cc40366.js'}],
+        ['8735c5e80f', {hash: '8735c5e80f1d88b3ec65a5e43b3ed56c6d1cf1ce8f7ac620f774fab891a260b3',
+            timer: 'us', interval: 'ir', names: '/bundle/lang-zh-Hans.371cc40366.js'}],
     ]);
     const UNDERGROUND_THEME_NAMES = {
         flooded: '水淹', volcanic: '火山', crystal: '水晶', dark: '幽暗', ancient: '远古', galleries: '坑道',
@@ -2180,13 +2255,14 @@
         return Math.max(Date.now(), Number.isFinite(clock) ? clock : 0);
     }
 
-    function undergroundAttempts(save, now) {
+    function undergroundAttempts(save, now, build) {
         const under = save?.under;
         const badges = save?.adv?.badges;
         if (Array.isArray(badges) ? !badges.includes('Forêt') : !under) return null;
         const extra = under?.extra ?? 0;
         if (!isCounter(extra)) return null;
-        const limit = [8, 9, 10, 12][Math.min(extra, 3)];
+        const limits = KALOS_BUILDS.has(build) ? [8, 9, 10, 10] : [8, 9, 10, 12];
+        const limit = limits[Math.min(extra, limits.length - 1)];
         const {year, month, day} = parisDateParts(now);
         const used = under?.day === `${year}-${month}-${day}` ? under.sent : 0;
         return isCounter(used) ? {limit, remaining: Math.max(0, limit - used)} : null;
@@ -2249,7 +2325,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -2259,7 +2335,7 @@
                 if (slots != null && !Array.isArray(slots)) throw new Error('地下通道槽位格式无法识别。');
                 const active = slots?.filter(Boolean) ?? [];
                 const now = undergroundNow();
-                const attempts = undergroundAttempts(save, now);
+                const attempts = undergroundAttempts(save, now, build);
                 if (attempts) {
                     const message = attempts.remaining === 0 ? '今日探险次数已用完。' :
                         `今日探险还剩 ${attempts.remaining} 次（每日共 ${attempts.limit} 次）。`;
