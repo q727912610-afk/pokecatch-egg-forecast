@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.55
+// @version      1.2.56
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -286,7 +286,7 @@
             && getComputedStyle(button).visibility === 'visible');
     }
 
-    function mountUpdateReentry() {
+    function mountUpdateReentry(panel) {
         const key = 'pokecatch-plugin.update-reentry';
         const timeout = 5 * 60000;
         let started = 0;
@@ -297,8 +297,50 @@
         let returning = started > 0 && Date.now() >= started && Date.now() - started < timeout;
         let readySince = 0;
         const clicked = new WeakSet();
+        const hourlyKey = 'pokecatch-plugin.hourly-refresh';
+        const hour = 3600000;
+        const setting = element('label', undefined, 'hourly-refresh');
+        const toggle = element('input');
+        toggle.type = 'checkbox';
+        const caption = element('span');
+        setting.append(toggle, caption);
+        panel.querySelector('.plugin-menu').after(setting);
+        try { toggle.checked = sessionStorage.getItem(hourlyKey) === '1'; } catch {}
+        let elapsed = 0;
+        let lastTick = null;
+        let unloading = false;
+        function updateCaption() {
+            const remaining = Math.max(0, Math.ceil((hour - elapsed) / 60000));
+            const text = '前台挂机满1小时自动刷新' + (toggle.checked ?
+                (remaining ? ' · 剩余' + remaining + '分钟' : ' · 等待返回游戏') : '');
+            if (caption.textContent !== text) caption.textContent = text;
+        }
+        function tickHourly() {
+            const now = performance.now();
+            if (lastTick !== null) elapsed += now - lastTick;
+            const playing = toggle.checked && !document.hidden &&
+                !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled') &&
+                document.querySelector('.screen.active, .sleep-fx');
+            lastTick = playing ? now : null;
+            updateCaption();
+            if (!playing || elapsed < hour || unloading ||
+                document.querySelector('#modal-root.open, #screen-trade.active, #enemy-slot .enemy.in-ball')) return;
+            try { sessionStorage.setItem(key, String(Date.now())); } catch { return; }
+            unloading = true;
+            location.reload();
+        }
+        toggle.addEventListener('change', () => {
+            try {
+                if (toggle.checked) sessionStorage.setItem(hourlyKey, '1');
+                else sessionStorage.removeItem(hourlyKey);
+            } catch { toggle.checked = false; }
+            elapsed = 0;
+            lastTick = null;
+            tickHourly();
+        });
 
         function check() {
+            tickHourly();
             if (document.hidden) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
@@ -2432,6 +2474,7 @@
             .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
+            .hourly-refresh { display:flex; align-items:center; gap:6px; margin-bottom:8px; cursor:pointer; }
             .roamer-settings { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
             .roamer-settings label { display: grid; gap: 3px; min-width: 0; }
             .roamer-settings select { max-width: 100%; }
@@ -2501,7 +2544,7 @@
         panel.append(menu, ...views);
         root.append(style, panel, launcher);
         document.body.append(host);
-        mountUpdateReentry();
+        mountUpdateReentry(panel);
         mountRoamer(roamerView, automation);
         mountUnderground(undergroundView);
         mountSpecial(specialView, automation);
