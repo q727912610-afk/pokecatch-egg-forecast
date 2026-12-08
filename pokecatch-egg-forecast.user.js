@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.69
-// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队与晶洞预测
+// @version      1.2.70
+// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测与超级石获取
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
 // @grant        none
@@ -2555,6 +2555,251 @@
         layout();
     }
 
+    // Mega Stones and their sources in the Kalos release (game bundle bd2af65dff).
+    const MEGA_STONES = {
+        venusaurite: '妙蛙花', 'charizardite-x': '喷火龙Ｘ', 'charizardite-y': '喷火龙Ｙ',
+        blastoisinite: '水箭龟', beedrillite: '大针蜂', pidgeotite: '大比鸟', alakazite: '胡地',
+        slowbronite: '呆壳兽', gengarite: '耿鬼', kangaskhanite: '袋兽', pinsirite: '凯罗斯',
+        gyaradosite: '暴鲤龙', aerodactylite: '化石翼龙', ampharosite: '电龙', steelixite: '大钢蛇',
+        scizorite: '巨钳螳螂', heracronite: '赫拉克罗斯', houndoominite: '黑鲁加', tyranitarite: '班基拉斯',
+        sceptilite: '蜥蜴王', blazikenite: '火焰鸡', swampertite: '巨沼怪', gardevoirite: '沙奈朵',
+        sablenite: '勾魂眼', mawilite: '大嘴娃', aggronite: '波士可多拉', medichamite: '恰雷姆',
+        manectite: '雷电兽', sharpedonite: '巨牙鲨', cameruptite: '喷火驼', altarianite: '七夕青鸟',
+        banettite: '诅咒娃娃', absolite: '阿勃梭鲁', glalitite: '冰鬼护', salamencite: '暴飞龙',
+        metagrossite: '巨金怪', lopunnite: '长耳兔', garchompite: '烈咬陆鲨', lucarionite: '路卡利欧',
+        abomasite: '暴雪王', galladite: '艾路雷朵', audinite: '差不多娃娃',
+    };
+    const MEGA_ROUTES = {
+        0: ['kanto', '灰色徽章'], 1: ['kanto', '蓝色徽章'], 3: ['kanto', '彩虹徽章'], 4: ['kanto', '粉红徽章'],
+        15: ['johto', '昆虫徽章'], 17: ['johto', '雾徽章'], 19: ['johto', '钢铁徽章'],
+        20: ['johto', '愤怒之湖'], 22: ['johto', '广播塔'], 30: ['johto', '白银山'],
+        31: ['hoenn', '原石徽章'], 32: ['hoenn', '拳头徽章'], 33: ['hoenn', '发电徽章'],
+        34: ['hoenn', '热量徽章'], 35: ['hoenn', '烟囱山'], 37: ['hoenn', '羽毛徽章'],
+        38: ['hoenn', '送神山'], 39: ['hoenn', '心灵徽章'], 41: ['hoenn', '雨滴徽章'],
+        49: ['sinnoh', '森林徽章'], 50: ['sinnoh', '遗迹徽章'], 51: ['sinnoh', '铺石徽章'],
+        52: ['sinnoh', '湿地徽章'], 55: ['sinnoh', '冰河徽章'],
+        85: ['kalos', '密阿雷市'], 89: ['kalos', '植物徽章'], 94: ['kalos', '冰山徽章'],
+    };
+    const MEGA_METHODS = {
+        wild: '野怪掉落', spot: '地图问号', boss: '章节超级首领', story: '剧情赠送',
+        geode: '超级晶洞', rank: '提升等阶', pension: '寄养与孵蛋', tower: '对战塔', casino: '推币机',
+    };
+    const MEGA_WILD = {
+        venusaurite: [1, '击败妙蛙种子一家', [[0, '常青森林']]],
+        'charizardite-x': [1, '夜间击败小火龙一家', [[1, '3号道路'], [3, '9号道路']]],
+        'charizardite-y': [1, '夜间击败小火龙一家', [[1, '3号道路'], [3, '9号道路']]],
+        blastoisinite: [1, '雨天击败杰尼龟一家', [[0, '1号道路'], [1, '金球大桥']]],
+        beedrillite: [1, '白天击败独角虫一家', [[0, '常青森林']]],
+        pinsirite: [5, '白天击败凯罗斯', [[17, '自然公园'], [4, '狩猎地带']]],
+        scizorite: [5, '白天击败飞天螳螂或巨钳螳螂', [[17, '自然公园']]],
+        heracronite: [5, '白天击败赫拉克罗斯', [[15, '33号道路'], [20, '42号道路']]],
+        houndoominite: [2.5, '夜间击败戴鲁比或黑鲁加', [[22, '广播塔'], [52, '立志湖畔']]],
+        tyranitarite: [5, '击败幼基拉斯一家，18号道路的目标夜间出现', [[30, '白银山'], [94, '18号道路']]],
+        sceptilite: [1, '击败木守宫一家', [[31, '101号道路'], [37, '119号道路']]],
+        blazikenite: [1, '夜间击败火稚鸡一家', [[31, '102–103号道路']]],
+        swampertite: [1, '雨天击败水跃鱼一家', [[31, '104号道路']]],
+        mawilite: [5, '击败大嘴娃', [[41, '觉醒祠堂'], [32, '石之洞窟']]],
+        aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟']]],
+        lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场'], [49, '花苑花田']]],
+    };
+    const MEGA_SPOTS = {
+        gengarite: [4, '宝可梦塔', '耿鬼'],
+        ampharosite: [19, '浅葱灯塔', '电龙'],
+        medichamite: [38, '送神山山顶', '恰雷姆', '雾天'],
+        cameruptite: [34, '112号道路', '喷火驼', '烈日'],
+        banettite: [38, '送神山山顶', '诅咒娃娃', '夜间'],
+        galladite: [51, '209号道路', '艾路雷朵和沙奈朵'],
+    };
+    const MEGA_BOSSES = {
+        slowbronite: [4, '12–13号道路', '雨天'],
+        gyaradosite: [20, '愤怒之湖', '雷雨'],
+        absolite: [37, '120号道路', '雷雨'],
+        abomasite: [55, '216／217号道路', '暴风雪'],
+        pidgeotite: [0, '1／2号道路', '强风'],
+        manectite: [33, '110号道路', '雷雨'],
+        altarianite: [35, '114号道路', '强风'],
+        glalitite: [38, '送神山山顶', '下雪'],
+        sharpedonite: [39, '124号道路', '雨天'],
+        lucarionite: [89, '精练之塔'],
+    };
+    const MEGA_LAB = {venusaurite: 1, 'charizardite-x': 4, 'charizardite-y': 4, blastoisinite: 7};
+    const MEGA_GEODES = new Set(['aerodactylite', 'steelixite', 'sablenite']);
+    const MEGA_RANK = new Set(['gardevoirite', 'salamencite', 'garchompite']);
+
+    function missingMegaStones(save) {
+        const obtained = (key, variant) => {
+            const counts = save.mega?.[variant]?.[key];
+            return Array.isArray(counts) && (Number(counts[0]) > 0 || Number(counts[1]) > 0);
+        };
+        return Object.entries(MEGA_STONES).map(([key, name]) => ({
+            key, name, missing: ['g', 's'].filter(variant => !obtained(key, variant))
+        })).filter(stone => stone.missing.length);
+    }
+
+    function megaStoneSources(stone, save) {
+        const {key, name, missing} = stone;
+        const variantName = variant => variant === 's' ? '异色' : '普通';
+        const routes = [];
+        const gifts = save.adv.gifts ?? {};
+        const starter = Number(gifts['starter-kanto-kalos']);
+        if (missing.includes('g') && MEGA_LAB[key] && !gifts['gem-kanto-kalos'] &&
+            (!starter || starter === MEGA_LAB[key])) {
+            routes.push({kind: 'story', text: '普通版 · 布拉塔诺博士的研究所，按关都初学者宝可梦领取',
+                chapters: [[85, '研究所']]});
+        }
+        const wild = MEGA_WILD[key];
+        if (wild) routes.push({kind: 'wild', text: `${wild[1]} · 符合条件的每场 ${wild[0]}%`, chapters: wild[2]});
+        const spot = MEGA_SPOTS[key];
+        if (spot) {
+            const queued = Object.hasOwn(save.mega?.wait ?? {}, key)
+                ? (save.mega.wait[key] ? 's' : 'g')
+                : save.mega?.spot?.key === key ? (save.mega.spot.shiny ? 's' : 'g') : null;
+            const text = queued && missing.includes(queued)
+                ? `${spot[1]}已有${variantName(queued)}进化石待拾取`
+                : `队伍带${spot[2]}${spot[3] ? ' · ' + spot[3] : ''} · 在${spot[1]}触发问号 · 每次判定 1%，两次判定至少隔 15 场战斗`;
+            routes.push({kind: 'spot', text, chapters: [[spot[0], spot[1]]]});
+        }
+        const boss = MEGA_BOSSES[key];
+        if (boss && (key !== 'lucarionite' || missing.includes('s'))) {
+            const text = key === 'lucarionite' ? '异色版 · 击败可尔妮的异色超级路卡利欧，必掉'
+                : `在${boss[2]}且首领出现时挑战 · 胜利后 5% 掉落与首领同色的石头`;
+            routes.push({kind: 'boss', text, chapters: [[boss[0], boss[1]]]});
+        }
+        if (key === 'lucarionite' && missing.includes('g')) {
+            routes.push({kind: 'story', text: '普通版 · 精练之塔剧情，战胜可尔妮后领取',
+                chapters: [[89, '精练之塔']], finished: Boolean(gifts['gem-lucario'])});
+        }
+        if (MEGA_GEODES.has(key)) routes.push({kind: 'geode', text: '地下通道 150 层起掉超级晶洞 · 开洞时 5% 额外出一颗候选超级石',
+            screen: 'underground', label: '去地下通道'});
+        if (MEGA_RANK.has(key)) routes.push({kind: 'rank', text: `把${name}提升到等阶Ⅴ，获得同色进化石`,
+            screen: 'team', label: '去队伍／电脑'});
+        if (key === 'kangaskhanite') routes.push({kind: 'pension', text: '在寄养屋孵出袋兽，获得同色进化石',
+            screen: 'pension', label: '去寄养屋'});
+        if (key === 'audinite') {
+            const progress = missing.map(variant => variantName(variant) + ' ' + (Number(save.mega?.au?.[variant === 's' ? 1 : 0]) || 0) + '/100');
+            routes.push({kind: 'pension', text: '寄养对应颜色的差不多娃娃，等待其在寄养期间累计 100 次孵蛋 · ' + progress.join(' · '),
+                screen: 'pension', label: '去寄养屋'});
+        }
+        if (key === 'metagrossite') {
+            const best = Math.max(Number(save.tower?.top) || 0, Number(save.tower?.best?.floor) || 0, Number(save.tower?.prev?.floor) || 0);
+            routes.push({kind: 'tower', text: '普通 165 层 · 异色 200 层 · 历史最高 ' + best + ' 层',
+                screen: 'raid', sub: '[data-raid-page="tower"], #screen-raid.active [data-tw-tab="tower"]', label: '去对战塔'});
+        }
+        if (key === 'alakazite') routes.push({kind: 'casino', text: '游戏城推币机，收取带超级石的奖品代币',
+            screen: 'casino', sub: 'button[data-cs-tab="push"]:not(.locked)', label: '去推币机'});
+        return routes;
+    }
+
+    function mountMegaStones(view) {
+        const toolbar = element('div', undefined, 'toolbar');
+        const method = element('select');
+        method.setAttribute('aria-label', '按获取方式筛选');
+        for (const [value, label] of [['', '全部获取方式'], ...Object.entries(MEGA_METHODS)]) {
+            const option = element('option', label);
+            option.value = value;
+            method.append(option);
+        }
+        const reread = element('button', '重新读取存档');
+        reread.type = 'button';
+        toolbar.append(method, reread);
+        const status = element('p', undefined, 'muted');
+        status.setAttribute('role', 'status');
+        const list = element('div');
+        view.append(toolbar, status, list);
+
+        function go(route, chapter) {
+            if (document.querySelector('#modal-root.open')) {
+                status.textContent = '请先处理游戏弹窗，再前往获取地点。';
+                return;
+            }
+            if (chapter != null) {
+                const [region, title] = MEGA_ROUTES[chapter];
+                if (!document.querySelector('#screen-adventure.active, #screen-map.active')) {
+                    document.querySelector('#tabs button[data-screen="adventure"]:not(.locked)')?.click();
+                }
+                const currentMap = document.querySelector('#screen-map.active #map-root');
+                const map = currentMap ? selectMapRegion(currentMap, region) : openMap(region)?.map;
+                const row = map?.querySelector(`button.mp-row:not(.locked)[data-ch="${chapter}"]`);
+                if (isVisible(row) && route.kind === 'boss') {
+                    row.click();
+                    status.textContent = '已打开「' + title + '」的地图详情。首领出现时，可在详情里点「挑战」。';
+                } else if (isVisible(row) && clickChapter(map, row, String(chapter), false)) {
+                    status.textContent = '已前往「' + title + '」。';
+                } else status.textContent = '游戏地图暂时无法进入该章节。';
+                return;
+            }
+            const tab = document.querySelector(`#tabs button[data-screen="${route.screen}"]:not(.locked)`);
+            const screen = '#screen-' + route.screen + '.active';
+            if (!document.querySelector(screen)) tab?.click();
+            if (!document.querySelector(screen)) {
+                status.textContent = '游戏尚未开放这个入口。';
+                return;
+            }
+            if (route.sub) {
+                const sub = document.querySelector(route.sub);
+                if (!isVisible(sub)) {
+                    status.textContent = '已打开对应页面，当前入口暂不可用。';
+                    return;
+                }
+                sub.click();
+            }
+            status.textContent = '已打开对应的游戏页面。';
+        }
+
+        function display() {
+            list.replaceChildren();
+            let save;
+            try { save = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch {}
+            if (!save?.adv) {
+                status.textContent = '找不到本地冒险存档。';
+                return;
+            }
+            const {build} = gameBuild();
+            const routesVerified = build === 'bd2af65dff';
+            if (!routesVerified) {
+                status.textContent = '当前构建的章节尚未核对，可查看获取条件。';
+            } else {
+                status.textContent = '';
+            }
+            const leagueDone = (save.adv.unlocked ?? 0) > 100 || save.adv.badges?.includes('Maître Kalos');
+            const stones = missingMegaStones(save);
+            const total = 2 * Object.keys(MEGA_STONES).length;
+            const missing = stones.reduce((sum, stone) => sum + stone.missing.length, 0);
+            list.append(element('p', `已获得 ${total - missing}/${total} · 缺 ${missing} 个普通或异色版本`, 'muted'));
+            if (!leagueDone) list.append(element('p', '剧情赠送可随剧情领取。其余获取方式需先通过卡洛斯联盟。', 'notice'));
+            let visible = 0;
+            for (const stone of stones) {
+                const routes = megaStoneSources(stone, save).filter(route => !method.value || method.value === route.kind);
+                if (!routes.length) continue;
+                visible++;
+                const card = element('details', undefined, 'mega-stone');
+                const variants = stone.missing.map(variant => variant === 's' ? '异色' : '普通').join('、');
+                card.append(element('summary', `${stone.name}进化石 · 缺${variants}`));
+                for (const route of routes) {
+                    const note = element('p', `${MEGA_METHODS[route.kind]} · ${route.text}`, 'muted');
+                    card.append(note);
+                    const destinations = element('div', undefined, 'toolbar');
+                    const requiresLeague = route.kind !== 'story' && !leagueDone;
+                    for (const [chapter, label] of route.chapters ?? [[null, route.label]]) {
+                        const button = element('button', chapter == null ? label : `${label} · ${MEGA_ROUTES[chapter][1]}`);
+                        button.type = 'button';
+                        const chapterUnavailable = chapter != null && (!routesVerified || !(chapter <= save.adv.unlocked));
+                        button.disabled = Boolean(requiresLeague || route.finished || chapterUnavailable);
+                        button.addEventListener('click', () => go(route, chapter));
+                        destinations.append(button);
+                    }
+                    if (route.finished) card.append(element('p', '存档记录该剧情赠礼已领取。', 'muted'));
+                    card.append(destinations);
+                }
+                list.append(card);
+            }
+            if (!visible) list.append(element('p', missing ? '这个获取方式下没有缺失的超级石。' : '普通和异色超级石均已集齐。', 'muted'));
+        }
+        method.addEventListener('change', display);
+        reread.addEventListener('click', display);
+        return display;
+    }
+
     function mount() {
         const host = element('div');
         host.id = 'pc-egg-forecast';
@@ -2582,6 +2827,9 @@
             .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
+            .mega-stone { padding: 5px 0; border-bottom: 1px solid #41605d; }
+            .mega-stone .toolbar { margin-bottom: 7px; }
+            .mega-stone button:disabled { cursor: default; opacity: .5; }
             .hourly-refresh { display:flex; align-items:center; gap:6px; margin-bottom:8px; cursor:pointer; }
             .roamer-settings { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
             .roamer-settings label { display: grid; gap: 3px; min-width: 0; }
@@ -2631,11 +2879,13 @@
         const roamerView = element('section');
         const undergroundView = element('section');
         const specialView = element('section');
+        const megaView = element('section');
+        const readMegaStones = mountMegaStones(megaView);
         const automation = {owner: null};
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
-        const views = [eggView, roamerView, undergroundView, specialView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取'].map((label, index) => {
+        const views = [eggView, roamerView, undergroundView, specialView, megaView];
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
@@ -2645,6 +2895,7 @@
                     view.hidden = item !== index;
                     choices[item].setAttribute('aria-pressed', String(item === index));
                 });
+                if (views[index] === megaView) readMegaStones();
             });
             menu.append(choice);
             return choice;
