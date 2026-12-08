@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.70
+// @version      1.2.71
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测与超级石获取
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -310,7 +310,7 @@
             && getComputedStyle(button).visibility === 'visible');
     }
 
-    function mountUpdateReentry(panel) {
+    function mountUpdateReentry(panel, automation) {
         const key = 'pokecatch-plugin.update-reentry';
         const timeout = 5 * 60000;
         let started = 0;
@@ -342,7 +342,7 @@
         function tickHourly() {
             const now = performance.now();
             if (lastTick !== null) elapsed += now - lastTick;
-            const playing = toggle.checked && !document.hidden &&
+            const playing = toggle.checked && automation.owner !== 'league' && !document.hidden &&
                 !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled') &&
                 document.querySelector('.screen.active, .sleep-fx');
             lastTick = playing ? now : null;
@@ -365,7 +365,7 @@
 
         function check() {
             tickHourly();
-            if (document.hidden) return;
+            if (document.hidden || automation.owner === 'league') return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
             if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
@@ -913,8 +913,8 @@
                 showToggle();
             });
             loadTargets.addEventListener('click', () => {
-                if (automation.owner === 'special') {
-                    settingsStatus.textContent = '请先停止特殊获取。';
+                if (automation.owner && automation.owner !== 'roamer') {
+                    settingsStatus.textContent = '请先停止当前的自动任务。';
                     return;
                 }
                 const save = readSave();
@@ -946,8 +946,8 @@
             });
             toggle.addEventListener('click', () => {
                 const nextEnabled = !enabled;
-                if (nextEnabled && automation.owner === 'special') {
-                    settingsStatus.textContent = '同一时间只能运行一个目标，请先停止特殊获取。';
+                if (nextEnabled && automation.owner && automation.owner !== 'roamer') {
+                    settingsStatus.textContent = '同一时间只能运行一个自动任务，请先停止当前任务。';
                     return;
                 }
                 enabled = false;
@@ -2800,6 +2800,142 @@
         return display;
     }
 
+    function mountLeagueFarm(view, automation) {
+        const first = 96;
+        const champion = 100;
+        const start = element('button', '开启刷联盟');
+        const stop = element('button', '停止刷联盟');
+        start.type = stop.type = 'button';
+        stop.disabled = true;
+        const toolbar = element('div', undefined, 'toolbar');
+        toolbar.append(start, stop);
+        const status = element('p', undefined, 'muted');
+        status.setAttribute('role', 'status');
+        view.append(element('p', '卡洛斯联盟 · 在地图界面挂机，打完冠军前的训练家就重开。若前四位还有未击败的成员，会在那一关提前重开。', 'muted'), toolbar, status);
+
+        let rounds = 0;
+        let initialEarned = 0;
+        let lastRaw;
+        let save;
+        let retryAt = 0;
+        let saveAt = 0;
+        let wentToFirst = false;
+        const mapRoot = () => document.querySelector('#screen-map.active #map-root');
+        const active = () => automation.owner === 'league';
+        const money = () => Number(save?.stats?.earned) || 0;
+
+        function read() {
+            try {
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (raw !== lastRaw) {
+                    save = JSON.parse(raw);
+                    lastRaw = raw;
+                }
+            } catch { save = null; }
+            return save?.adv;
+        }
+        function onMap() {
+            if (!mapRoot()) document.querySelector('#tabs button[data-screen="map"]:not(.locked)')?.click();
+            return mapRoot();
+        }
+        function restart(state) {
+            const root = onMap();
+            const map = root && selectMapRegion(root, 'kalos');
+            const row = map?.querySelector('button.mp-row:not(.locked)[data-ch="L"]');
+            if (!isVisible(row)) return false;
+            const inLeague = state.chapter >= first && state.chapter <= champion;
+            const selector = inLeague ? `.ch-det button[data-restart="${first}"]` : '.ch-det button[data-go="L"]';
+            let button = map.querySelector(selector);
+            if (!isVisible(button)) {
+                row.click();
+                button = map.querySelector(selector);
+            }
+            if (!isVisible(button)) return false;
+            button.click();
+            return Boolean(onMap());
+        }
+        function stopFarm(message) {
+            if (active()) automation.owner = null;
+            start.disabled = false;
+            stop.disabled = true;
+            status.textContent = message;
+        }
+        function missingRequirement(state) {
+            if (gameBuild().build !== 'bd2af65dff') return '当前游戏版本的联盟入口尚未核对。';
+            if (!Number.isInteger(state?.unlocked) || state.unlocked < first) return '请先通过卡洛斯冠军之路，解锁联盟。';
+            if (state.unlocked > champion || state.badges?.includes('Maître Kalos')) return '这个存档已通关卡洛斯联盟。';
+            if (!save.team?.length) return '请先配置冒险队伍。';
+            if (state.zone || state.tower || state.league || state.event) return '请先退出特殊挑战，回到普通冒险。';
+            return '';
+        }
+        function tick() {
+            if (!active() || document.hidden) return;
+            onMap();
+            const now = Date.now();
+            if (now >= saveAt) {
+                saveAt = now + 5000;
+                // At an unbeaten leader the battle loop can pause before its next autosave.
+                document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
+            }
+            const state = read();
+            const problem = missingRequirement(state);
+            if (problem) {
+                stopFarm(problem);
+                return;
+            }
+            const inLeague = state.chapter >= first && state.chapter <= champion;
+            const node = state.nodes?.[state.node];
+            const gym = node?.type === 'gym' && node.gym;
+            // Off the adventure screen the game waits before an unbeaten leader.
+            const firstVisit = gym && state.chapter === state.unlocked && !state.badges?.includes(gym.badge)
+                && !state.paidLeaders?.[`${state.chapter}:${gym.leader}`];
+            const championGate = state.chapter === champion && (gym || state.battle?.kind === 'gym');
+            const shouldRestart = !wentToFirst || !inLeague || (!state.battle && firstVisit) || championGate;
+            if (shouldRestart && !document.querySelector('#modal-root.open, .cu-veil') && now >= retryAt) {
+                retryAt = now + 4000;
+                if (!restart(state)) {
+                    stopFarm('无法重开卡洛斯联盟。请确认地图入口已开放后重试。');
+                    return;
+                }
+                if (wentToFirst) rounds++;
+                wentToFirst = true;
+            }
+            const text = `刷联盟中 · 已重开 ${rounds} 次 · 战斗收入 +${Math.max(0, money() - initialEarned).toLocaleString()} ₽`;
+            if (status.textContent !== text) status.textContent = text;
+        }
+        start.addEventListener('click', () => {
+            if (automation.owner) {
+                status.textContent = '请先停止其他自动捕获任务。';
+                return;
+            }
+            const problem = missingRequirement(read());
+            if (problem || document.querySelector('#modal-root.open, .title-fx, .cu-veil')) {
+                status.textContent = problem || '请先进入游戏并处理弹窗。';
+                return;
+            }
+            if (!onMap()) {
+                status.textContent = '游戏地图暂时打不开。';
+                return;
+            }
+            rounds = retryAt = saveAt = 0;
+            wentToFirst = false;
+            initialEarned = money();
+            automation.owner = 'league';
+            start.disabled = true;
+            stop.disabled = false;
+            tick();
+        });
+        stop.addEventListener('click', () => stopFarm('已停止，当前停留在地图。'));
+        const adventure = document.getElementById('screen-adventure');
+        if (adventure) {
+            new MutationObserver(() => {
+                if (active() && adventure.classList.contains('active')) onMap();
+            }).observe(adventure, {attributes: true, attributeFilter: ['class']});
+        }
+        document.addEventListener('visibilitychange', tick);
+        setInterval(tick, 750);
+    }
+
     function mount() {
         const host = element('div');
         host.id = 'pc-egg-forecast';
@@ -2880,12 +3016,13 @@
         const undergroundView = element('section');
         const specialView = element('section');
         const megaView = element('section');
+        const leagueView = element('section');
         const readMegaStones = mountMegaStones(megaView);
         const automation = {owner: null};
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
-        const views = [eggView, roamerView, undergroundView, specialView, megaView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取'].map((label, index) => {
+        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView];
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
@@ -2903,10 +3040,11 @@
         panel.append(menu, ...views);
         root.append(style, panel, launcher);
         document.body.append(host);
-        mountUpdateReentry(panel);
+        mountUpdateReentry(panel, automation);
         mountRoamer(roamerView, automation);
         mountUnderground(undergroundView);
         mountSpecial(specialView, automation);
+        mountLeagueFarm(leagueView, automation);
 
         mountLauncher(host, panel, launcher);
         mountTradeBadges();
