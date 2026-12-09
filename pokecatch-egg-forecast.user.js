@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.72
+// @version      1.2.73
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测与超级石获取
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2749,14 +2749,24 @@
         const stop = element('button', '停止自动刷石');
         stop.type = 'button';
         stop.hidden = true;
-        toolbar.append(method, reread, stop);
+        const start = element('button', '开始刷队列');
+        start.type = 'button';
+        start.disabled = true;
+        toolbar.append(method, reread);
+        const queueTitle = element('p', '刷石队列 · 从下方选择路线加入', 'muted');
+        const queueList = element('ol', undefined, 'roamer-queue');
+        const queueControls = element('div', undefined, 'toolbar');
+        queueControls.append(start, stop);
         const status = element('p', undefined, 'muted');
         status.setAttribute('role', 'status');
         const list = element('div');
-        view.append(toolbar, status, list);
+        view.append(toolbar, queueTitle, queueList, queueControls, status, list);
 
+        const queue = [];
         let farm = null;
+        let resumeAt = 0;
         let lastRaw, snapshot;
+        const running = () => automation.owner === 'mega';
         function read() {
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -2784,18 +2794,107 @@
         function finish(message) {
             farm = null;
             automation.owner = null;
-            stop.hidden = true;
+            renderQueue();
             display();
             status.textContent = message;
+        }
+        function renderQueue() {
+            start.disabled = running() || !queue.length;
+            stop.hidden = !running();
+            queueList.hidden = !queue.length;
+            queueList.replaceChildren();
+            queue.forEach((task, index) => {
+                const current = farm?.task === task;
+                const row = element('li', `${task.stone.name}进化石 · ${task.label}${current ? ' · 正在刷' : ''}`);
+                const up = element('button', '上移');
+                up.type = 'button';
+                up.disabled = index === 0 || current || queue[index - 1] === farm?.task;
+                up.addEventListener('click', () => {
+                    [queue[index - 1], queue[index]] = [queue[index], queue[index - 1]];
+                    renderQueue();
+                });
+                const remove = element('button', '移除');
+                remove.type = 'button';
+                remove.disabled = current;
+                remove.addEventListener('click', () => {
+                    queue.splice(index, 1);
+                    renderQueue();
+                });
+                row.append(up, remove);
+                queueList.append(row);
+            });
+        }
+        function addToQueue(stone, route, [chapter, label, areas, when]) {
+            const idx = queue.findIndex(task => task.stone.key === stone.key);
+            if (idx >= 0 && queue[idx] === farm?.task) return;
+            const task = {stone, chapter, label, areas, when, isBoss: route.kind === 'boss', waitUntil: 0};
+            if (idx < 0) queue.push(task);
+            else queue[idx] = task;
+            renderQueue();
+            if (!running()) status.textContent = `第 ${idx < 0 ? queue.length : idx + 1} 项 · ${stone.name}进化石`;
+        }
+        function taskWait(task, save, now) {
+            if (task.isBoss) return now < task.waitUntil ? '等待首领出现' : '';
+            return megaWildWait(task.chapter, task.when, save, now + 3500);
+        }
+        function selectNext(save, now) {
+            for (let i = queue.length - 1; i >= 0; i--) {
+                const {stone} = queue[i];
+                if (stone.missing.some(variant => hasMegaStone(save, stone.key, variant))) queue.splice(i, 1);
+            }
+            if (!queue.length) {
+                finish('刷石队列已完成。');
+                return;
+            }
+            const ready = queue.findIndex(task => !taskWait(task, save, now));
+            if (ready === -1) {
+                const waits = queue.map(task => `${task.stone.name}${taskWait(task, save, now)}`);
+                status.textContent = '队列等待中 · ' + waits.join('、');
+                resumeAt = now + 5000;
+            } else {
+                queue.push(...queue.splice(0, ready));
+                farm = {...queue[0], task: queue[0], next: 0, nextSave: 0, rounds: 0};
+                farmStatus('准备前往获取地点');
+            }
+            renderQueue();
+        }
+        function deferFarm(now) {
+            queue.push(queue.shift());
+            farm = null;
+            resumeAt = now;
+        }
+        function completeFarm(message) {
+            if (farm.stopMessage) {
+                finish(farm.stopMessage);
+                return;
+            }
+            queue.shift();
+            if (!queue.length) {
+                finish(message + '刷石队列已完成。');
+                return;
+            }
+            farm = null;
+            resumeAt = Date.now() + 600;
+            display();
+            renderQueue();
+            status.textContent = message + '准备切换下一项。';
         }
         function farmStatus(text) {
             const message = `${farm.stone.name}进化石 · ${text}`;
             if (status.textContent !== message) status.textContent = message;
         }
         function tickFarm() {
-            if (!farm || document.hidden) return;
+            if (!running() || document.hidden) return;
             let save = read();
             const now = Date.now();
+            if (!MEGA_ROUTE_BUILDS.has(gameBuild().build) || !megaLeagueDone(save)) {
+                finish('已停止，无法确认游戏版本或卡洛斯联盟进度。');
+                return;
+            }
+            if (!farm) {
+                if (now >= resumeAt) selectNext(save, now);
+                if (!farm) return;
+            }
             if (farm.refreshRoute && now >= farm.nextSave) {
                 farm.nextSave = now + 1200;
                 document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
@@ -2803,15 +2902,15 @@
             }
             const state = save?.adv;
             const {stone, chapter, label, areas, when, isBoss} = farm;
-            if (!MEGA_ROUTE_BUILDS.has(gameBuild().build) || !megaLeagueDone(save) || !state) {
+            if (!state) {
                 finish('已停止，无法确认游戏版本或卡洛斯联盟进度。');
                 return;
             }
             const inBoss = isBoss && state.zone?.mch === stone.key;
             const obtained = stone.missing.find(variant => hasMegaStone(save, stone.key, variant));
-            if (obtained) farm.stopMessage = `已取得${obtained === 's' ? '异色' : '普通'}${stone.name}进化石，自动刷石已停止。`;
-            if (farm.stopMessage && !inBoss) {
-                finish(farm.stopMessage);
+            const obtainedMessage = obtained ? `已取得${obtained === 's' ? '异色' : '普通'}${stone.name}进化石。` : '';
+            if ((obtainedMessage || farm.stopMessage) && !inBoss) {
+                completeFarm(obtainedMessage);
                 return;
             }
             if ((!inBoss && state.zone) || state.event || state.tower || state.league) {
@@ -2820,13 +2919,17 @@
             }
             if (document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')) return;
             if (inBoss) {
-                if (farm.stopMessage) {
+                if (obtainedMessage || farm.stopMessage) {
                     const entry = mapEntry(chapter);
                     if (entry) {
                         entry.row.click();
-                        if (switchChapter(entry, chapter, false)) finish(farm.stopMessage);
+                        if (switchChapter(entry, chapter, false)) completeFarm(obtainedMessage);
                     }
                 } else farmStatus('正在挑战超级首领，游戏会在当前时段内重试');
+                return;
+            }
+            if (taskWait(farm.task, save, now)) {
+                deferFarm(now);
                 return;
             }
             if (!isBoss && state.chapter === chapter && Array.isArray(state.nodes)) {
@@ -2836,21 +2939,13 @@
                     return;
                 }
                 farm.refreshRoute = state.node >= Math.max(0, last - 1);
-                if (state.node <= last && !megaWildWait(chapter, when, save, now)) {
+                if (state.node <= last) {
                     farmStatus(`正在刷${label} · 已重开 ${farm.rounds} 次`);
                     return;
                 }
             }
             if (state.pending || state.battle?.enemies?.some(enemy => enemy?.shiny)) return;
             if (now < farm.next) return;
-            if (!isBoss) {
-                const wait = megaWildWait(chapter, when, save, now + 3500);
-                if (wait) {
-                    farmStatus(wait);
-                    farm.next = now + 5000;
-                    return;
-                }
-            }
             farm.next = now + (isBoss ? 10000 : 3000);
             const entry = mapEntry(chapter);
             if (!entry) {
@@ -2867,11 +2962,7 @@
                     return;
                 }
                 const slot = Math.floor(now / 3600000);
-                if (farm.lastEmptySlot === slot) {
-                    farmStatus('当前时段没有首领，等待下一次出现');
-                    return;
-                }
-                farm.lastEmptySlot = slot;
+                farm.task.waitUntil = (slot + 1) * 3600000;
             }
             if (!switchChapter(entry, chapter, state.chapter === chapter)) {
                 finish('已停止，地图暂时无法重开所选章节。');
@@ -2879,9 +2970,10 @@
             }
             farm.rounds++;
             farm.refreshRoute = false;
-            farmStatus(isBoss ? '当前时段没有首领，已重开并等待下次刷新' : `正在刷${label} · 已重开 ${farm.rounds} 次`);
+            if (isBoss) deferFarm(now);
+            else farmStatus(`正在刷${label} · 已重开 ${farm.rounds} 次`);
         }
-        function startFarm(stone, route, [chapter, label, areas, when]) {
+        function startQueue() {
             if (automation.owner) {
                 status.textContent = '请先停止当前的自动任务。';
                 return;
@@ -2891,9 +2983,8 @@
                 return;
             }
             automation.owner = 'mega';
-            farm = {stone, chapter, label, areas, when, isBoss: route.kind === 'boss', next: 0, nextSave: 0, rounds: 0};
-            stop.hidden = false;
-            farmStatus('准备前往获取地点');
+            resumeAt = 0;
+            renderQueue();
             tickFarm();
         }
 
@@ -2947,7 +3038,7 @@
             const routesVerified = MEGA_ROUTE_BUILDS.has(build);
             if (!routesVerified) {
                 status.textContent = '当前构建的章节尚未核对，可查看获取条件。';
-            } else if (!farm) {
+            } else if (!running()) {
                 status.textContent = '';
             }
             const leagueDone = megaLeagueDone(save);
@@ -2978,10 +3069,10 @@
                         button.addEventListener('click', () => go(route, chapter));
                         destinations.append(button);
                         if (route.kind === 'wild' || route.kind === 'boss') {
-                            const auto = element('button', route.kind === 'wild' ? '自动刷 · ' + label : '自动挑战');
+                            const auto = element('button', route.kind === 'wild' ? '加入队列 · ' + label : '首领加入队列');
                             auto.type = 'button';
                             auto.disabled = button.disabled;
-                            auto.addEventListener('click', () => startFarm(stone, route, destination));
+                            auto.addEventListener('click', () => addToQueue(stone, route, destination));
                             destinations.append(auto);
                         }
                     }
@@ -2994,8 +3085,13 @@
         }
         method.addEventListener('change', display);
         reread.addEventListener('click', display);
+        start.addEventListener('click', startQueue);
         stop.addEventListener('click', () => {
-            if (!farm) return;
+            if (!running()) return;
+            if (!farm) {
+                finish('已停止自动刷石。');
+                return;
+            }
             farm.stopMessage = '已停止自动刷石。';
             tickFarm();
         });
