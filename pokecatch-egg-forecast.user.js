@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.74
+// @version      1.2.75
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -15,19 +15,19 @@
     'use strict';
 
     const SAVE_KEY = 'gachamon-save-v1';
-    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1']);
-    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
+    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3']);
+    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3']);
     const VERIFIED_BUILDS = new Map([
         ['f1ef0dd44e', 1], ['afec80c6e0', 1],
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4],
     ]);
-    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
+    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3']);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
-    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
+    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3']);
+    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3']);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -988,7 +988,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -1615,7 +1615,7 @@
         "566": "始祖小鸟",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const OPAL_TIER = '蛋白石';
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
@@ -1701,6 +1701,10 @@
             'fairy dark flying dragon ground rock psychic ghost fire water',
         ]},
     ];
+    const SUPREME_GEODE_BUILDS = new Set(['04653a29e3']);
+    const SUPREME_GEODE_NAME = '至尊晶洞';
+    const SUPREME_GEM_NAME = '至尊宝石';
+    const SUPREME_GEODE_TYPES = 'psychic fighting dragon water ground fire flying rock fairy'.split(' ');
     const OPAL_TYPES = 'grass poison fire dragon flying water bug normal psychic ghost dark rock fighting electric steel ground fairy ice'.split(' ');
 
     function geodePool(save, build) {
@@ -1733,7 +1737,7 @@
             if (tier === 3) for (const type of arceus) types.add(type);
             return [...types];
         });
-        if (kalos) pools.push(OPAL_TYPES);
+        if (kalos) pools.push(SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEODE_TYPES : OPAL_TYPES);
         return {completed, regions, pools, totalRegions: allRegions.length};
     }
 
@@ -1776,8 +1780,9 @@
         group.append(element('summary', '晶洞预测'), refresh, output);
         view.append(group);
 
-        const describe = ({to, type}) => `${to === 4 ? OPAL_TIER : GEODE_TIERS[to] + '宝石'} · ${GEODE_TYPE_NAMES[type]}属性`;
-        const upgradeText = (result, stock) => `本档第 ${result.position} 颗 · ${describe(result)}` +
+        const describe = ({to, type}, build) => `${to === 4 ?
+            (SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEM_NAME : OPAL_TIER) : GEODE_TIERS[to] + '宝石'} · ${GEODE_TYPE_NAMES[type]}属性`;
+        const upgradeText = (result, stock, build) => `本档第 ${result.position} 颗 · ${describe(result, build)}` +
             (result.position > stock ? `（还差 ${result.position - stock} 颗库存）` : '');
 
         refresh.addEventListener('click', () => {
@@ -1795,15 +1800,15 @@
                 output.append(element('p', '颗数按每档分别从当前存档往后数。开过晶洞或地区进度变化后可重新读取。', 'muted'));
                 tiers.forEach(({opened, stock, next, upgrades}, tier) => {
                     const section = element('section');
-                    field(section, `${tier === 4 ? OPAL_TIER : GEODE_TIERS[tier]}晶洞　`, `库存 ${stock} · 已开启 ${opened}`);
-                    field(section, '下一颗　', describe(next));
+                    field(section, `${tier === 4 ? (SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEODE_NAME : OPAL_TIER + '晶洞') : GEODE_TIERS[tier] + '晶洞'}　`, `库存 ${stock} · 已开启 ${opened}`);
+                    field(section, '下一颗　', describe(next, build));
                     if (tier >= 3) field(section, '升档　', '无升档');
-                    else if (upgrades.length) field(section, '下次升档　', upgradeText(upgrades[0], stock));
+                    else if (upgrades.length) field(section, '下次升档　', upgradeText(upgrades[0], stock, build));
                     else field(section, '下次升档　', `未来 ${GEODE_SCAN_LIMIT} 颗内未出现`);
                     if (upgrades.length > 1) {
                         const more = element('details');
                         more.append(element('summary', '更多升档预测'));
-                        for (const result of upgrades.slice(1)) more.append(element('p', upgradeText(result, stock)));
+                        for (const result of upgrades.slice(1)) more.append(element('p', upgradeText(result, stock, build)));
                         section.append(more);
                     }
                     output.append(section);
@@ -1814,7 +1819,7 @@
         });
     }
 
-    function summarizeUndergroundLoot(floors, count) {
+    function summarizeUndergroundLoot(floors, count, build) {
         const totals = new Map();
         const descriptions = new Map();
         for (const rewards of floors.slice(0, count)) {
@@ -1832,7 +1837,10 @@
                             descriptions.set(label, UNDERGROUND_ITEM_DESCRIPTIONS.get(id));
                         }
                         break;
-                    case 'geode': label = t === 4 ? OPAL_TIER + '晶洞' : GEODE_TIERS[t] && `${GEODE_TIERS[t]}晶洞`; break;
+                    case 'geode':
+                        label = t === 4 ? (SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEODE_NAME : OPAL_TIER + '晶洞')
+                            : GEODE_TIERS[t] && `${GEODE_TIERS[t]}晶洞`;
+                        break;
                     case 'plate':
                         label = (UNDERGROUND_PLATE_NAMES.get(type) ?? ('未收录石板 · ' + type)) + '（档位 ' + t + '）';
                         break;
@@ -1869,6 +1877,10 @@
     }
 
     const UNDERGROUND_TEAM_BUILDS = new Map([
+        ['04653a29e3', {
+        hash: '04653a29e33f4e6fb9aa5926bcda7079a0d74e29f3f2ff09bb29c9be544d7b89',
+        timer: 'cs', interval: 'mr', names: '/bundle/lang-zh-Hans.8b3062d6c4.js',
+    }],
         ['355cbfe644', {hash: '355cbfe644c17de4067d40b713fdac1468245ad84d25ea4252bf33e50bb905c5',
             timer: 'Kt', names: '/bundle/lang-zh-Hans.8966451780.js'}],
         ['c6e894e455', {hash: 'c6e894e455e64e4c7d6f057088c64ff69e198b9bb699180ef4f1da1c7bec674a',
@@ -2313,7 +2325,7 @@
         view.append(preview);
         mountGeodeForecast(view);
 
-        function renderSlot(slot, index, now) {
+        function renderSlot(slot, index, now, build) {
             const group = element('details');
             group.open = true;
             group.append(element('summary', '槽位 ' + ((Number.isSafeInteger(slot?.bay) ? slot.bay : index) + 1)));
@@ -2326,8 +2338,8 @@
                 field(group, '当前进度　', currentLabel + reaching);
                 field(group, '预计最终楼层　', String(floors));
                 field(group, '预计结束　', new Date(end).toLocaleString());
-                field(group, recalled != null ? '召回时的原始掉落　' : '现在召回的原始掉落　', summarizeUndergroundLoot(loot, completed));
-                field(group, '跑完整趟的原始掉落　', summarizeUndergroundLoot(loot, floors));
+                field(group, recalled != null ? '召回时的原始掉落　' : '现在召回的原始掉落　', summarizeUndergroundLoot(loot, completed, build));
+                field(group, '跑完整趟的原始掉落　', summarizeUndergroundLoot(loot, floors, build));
 
                 if (floors > from) {
                     const label = element('label', '模拟完成到第几层后召回　');
@@ -2340,7 +2352,7 @@
                     const result = element('p');
                     function showRecall() {
                         result.textContent = floor.value && floor.validity.valid
-                            ? summarizeUndergroundLoot(loot, Number(floor.value))
+                            ? summarizeUndergroundLoot(loot, Number(floor.value), build)
                             : '请输入 ' + from + ' 至 ' + floors + ' 之间的整数。';
                     }
                     floor.addEventListener('input', showRecall);
@@ -2359,7 +2371,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -2379,7 +2391,7 @@
                     if (attempts?.remaining !== 0) output.append(element('p', '没有已出发的探险。', 'muted'));
                     return;
                 }
-                active.forEach((slot, index) => output.append(renderSlot(slot, index, now)));
+                active.forEach((slot, index) => output.append(renderSlot(slot, index, now, build)));
                 output.append(element('p', '显示存档中的原始掉落。领取时游戏可能转换重复石板，并另行判定化石异色。', 'muted'));
             } catch (error) {
                 output.append(element('p', error.message, 'notice'));
@@ -2609,6 +2621,10 @@
         aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟', ['Grotte Granite']]]],
         lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场', ['Square Paisible']], [49, '花苑花田', ['Pré de Floraville']]]],
     };
+    const MEGA_REBALANCE_BUILDS = new Set(['04653a29e3']);
+    const MEGA_REBALANCED_WILD_RATES = {
+        pinsirite: 3, scizorite: 3, heracronite: 3, houndoominite: 1.5, tyranitarite: 3, mawilite: 3,
+    };
     const MEGA_SPOTS = {
         gengarite: [4, '宝可梦塔', '耿鬼'],
         ampharosite: [19, '浅葱灯塔', '电龙'],
@@ -2675,10 +2691,11 @@
         return nodes.findLastIndex(node => node?.type === 'wild' && areas.includes(node.name));
     }
 
-    function megaStoneSources(stone, save) {
+    function megaStoneSources(stone, save, build) {
         const {key, name, missing} = stone;
         const variantName = variant => variant === 's' ? '异色' : '普通';
         const routes = [];
+        const rebalanced = MEGA_REBALANCE_BUILDS.has(build);
         const gifts = save.adv.gifts ?? {};
         const starter = Number(gifts['starter-kanto-kalos']);
         if (missing.includes('g') && MEGA_LAB[key] && !gifts['gem-kanto-kalos'] &&
@@ -2687,7 +2704,10 @@
                 chapters: [[85, '研究所']]});
         }
         const wild = MEGA_WILD[key];
-        if (wild) routes.push({kind: 'wild', text: `${wild[1]} · 符合条件的每场 ${wild[0]}%`, chapters: wild[2]});
+        if (wild) {
+            const rate = (rebalanced ? MEGA_REBALANCED_WILD_RATES[key] : undefined) ?? wild[0];
+            routes.push({kind: 'wild', text: `${wild[1]} · 符合条件的每场 ${rate}%`, chapters: wild[2]});
+        }
         const spot = MEGA_SPOTS[key];
         if (spot) {
             const queued = Object.hasOwn(save.mega?.wait ?? {}, key)
@@ -2701,7 +2721,7 @@
         const boss = MEGA_BOSSES[key];
         if (boss && (key !== 'lucarionite' || missing.includes('s'))) {
             const text = key === 'lucarionite' ? '异色版 · 击败可尔妮的异色超级路卡利欧，必掉'
-                : `在${boss[2]}且首领出现时挑战 · 胜利后 5% 掉落与首领同色的石头`;
+                : `在${boss[2]}且首领出现时挑战 · 胜利后 ${rebalanced ? 3 : 5}% 掉落与首领同色的石头`;
             routes.push({kind: 'boss', text, chapters: [[boss[0], boss[1]]]});
         }
         if (key === 'lucarionite' && missing.includes('g')) {
@@ -2714,7 +2734,8 @@
             routes.push({kind: 'story', text: `普通版 · 在${place}击败超级${name}`,
                 chapters: [[chapter, place]], finished: Boolean(gifts[gift])});
         }
-        if (MEGA_GEODES.has(key)) routes.push({kind: 'geode', text: '地下通道 150 层起掉超级晶洞 · 开洞时 5% 额外出一颗候选超级石',
+        if (MEGA_GEODES.has(key)) routes.push({kind: 'geode',
+            text: `地下通道 150 层起掉${rebalanced ? SUPREME_GEODE_NAME : '超级晶洞'} · 通关卡洛斯联盟后，开洞有 ${rebalanced ? 10 : 5}% 几率额外获得一颗候选超级石`,
             screen: 'underground', label: '去地下通道'});
         if (MEGA_RANK.has(key)) routes.push({kind: 'rank', text: `把${name}提升到等阶Ⅴ，获得同色进化石`,
             screen: 'team', label: '去队伍／电脑'});
@@ -3049,7 +3070,7 @@
             if (!leagueDone) list.append(element('p', '剧情赠送可随剧情领取。其余获取方式需先通过卡洛斯联盟。', 'notice'));
             let visible = 0;
             for (const stone of stones) {
-                const routes = megaStoneSources(stone, save).filter(route => !method.value || method.value === route.kind);
+                const routes = megaStoneSources(stone, save, build).filter(route => !method.value || method.value === route.kind);
                 if (!routes.length) continue;
                 visible++;
                 const card = element('details', undefined, 'mega-stone');
@@ -3241,11 +3262,7 @@
         wild: '野外捕获', static: '固定遭遇', special: '特殊获取', evolve: '进化', egg: '孵蛋',
         gift: '剧情赠送', trade: '游戏内交换', fossil: '化石复活', other: '待核对',
     };
-    const DEX_ENGINE = ['04653a29e3', {
-        hash: '04653a29e33f4e6fb9aa5926bcda7079a0d74e29f3f2ff09bb29c9be544d7b89',
-        timer: 'cs', interval: 'mr', names: '/bundle/lang-zh-Hans.8b3062d6c4.js',
-    }];
-    const DEX_BUILDS = new Map([...Array.from(MEGA_ROUTE_BUILDS, build => [build, UNDERGROUND_TEAM_BUILDS.get(build)]), DEX_ENGINE]);
+    const DEX_BUILDS = new Map(Array.from(MEGA_ROUTE_BUILDS, build => [build, UNDERGROUND_TEAM_BUILDS.get(build)]));
 
     // This function runs with a detached copy of the save in a worker.
     function buildDexReport(engine, {raw, key, now, names, specialIds}) {
