@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.71
+// @version      1.2.72
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测与超级石获取
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -15,18 +15,19 @@
     'use strict';
 
     const SAVE_KEY = 'gachamon-save-v1';
-    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff']);
+    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1']);
+    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
     const VERIFIED_BUILDS = new Map([
         ['f1ef0dd44e', 1], ['afec80c6e0', 1],
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4],
     ]);
-    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff']);
+    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff']);
-    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff']);
+    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
+    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -76,7 +77,7 @@
         return pension.mons.map((entry, index) => {
             const mon = entry?.mon;
             const id = mon?.id;
-            const additionalSpecies = (build === 'bd2af65dff' && FEMALE_PARENT_FORMS.has(id)) ||
+            const additionalSpecies = (MEGA_ROUTE_BUILDS.has(build) && FEMALE_PARENT_FORMS.has(id)) ||
                 (KALOS_BUILDS.has(build) &&
                     ((id >= 650 && id <= 721) || KALOS_PARENT_FORMS.has(id) || KALOS_NO_EGGS.has(id)));
             if (!Number.isSafeInteger(id) || (!additionalSpecies && !RANGES.some(([min, max]) => id >= min && id <= max))) {
@@ -342,7 +343,7 @@
         function tickHourly() {
             const now = performance.now();
             if (lastTick !== null) elapsed += now - lastTick;
-            const playing = toggle.checked && automation.owner !== 'league' && !document.hidden &&
+            const playing = toggle.checked && !['league', 'mega'].includes(automation.owner) && !document.hidden &&
                 !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled') &&
                 document.querySelector('.screen.active, .sleep-fx');
             lastTick = playing ? now : null;
@@ -365,7 +366,7 @@
 
         function check() {
             tickHourly();
-            if (document.hidden || automation.owner === 'league') return;
+            if (document.hidden || ['league', 'mega'].includes(automation.owner)) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
             if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
@@ -987,7 +988,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -1027,6 +1028,9 @@
 
     const SPECIAL_CHAPTER_CLIMATES = {
         69: {sand: 9, sun: 2},
+        0: {rain: 7, storm: 1.5},
+        1: {rain: 7, snow: 1, storm: 2},
+        31: {rain: 8, sun: 8, storm: 2},
         49: {rain: 16, sun: 4.75, storm: 5},
         52: {rain: 20, sun: 5.5, storm: 3, fog: 2},
         55: {snow: 16, blizzard: 17},
@@ -1611,7 +1615,7 @@
         "566": "始祖小鸟",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const OPAL_TIER = '蛋白石';
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
@@ -1937,6 +1941,8 @@
             timer: 'ds', interval: 'rr', names: '/bundle/lang-zh-Hans.371cc40366.js'}],
         ['f357727372', {hash: 'f35772737210f3753928db8e2cb3fab0854a2fe94bd101d971177e72cec33301',
             timer: 'ds', interval: 'rr', names: '/bundle/lang-zh-Hans.fe5715b531.js'}],
+        ['5d38d857f1', {hash: '5d38d857f122a12cde488be7d0d7c83e12cbbe2bdf7b38260dab26015907bcf9',
+            timer: 'ps', interval: 'cr', names: '/bundle/lang-zh-Hans.2051fa74c5.js'}],
         ['bd2af65dff', {hash: 'bd2af65dff0cab0f66af6b5e81e593612949c45958951ec2d5d12309fa941ee9',
             timer: 'cs', interval: 'rr', names: '/bundle/lang-zh-Hans.0087f1dd1b.js'}],
         ['73dc76a357', {hash: '73dc76a3578c8398b3198c0b5baac9db9edf55512dc7b06552579a0cd7a0a76a',
@@ -2353,7 +2359,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -2578,29 +2584,30 @@
         38: ['hoenn', '送神山'], 39: ['hoenn', '心灵徽章'], 41: ['hoenn', '雨滴徽章'],
         49: ['sinnoh', '森林徽章'], 50: ['sinnoh', '遗迹徽章'], 51: ['sinnoh', '铺石徽章'],
         52: ['sinnoh', '湿地徽章'], 55: ['sinnoh', '冰河徽章'],
-        85: ['kalos', '密阿雷市'], 89: ['kalos', '植物徽章'], 94: ['kalos', '冰山徽章'],
+        85: ['kalos', '密阿雷市'], 86: ['kalos', '巴尔法姆香殿'], 89: ['kalos', '植物徽章'],
+        94: ['kalos', '冰山徽章'], 95: ['kalos', '冠军之路'],
     };
     const MEGA_METHODS = {
         wild: '野怪掉落', spot: '地图问号', boss: '章节超级首领', story: '剧情赠送',
         geode: '超级晶洞', rank: '提升等阶', pension: '寄养与孵蛋', tower: '对战塔', casino: '推币机',
     };
     const MEGA_WILD = {
-        venusaurite: [1, '击败妙蛙种子一家', [[0, '常青森林']]],
-        'charizardite-x': [1, '夜间击败小火龙一家', [[1, '3号道路'], [3, '9号道路']]],
-        'charizardite-y': [1, '夜间击败小火龙一家', [[1, '3号道路'], [3, '9号道路']]],
-        blastoisinite: [1, '雨天击败杰尼龟一家', [[0, '1号道路'], [1, '金球大桥']]],
-        beedrillite: [1, '白天击败独角虫一家', [[0, '常青森林']]],
-        pinsirite: [5, '白天击败凯罗斯', [[17, '自然公园'], [4, '狩猎地带']]],
-        scizorite: [5, '白天击败飞天螳螂或巨钳螳螂', [[17, '自然公园']]],
-        heracronite: [5, '白天击败赫拉克罗斯', [[15, '33号道路'], [20, '42号道路']]],
-        houndoominite: [2.5, '夜间击败戴鲁比或黑鲁加', [[22, '广播塔'], [52, '立志湖畔']]],
-        tyranitarite: [5, '击败幼基拉斯一家，18号道路的目标夜间出现', [[30, '白银山'], [94, '18号道路']]],
-        sceptilite: [1, '击败木守宫一家', [[31, '101号道路'], [37, '119号道路']]],
-        blazikenite: [1, '夜间击败火稚鸡一家', [[31, '102–103号道路']]],
-        swampertite: [1, '雨天击败水跃鱼一家', [[31, '104号道路']]],
-        mawilite: [5, '击败大嘴娃', [[41, '觉醒祠堂'], [32, '石之洞窟']]],
-        aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟']]],
-        lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场'], [49, '花苑花田']]],
+        venusaurite: [1, '击败妙蛙种子一家', [[0, '常青森林', ['Forêt de Jade']]]],
+        'charizardite-x': [1, '夜间击败小火龙一家', [[1, '3号道路', ['Route 3'], 'night'], [3, '9号道路', ['Route 9'], 'night']]],
+        'charizardite-y': [1, '夜间击败小火龙一家', [[1, '3号道路', ['Route 3'], 'night'], [3, '9号道路', ['Route 9'], 'night']]],
+        blastoisinite: [1, '雨天击败杰尼龟一家', [[0, '1号道路', ['Route 1'], 'rain'], [1, '金球大桥', ['Pont Pépite'], 'rain']]],
+        beedrillite: [1, '白天击败独角虫一家', [[0, '常青森林', ['Forêt de Jade'], 'day']]],
+        pinsirite: [5, '白天击败凯罗斯', [[17, '自然公园', ['Parc Naturel'], 'day'], [4, '狩猎地带', ['Parc Safari'], 'day']]],
+        scizorite: [5, '白天击败飞天螳螂或巨钳螳螂', [[17, '自然公园', ['Parc Naturel'], 'day']]],
+        heracronite: [5, '白天击败赫拉克罗斯', [[15, '33号道路', ['Route 33'], 'day'], [20, '42号道路', ['Route 42'], 'day']]],
+        houndoominite: [2.5, '夜间击败戴鲁比或黑鲁加', [[22, '广播塔', ['Sous-sol', 'Tour Radio'], 'night'], [52, '214号道路／立志湖畔', ['Route 214', 'Rive du Lac Courage'], 'night']]],
+        tyranitarite: [5, '击败幼基拉斯一家，18号道路的目标夜间出现', [[30, '白银山', ['Mont Argenté', 'Sommet']], [94, '18号道路', ['Route 18'], 'night']]],
+        sceptilite: [1, '击败木守宫一家', [[31, '101号道路', ['Route 101']], [37, '119号道路', ['Route 119']]]],
+        blazikenite: [1, '夜间击败火稚鸡一家', [[31, '102–103号道路', ['Routes 102-103'], 'night']]],
+        swampertite: [1, '雨天击败水跃鱼一家', [[31, '104号道路', ['Route 104'], 'rain']]],
+        mawilite: [5, '击败大嘴娃', [[41, '觉醒祠堂', ['Grotte Origine']], [32, '石之洞窟', ['Grotte Granite']]]],
+        aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟', ['Grotte Granite']]]],
+        lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场', ['Square Paisible']], [49, '花苑花田', ['Pré de Floraville']]]],
     };
     const MEGA_SPOTS = {
         gengarite: [4, '宝可梦塔', '耿鬼'],
@@ -2622,18 +2629,50 @@
         sharpedonite: [39, '124号道路', '雨天'],
         lucarionite: [89, '精练之塔'],
     };
+    const MEGA_BOSS_IDS = {
+        slowbronite: 70801, gyaradosite: 71301, absolite: 73591, abomasite: 74601, pidgeotite: 70181,
+        manectite: 73101, altarianite: 73341, glalitite: 73621, sharpedonite: 73191, lucarionite: 74481,
+    };
+    const MEGA_RAIN_CLIMATES = {
+        0: {rain: 2, storm: .5}, 1: {rain: 3, storm: 1}, 31: {sun: 3, rain: 1, storm: .5},
+    };
     const MEGA_LAB = {venusaurite: 1, 'charizardite-x': 4, 'charizardite-y': 4, blastoisinite: 7};
+    const MEGA_STORY_BOSSES = {mawilite: [86, '串连洞', 'gem-mawile'], tyranitarite: [95, '冠军之路', 'gem-tyranitar']};
     const MEGA_GEODES = new Set(['aerodactylite', 'steelixite', 'sablenite']);
     const MEGA_RANK = new Set(['gardevoirite', 'salamencite', 'garchompite']);
 
+    function hasMegaStone(save, key, variant) {
+        const counts = save.mega?.[variant]?.[key];
+        return Array.isArray(counts) && (Number(counts[0]) > 0 || Number(counts[1]) > 0);
+    }
+
     function missingMegaStones(save) {
-        const obtained = (key, variant) => {
-            const counts = save.mega?.[variant]?.[key];
-            return Array.isArray(counts) && (Number(counts[0]) > 0 || Number(counts[1]) > 0);
-        };
         return Object.entries(MEGA_STONES).map(([key, name]) => ({
-            key, name, missing: ['g', 's'].filter(variant => !obtained(key, variant))
+            key, name, missing: ['g', 's'].filter(variant => !hasMegaStone(save, key, variant))
         })).filter(stone => stone.missing.length);
+    }
+
+    function megaLeagueDone(save) {
+        return save?.adv?.unlocked > 100 || save?.adv?.badges?.includes('Maître Kalos');
+    }
+
+    function megaWildWait(chapter, when, save, now) {
+        const night = isSpecialNight(save, now);
+        if (when === 'day' && night) return '等待白天';
+        if (when === 'night' && !night) return '等待夜间';
+        if (when !== 'rain') return '';
+        if (chapter === 0) {
+            const slot = Math.floor(now / 3600000);
+            let streak = 0;
+            while (streak < 16 && specialWeatherRoll('mraid:pidgeotite|' + (slot - streak)) < .075) streak++;
+            if (streak % 2) return '等待强风结束后下雨';
+        }
+        const weather = specialWeather({chapter, climate: MEGA_RAIN_CLIMATES[chapter]}, night, now);
+        return weather === 'rain' ? '' : '等待雨天';
+    }
+
+    function lastMegaWildNode(nodes, areas) {
+        return nodes.findLastIndex(node => node?.type === 'wild' && areas.includes(node.name));
     }
 
     function megaStoneSources(stone, save) {
@@ -2669,6 +2708,12 @@
             routes.push({kind: 'story', text: '普通版 · 精练之塔剧情，战胜可尔妮后领取',
                 chapters: [[89, '精练之塔']], finished: Boolean(gifts['gem-lucario'])});
         }
+        const storyBoss = MEGA_STORY_BOSSES[key];
+        if (storyBoss && missing.includes('g')) {
+            const [chapter, place, gift] = storyBoss;
+            routes.push({kind: 'story', text: `普通版 · 在${place}击败超级${name}`,
+                chapters: [[chapter, place]], finished: Boolean(gifts[gift])});
+        }
         if (MEGA_GEODES.has(key)) routes.push({kind: 'geode', text: '地下通道 150 层起掉超级晶洞 · 开洞时 5% 额外出一颗候选超级石',
             screen: 'underground', label: '去地下通道'});
         if (MEGA_RANK.has(key)) routes.push({kind: 'rank', text: `把${name}提升到等阶Ⅴ，获得同色进化石`,
@@ -2690,7 +2735,7 @@
         return routes;
     }
 
-    function mountMegaStones(view) {
+    function mountMegaStones(view, automation) {
         const toolbar = element('div', undefined, 'toolbar');
         const method = element('select');
         method.setAttribute('aria-label', '按获取方式筛选');
@@ -2701,11 +2746,156 @@
         }
         const reread = element('button', '重新读取存档');
         reread.type = 'button';
-        toolbar.append(method, reread);
+        const stop = element('button', '停止自动刷石');
+        stop.type = 'button';
+        stop.hidden = true;
+        toolbar.append(method, reread, stop);
         const status = element('p', undefined, 'muted');
         status.setAttribute('role', 'status');
         const list = element('div');
         view.append(toolbar, status, list);
+
+        let farm = null;
+        let lastRaw, snapshot;
+        function read() {
+            try {
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (raw !== lastRaw) {
+                    snapshot = JSON.parse(raw);
+                    lastRaw = raw;
+                }
+                return snapshot;
+            } catch { return null; }
+        }
+        function mapEntry(chapter) {
+            const [region] = MEGA_ROUTES[chapter];
+            if (!document.querySelector('#screen-map.active')) {
+                document.querySelector('#tabs button[data-screen="map"]:not(.locked)')?.click();
+            }
+            const currentMap = document.querySelector('#screen-map.active #map-root');
+            const map = currentMap ? selectMapRegion(currentMap, region) : openMap(region)?.map;
+            const row = map?.querySelector(`button.mp-row:not(.locked)[data-ch="${chapter}"]`);
+            return isVisible(row) ? {map, row} : null;
+        }
+        function switchChapter(entry, chapter, restart) {
+            entry.map.querySelector('[data-ch-tab="chapter"]:not(.on)')?.click();
+            return clickChapter(entry.map, entry.row, String(chapter), restart);
+        }
+        function finish(message) {
+            farm = null;
+            automation.owner = null;
+            stop.hidden = true;
+            display();
+            status.textContent = message;
+        }
+        function farmStatus(text) {
+            const message = `${farm.stone.name}进化石 · ${text}`;
+            if (status.textContent !== message) status.textContent = message;
+        }
+        function tickFarm() {
+            if (!farm || document.hidden) return;
+            let save = read();
+            const now = Date.now();
+            if (farm.refreshRoute && now >= farm.nextSave) {
+                farm.nextSave = now + 1200;
+                document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
+                save = read();
+            }
+            const state = save?.adv;
+            const {stone, chapter, label, areas, when, isBoss} = farm;
+            if (!MEGA_ROUTE_BUILDS.has(gameBuild().build) || !megaLeagueDone(save) || !state) {
+                finish('已停止，无法确认游戏版本或卡洛斯联盟进度。');
+                return;
+            }
+            const inBoss = isBoss && state.zone?.mch === stone.key;
+            const obtained = stone.missing.find(variant => hasMegaStone(save, stone.key, variant));
+            if (obtained) farm.stopMessage = `已取得${obtained === 's' ? '异色' : '普通'}${stone.name}进化石，自动刷石已停止。`;
+            if (farm.stopMessage && !inBoss) {
+                finish(farm.stopMessage);
+                return;
+            }
+            if ((!inBoss && state.zone) || state.event || state.tower || state.league) {
+                finish('已停止，游戏已进入其他挑战。');
+                return;
+            }
+            if (document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')) return;
+            if (inBoss) {
+                if (farm.stopMessage) {
+                    const entry = mapEntry(chapter);
+                    if (entry) {
+                        entry.row.click();
+                        if (switchChapter(entry, chapter, false)) finish(farm.stopMessage);
+                    }
+                } else farmStatus('正在挑战超级首领，游戏会在当前时段内重试');
+                return;
+            }
+            if (!isBoss && state.chapter === chapter && Array.isArray(state.nodes)) {
+                const last = lastMegaWildNode(state.nodes, areas);
+                if (last < 0) {
+                    finish('已停止，这章路线里找不到所选野怪区域。');
+                    return;
+                }
+                farm.refreshRoute = state.node >= Math.max(0, last - 1);
+                if (state.node <= last && !megaWildWait(chapter, when, save, now)) {
+                    farmStatus(`正在刷${label} · 已重开 ${farm.rounds} 次`);
+                    return;
+                }
+            }
+            if (state.pending || state.battle?.enemies?.some(enemy => enemy?.shiny)) return;
+            if (now < farm.next) return;
+            if (!isBoss) {
+                const wait = megaWildWait(chapter, when, save, now + 3500);
+                if (wait) {
+                    farmStatus(wait);
+                    farm.next = now + 5000;
+                    return;
+                }
+            }
+            farm.next = now + (isBoss ? 10000 : 3000);
+            const entry = mapEntry(chapter);
+            if (!entry) {
+                finish('已停止，暂时无法打开所选章节。');
+                return;
+            }
+            if (isBoss) {
+                entry.row.click();
+                entry.map.querySelector('[data-ch-tab="raid"]:not(.on)')?.click();
+                const fight = entry.map.querySelector(`.ch-det button[data-zone="${9000000 + MEGA_BOSS_IDS[stone.key]}"]`);
+                if (isVisible(fight)) {
+                    fight.click();
+                    farmStatus('已进入超级首领挑战');
+                    return;
+                }
+                const slot = Math.floor(now / 3600000);
+                if (farm.lastEmptySlot === slot) {
+                    farmStatus('当前时段没有首领，等待下一次出现');
+                    return;
+                }
+                farm.lastEmptySlot = slot;
+            }
+            if (!switchChapter(entry, chapter, state.chapter === chapter)) {
+                finish('已停止，地图暂时无法重开所选章节。');
+                return;
+            }
+            farm.rounds++;
+            farm.refreshRoute = false;
+            farmStatus(isBoss ? '当前时段没有首领，已重开并等待下次刷新' : `正在刷${label} · 已重开 ${farm.rounds} 次`);
+        }
+        function startFarm(stone, route, [chapter, label, areas, when]) {
+            if (automation.owner) {
+                status.textContent = '请先停止当前的自动任务。';
+                return;
+            }
+            if (!read()?.team?.length) {
+                status.textContent = '请先配置冒险队伍。';
+                return;
+            }
+            automation.owner = 'mega';
+            farm = {stone, chapter, label, areas, when, isBoss: route.kind === 'boss', next: 0, nextSave: 0, rounds: 0};
+            stop.hidden = false;
+            farmStatus('准备前往获取地点');
+            tickFarm();
+        }
 
         function go(route, chapter) {
             if (document.querySelector('#modal-root.open')) {
@@ -2748,20 +2938,19 @@
 
         function display() {
             list.replaceChildren();
-            let save;
-            try { save = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch {}
+            const save = read();
             if (!save?.adv) {
                 status.textContent = '找不到本地冒险存档。';
                 return;
             }
             const {build} = gameBuild();
-            const routesVerified = build === 'bd2af65dff';
+            const routesVerified = MEGA_ROUTE_BUILDS.has(build);
             if (!routesVerified) {
                 status.textContent = '当前构建的章节尚未核对，可查看获取条件。';
-            } else {
+            } else if (!farm) {
                 status.textContent = '';
             }
-            const leagueDone = (save.adv.unlocked ?? 0) > 100 || save.adv.badges?.includes('Maître Kalos');
+            const leagueDone = megaLeagueDone(save);
             const stones = missingMegaStones(save);
             const total = 2 * Object.keys(MEGA_STONES).length;
             const missing = stones.reduce((sum, stone) => sum + stone.missing.length, 0);
@@ -2780,13 +2969,21 @@
                     card.append(note);
                     const destinations = element('div', undefined, 'toolbar');
                     const requiresLeague = route.kind !== 'story' && !leagueDone;
-                    for (const [chapter, label] of route.chapters ?? [[null, route.label]]) {
+                    for (const destination of route.chapters ?? [[null, route.label]]) {
+                        const [chapter, label] = destination;
                         const button = element('button', chapter == null ? label : `${label} · ${MEGA_ROUTES[chapter][1]}`);
                         button.type = 'button';
                         const chapterUnavailable = chapter != null && (!routesVerified || !(chapter <= save.adv.unlocked));
                         button.disabled = Boolean(requiresLeague || route.finished || chapterUnavailable);
                         button.addEventListener('click', () => go(route, chapter));
                         destinations.append(button);
+                        if (route.kind === 'wild' || route.kind === 'boss') {
+                            const auto = element('button', route.kind === 'wild' ? '自动刷 · ' + label : '自动挑战');
+                            auto.type = 'button';
+                            auto.disabled = button.disabled;
+                            auto.addEventListener('click', () => startFarm(stone, route, destination));
+                            destinations.append(auto);
+                        }
                     }
                     if (route.finished) card.append(element('p', '存档记录该剧情赠礼已领取。', 'muted'));
                     card.append(destinations);
@@ -2797,6 +2994,13 @@
         }
         method.addEventListener('change', display);
         reread.addEventListener('click', display);
+        stop.addEventListener('click', () => {
+            if (!farm) return;
+            farm.stopMessage = '已停止自动刷石。';
+            tickFarm();
+        });
+        document.addEventListener('visibilitychange', tickFarm);
+        setInterval(tickFarm, 500);
         return display;
     }
 
@@ -2861,7 +3065,7 @@
             status.textContent = message;
         }
         function missingRequirement(state) {
-            if (gameBuild().build !== 'bd2af65dff') return '当前游戏版本的联盟入口尚未核对。';
+            if (!MEGA_ROUTE_BUILDS.has(gameBuild().build)) return '当前游戏版本的联盟入口尚未核对。';
             if (!Number.isInteger(state?.unlocked) || state.unlocked < first) return '请先通过卡洛斯冠军之路，解锁联盟。';
             if (state.unlocked > champion || state.badges?.includes('Maître Kalos')) return '这个存档已通关卡洛斯联盟。';
             if (!save.team?.length) return '请先配置冒险队伍。';
@@ -3017,8 +3221,8 @@
         const specialView = element('section');
         const megaView = element('section');
         const leagueView = element('section');
-        const readMegaStones = mountMegaStones(megaView);
         const automation = {owner: null};
+        const readMegaStones = mountMegaStones(megaView, automation);
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
         const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView];
