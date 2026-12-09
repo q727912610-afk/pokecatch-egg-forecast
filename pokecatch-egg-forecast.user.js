@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.73
-// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测与超级石获取
+// @version      1.2.74
+// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
 // @grant        none
@@ -343,7 +343,7 @@
         function tickHourly() {
             const now = performance.now();
             if (lastTick !== null) elapsed += now - lastTick;
-            const playing = toggle.checked && !['league', 'mega'].includes(automation.owner) && !document.hidden &&
+            const playing = toggle.checked && !['league', 'mega', 'dex'].includes(automation.owner) && !document.hidden &&
                 !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled') &&
                 document.querySelector('.screen.active, .sleep-fx');
             lastTick = playing ? now : null;
@@ -366,7 +366,7 @@
 
         function check() {
             tickHourly();
-            if (document.hidden || ['league', 'mega'].includes(automation.owner)) return;
+            if (document.hidden || ['league', 'mega', 'dex'].includes(automation.owner)) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
             if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
@@ -3236,6 +3236,386 @@
         setInterval(tick, 750);
     }
 
+    const DEX_REGIONS = {kanto: '关都', johto: '城都', hoenn: '丰缘', sinnoh: '神奥', unova: '合众', kalos: '卡洛斯'};
+    const DEX_METHODS = {
+        wild: '野外捕获', static: '固定遭遇', special: '特殊获取', evolve: '进化', egg: '孵蛋',
+        gift: '剧情赠送', trade: '游戏内交换', fossil: '化石复活', other: '待核对',
+    };
+    const DEX_ENGINE = ['04653a29e3', {
+        hash: '04653a29e33f4e6fb9aa5926bcda7079a0d74e29f3f2ff09bb29c9be544d7b89',
+        timer: 'cs', interval: 'mr', names: '/bundle/lang-zh-Hans.8b3062d6c4.js',
+    }];
+    const DEX_BUILDS = new Map([...Array.from(MEGA_ROUTE_BUILDS, build => [build, UNDERGROUND_TEAM_BUILDS.get(build)]), DEX_ENGINE]);
+
+    // This function runs with a detached copy of the save in a worker.
+    function buildDexReport(engine, {raw, key, now, names, specialIds}) {
+        const runtime = {
+            Clock: {now: () => now}, dispatchEvent() {}, addEventListener() {},
+        };
+        const storage = {getItem: k => k === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
+        engine(runtime, text => text, () => 0, () => 0, storage,
+            {documentElement: {lang: 'fr'}, querySelector: () => null}, {hostname: ''}, Math);
+        const {Game: game, Adventure: adventure, STORY: story} = runtime;
+        game.load();
+        const save = game.S;
+        if (!Number.isInteger(save.adv?.unlocked)) throw Error('本地存档还没有冒险进度。');
+        const region = story.REGIONS.find(entry => entry.key === key && entry.dex);
+        if (!region) throw Error('找不到该地区图鉴。');
+        const ids = game.regionDexIds(region).filter(id => {
+            const mon = game.DEX[id];
+            return mon && !mon.legendary && !mon.mythical;
+        });
+        const label = id => names[id] || game.DEX[id]?.name || '#' + id;
+        const missing = new Map(ids.filter(id => !save.dex?.[id]).map(id => [id, {id, name: label(id), routes: []}]));
+        const catalog = (id, route) => {
+            const entry = missing.get(id);
+            if (!entry) return;
+            const known = entry.routes.find(existing => existing.kind === route.kind &&
+                existing.chapter === route.chapter && existing.area === route.area && existing.from === route.from);
+            if (!known) entry.routes.push(route);
+            else if (route.ready && !known.ready ||
+                Boolean(route.ready) === Boolean(known.ready) && (route.odds || 0) > (known.odds || 0)) Object.assign(known, route);
+        };
+        const unlocked = save.adv.unlocked;
+        const gifts = {...save.adv.gifts};
+        const owned = new Set(game.ownedMons().map(mon => mon.id));
+        const special = new Set(specialIds);
+        for (const id of special) catalog(id, {kind: 'special'});
+        const pension = save.pension ?? {};
+        for (const egg of [...(pension.eggs ?? []), ...(pension.wait ?? [])]) {
+            catalog(egg?.id, {kind: 'egg', present: true});
+        }
+        for (const [from, evolutions] of Object.entries(runtime.EVOLUTIONS)) {
+            for (const evo of evolutions) catalog(evo.to, {
+                kind: 'evolve', from: label(from), present: owned.has(Number(from)),
+                level: evo.level, item: evo.item, weather: evo.weather, time: evo.time,
+            });
+        }
+        for (const [, fossils] of Object.entries(runtime.CONFIG.UNDERGROUND?.LOOT?.FOSSILS ?? {})) {
+            for (const [id] of fossils) catalog(id, {kind: 'fossil', underground: true});
+        }
+        for (const [chapter, info] of story.CHAPTERS.entries()) {
+            if (info.league) continue;
+            const areaRegion = info.reg || 'kanto';
+            const place = {chapter, region: areaRegion, title: info.name, unlocked: chapter <= unlocked};
+            for (const step of info.steps) {
+                const route = {...place, area: step.name};
+                const gift = step.gift ?? step.reward;
+                for (const id of gift?.choices ?? []) catalog(id, {kind: 'gift', ...route, used: Boolean(gifts[gift.key])});
+                if (step.kind === 'egg') for (const id of [].concat(step.id)) {
+                    catalog(id, {kind: 'egg', ...route, used: Boolean(gifts[step.once])});
+                }
+                for (const item of Object.keys(step.loot ?? {})) {
+                    if (item.startsWith('egg:')) catalog(Number(item.slice(4)), {kind: 'egg', ...route, used: Boolean(gifts[item])});
+                }
+                if (step.kind === 'trade') for (const [item, id] of step.offers ?? []) {
+                    catalog(id, {kind: 'fossil', ...route, item});
+                }
+                if (step.kind === 'heal') for (const [from, id] of story.TOWN_TRADES?.[step.name] ?? []) {
+                    catalog(id, {kind: 'trade', ...route, from: label(from)});
+                }
+            }
+            if (!place.unlocked) continue;
+            adventure.buildChapter(chapter);
+            for (const node of game.S.adv.nodes ?? []) {
+                if (node.type === 'static' && !node.spirit && !node.nocatch && !node.reward) {
+                    catalog(node.id, {kind: 'static', ...place, area: node.name, once: node.once, ready: true});
+                } else if (node.type === 'wild') {
+                    for (const mon of adventure.zonePool(node, chapter, true, null, true)) {
+                        // Temporary phenomena do not reliably recur after chapter restart.
+                        if (node.phenom || node.roamer) continue;
+                        catalog(mon.id, {
+                            kind: 'wild', ...place, area: node.name, odds: mon.pct,
+                            ready: Boolean(mon.on), when: mon.when,
+                        });
+                    }
+                }
+            }
+        }
+        const rows = Array.from(missing.values());
+        for (const row of rows) row.routes.sort((a, b) => Number(Boolean(b.ready)) - Number(Boolean(a.ready))
+            || (b.odds || 0) - (a.odds || 0) || Number(Boolean(b.unlocked)) - Number(Boolean(a.unlocked)));
+        return {total: ids.length, rows};
+    }
+
+    function mountDexCompletion(view, automation, openSpecial) {
+        const toolbar = element('div', undefined, 'toolbar');
+        const select = (options, label) => {
+            const input = element('select');
+            input.setAttribute('aria-label', label);
+            for (const [value, text] of options) {
+                const option = element('option', text);
+                option.value = value;
+                input.append(option);
+            }
+            return input;
+        };
+        const region = select(Object.entries(DEX_REGIONS), '地区');
+        const method = select([['', '全部获取方式'], ...Object.entries(DEX_METHODS)], '按获取方式筛选');
+        const scan = element('button', '读取图鉴');
+        const batch = element('button', '刷此类可捕获项');
+        const stop = element('button', '停止补图鉴');
+        scan.type = batch.type = stop.type = 'button';
+        batch.disabled = true;
+        stop.hidden = true;
+        toolbar.append(region, method, scan, batch, stop);
+        const progress = element('p', undefined, 'muted');
+        const status = element('p', undefined, 'muted');
+        status.setAttribute('role', 'status');
+        const list = element('div');
+        view.append(toolbar, progress, status, list);
+
+        let draft, readyRegion, readySlot, loaded, pending, farm, lastRaw, snapshot;
+        const getRaw = () => localStorage.getItem(SAVE_KEY);
+        const routeKinds = new Set(['wild', 'static']);
+        const slots = () => Math.floor(undergroundNow() / 3600000);
+        const getSave = () => {
+            try {
+                const raw = getRaw();
+                if (raw !== lastRaw) {
+                    snapshot = JSON.parse(raw);
+                    lastRaw = raw;
+                }
+                return snapshot;
+            } catch { return null; }
+        };
+        const tr = key => window.I18N?.['zh-Hans']?.[key] || key;
+        const itemName = key => window.I18N_DATA?.['zh-Hans']?.items?.[key] ?? UNDERGROUND_ITEM_NAMES.get(key) ?? key;
+
+        function releaseScan(run) {
+            run.controller.abort();
+            run.worker?.terminate();
+            if (run.url) URL.revokeObjectURL(run.url);
+            if (pending === run) pending = null;
+        }
+        async function readDex() {
+            if (pending) releaseScan(pending);
+            const run = {controller: new AbortController(), region: region.value, slot: slots()};
+            pending = run;
+            batch.disabled = true;
+            status.textContent = '正在核对本机图鉴和章节遭遇…';
+            try {
+                const {build} = gameBuild();
+                const native = DEX_BUILDS.get(build);
+                const raw = getRaw();
+                if (!native) throw Error('当前游戏构建的图鉴规则尚未核对。');
+                if (!raw) throw Error('找不到本地游戏存档。');
+                if (loaded?.build !== build) {
+                    const {signal} = run.controller;
+                    const [response, names] = await Promise.all([
+                        fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(native.names, signal),
+                    ]);
+                    if (!response.ok) throw Error('未能加载游戏遭遇表。');
+                    const bytes = await response.arrayBuffer();
+                    const digest = await crypto.subtle.digest('SHA-256', bytes);
+                    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+                    if (hash !== native.hash) throw Error('游戏程序校验失败，请刷新游戏再试。');
+                    const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
+                    const worker = `onmessage=({data})=>{try{postMessage({report:(${buildDexReport})(function(a,e,${native.timer},${native.interval ?? 'uo'},localStorage,document,location,Math){\n${engine}\n},data)})}catch(error){postMessage({error:error.message})}};`;
+                    loaded = {build, worker, names};
+                }
+                if (pending !== run) return;
+                run.url = URL.createObjectURL(new Blob([loaded.worker], {type: 'text/javascript'}));
+                run.worker = new Worker(run.url);
+                run.worker.onerror = () => {
+                    if (pending !== run) return;
+                    releaseScan(run);
+                    stopFarm('浏览器无法读取图鉴规则。');
+                };
+                run.worker.onmessage = ({data}) => {
+                    if (pending !== run) return;
+                    releaseScan(run);
+                    if (data.error) {
+                        stopFarm(data.error);
+                        return;
+                    }
+                    draft = data.report;
+                    readyRegion = run.region;
+                    readySlot = run.slot;
+                    status.textContent = '';
+                    display();
+                    if (farm) {
+                        const routes = new Map(draft.rows.map(row => [row.id, row.routes]));
+                        for (const target of farm.targets) {
+                            const choices = routes.get(target.id) ?? [];
+                            const kind = target.route.kind;
+                            target.current = choices.find(route => route.ready && route.kind === kind &&
+                                route.chapter === target.route.chapter && route.area === target.route.area) ??
+                                choices.find(route => route.ready && route.kind === kind);
+                        }
+                        farm.slot = readySlot;
+                        tick();
+                    }
+                };
+                const specialIds = SPECIAL_TARGETS.map(target => target.id);
+                run.worker.postMessage({raw, key: run.region, now: undergroundNow(), names: loaded.names, specialIds});
+            } catch (error) {
+                if (pending !== run) return;
+                releaseScan(run);
+                stopFarm(error.message);
+            }
+        }
+        function goChapter(route, restart = false) {
+            if (!document.querySelector('#screen-map.active')) {
+                document.querySelector('#tabs button[data-screen="map"]:not(.locked)')?.click();
+            }
+            const root = document.querySelector('#screen-map.active #map-root');
+            const map = root ? selectMapRegion(root, route.region) : openMap(route.region)?.map;
+            const row = map?.querySelector(`button.mp-row:not(.locked)[data-ch="${route.chapter}"]`);
+            return isVisible(row) && clickChapter(map, row, String(route.chapter), restart);
+        }
+        function stopFarm(message) {
+            farm = null;
+            if (automation.owner === 'dex') automation.owner = null;
+            stop.hidden = true;
+            region.disabled = false;
+            scan.disabled = false;
+            display();
+            status.textContent = message;
+        }
+        function tick() {
+            if (!farm || document.hidden) return;
+            const save = getSave();
+            const state = save?.adv;
+            if (!state || state.zone || state.event || state.league || state.tower || state.capture?.on === false) {
+                stopFarm('已停止，请回到普通冒险并开启游戏的自动捕捉。');
+                return;
+            }
+            if (gameBuild().build !== loaded?.build) {
+                stopFarm('游戏版本已变化，请刷新游戏后重新读取图鉴。');
+                return;
+            }
+            if (farm.slot !== slots()) {
+                if (!pending) readDex();
+                return;
+            }
+            const remaining = farm.targets.filter(item => !save.dex?.[item.id]);
+            if (!remaining.length) {
+                stopFarm('本轮目标已补齐。');
+                return;
+            }
+            const target = remaining.find(item => item.current);
+            if (!target) {
+                status.textContent = '剩余目标暂时没有可用的遭遇点，等待下个整点重新核对。';
+                return;
+            }
+            if (farm.targetId !== target.id) {
+                farm.targetId = target.id;
+                display();
+            }
+            const route = target.current;
+            if (document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')) return;
+            if (state.chapter === route.chapter) {
+                const last = (state.nodes ?? []).findLastIndex(node => node.type === route.kind && node.name === route.area &&
+                    (route.kind !== 'static' || (node.id === target.id && node.once === route.once)));
+                if (last < 0) {
+                    stopFarm('这趟没有预期的遭遇点，请重新读取图鉴。');
+                    return;
+                }
+                if (state.node <= last) {
+                    const text = `正在补${target.name} · ${tr(route.area)}`;
+                    if (status.textContent !== text) status.textContent = text;
+                    return;
+                }
+            }
+            if (state.pending || state.battle?.enemies?.some(enemy => enemy.shiny) || Date.now() < farm.retryAt) return;
+            farm.retryAt = Date.now() + 3500;
+            if (!goChapter(route, state.chapter === route.chapter)) stopFarm('无法进入或重开所选章节，请检查游戏地图。');
+        }
+        function chooseTargets(rows, kind) {
+            return rows.flatMap(row => {
+                const route = row.routes.find(route => route.kind === kind && route.ready);
+                return route ? [{id: row.id, name: row.name, route}] : [];
+            });
+        }
+        function start(targets) {
+            if (!targets.length) return;
+            if (automation.owner) {
+                status.textContent = '请先停止当前的自动任务。';
+                return;
+            }
+            if (readySlot !== slots() || readyRegion !== region.value) {
+                status.textContent = '请先重新读取本地区图鉴。';
+                return;
+            }
+            if (!getSave()?.team?.length) {
+                status.textContent = '请先配置冒险队伍。';
+                return;
+            }
+            farm = {targets: targets.map(target => ({...target, current: target.route})), slot: readySlot, retryAt: 0};
+            automation.owner = 'dex';
+            stop.hidden = false;
+            region.disabled = scan.disabled = batch.disabled = true;
+            tick();
+        }
+        function hint(route) {
+            const where = route.chapter == null ? '' : [DEX_REGIONS[route.region], tr(route.title), tr(route.area)].filter(Boolean).join(' · ');
+            switch (route.kind) {
+                case 'wild': return [where, route.ready ? `当前可遇到，约 ${Number((route.odds * 100).toFixed(2))}%` :
+                    '条件未满足' + (route.when?.length ? ' · ' + route.when.map(key => WEATHER_NAMES[key] ?? {day: '白天', night: '夜间'}[key] ?? key).join('／') : '')].join(' · ');
+                case 'evolve': return [route.from, route.present ? '仓库或队伍已有前置' : '', route.level ? `升到 ${route.level} 级` : '',
+                    route.item ? itemName(route.item) : '', route.level || route.item ? '' : '查看游戏内的进化条件'].filter(Boolean).join(' · ');
+                case 'egg': return route.present ? '存档里已有这枚蛋，去寄养屋查看' : [where, route.used ? '剧情蛋已领过' : '在此获取蛋'].join(' · ');
+                case 'trade': return where + ' · 用' + route.from + '交换';
+                case 'fossil': return route.underground ? '地下通道化石掉落' : where + ' · 使用' + itemName(route.item);
+                case 'special': return '打开插件的「特殊获取」查看条件';
+                default: return [where, route.used ? '这次剧情机会已用过' : ''].filter(Boolean).join(' · ');
+            }
+        }
+        function display() {
+            list.replaceChildren();
+            progress.textContent = '';
+            batch.disabled = true;
+            if (!draft || readyRegion !== region.value) return;
+            const captured = getSave()?.dex ?? {};
+            const rows = draft.rows.filter(row => !captured[row.id]);
+            progress.textContent = `${DEX_REGIONS[readyRegion]} · 已登记 ${draft.total - rows.length}/${draft.total} · 缺 ${rows.length} 只`;
+            const kind = method.value;
+            batch.disabled = Boolean(farm) || !routeKinds.has(kind) || !chooseTargets(rows, kind).length;
+            let shown = 0;
+            for (const row of rows) {
+                const routes = kind === 'other' ? [] : row.routes.filter(route => !kind || kind === route.kind);
+                if (kind === 'other' ? row.routes.length : kind && !routes.length) continue;
+                shown++;
+                const card = element('details', undefined, 'mega-stone');
+                card.append(element('summary', row.name));
+                if (!routes.length) card.append(element('p', '暂未从本版本查到获取方式。', 'muted'));
+                const counts = {};
+                for (const route of routes) {
+                    counts[route.kind] = (counts[route.kind] || 0) + 1;
+                    if (counts[route.kind] > 3) continue;
+                    const info = element('p', DEX_METHODS[route.kind] + ' · ' + hint(route), 'muted');
+                    card.append(info);
+                    const auto = routeKinds.has(route.kind) && route.ready;
+                    const screen = route.kind === 'evolve' ? 'team' : route.present && route.kind === 'egg' ? 'pension' :
+                        route.underground ? 'underground' : null;
+                    if (!auto && !screen && route.kind !== 'special' && (!route.unlocked || route.used)) continue;
+                    const button = element('button', auto ? '刷这只' : '前往');
+                    button.type = 'button';
+                    button.addEventListener('click', () => {
+                        if (auto) start([{id: row.id, name: row.name, route}]);
+                        else if (route.kind === 'special') openSpecial();
+                        else if (screen) document.querySelector(`#tabs button[data-screen="${screen}"]:not(.locked)`)?.click();
+                        else if (!goChapter(route)) status.textContent = '游戏地图暂时无法进入该章节。';
+                    });
+                    card.append(button);
+                }
+                list.append(card);
+            }
+            if (!shown) list.append(element('p', rows.length ? '该方式下没有待补全的条目。' : '已补齐本地区图鉴。', 'muted'));
+        }
+        scan.addEventListener('click', readDex);
+        region.addEventListener('change', readDex);
+        method.addEventListener('change', display);
+        batch.addEventListener('click', () => start(chooseTargets(draft.rows, method.value)));
+        stop.addEventListener('click', () => {
+            if (pending) releaseScan(pending);
+            stopFarm('已停止补图鉴。');
+        });
+        document.addEventListener('visibilitychange', tick);
+        setInterval(tick, 750);
+    }
+
     function mount() {
         const host = element('div');
         host.id = 'pc-egg-forecast';
@@ -3317,12 +3697,13 @@
         const specialView = element('section');
         const megaView = element('section');
         const leagueView = element('section');
+        const dexView = element('section');
         const automation = {owner: null};
         const readMegaStones = mountMegaStones(megaView, automation);
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
-        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟'].map((label, index) => {
+        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView];
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
@@ -3345,6 +3726,7 @@
         mountUnderground(undergroundView);
         mountSpecial(specialView, automation);
         mountLeagueFarm(leagueView, automation);
+        mountDexCompletion(dexView, automation, () => choices[3].click());
 
         mountLauncher(host, panel, launcher);
         mountTradeBadges();
