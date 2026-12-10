@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.76
+// @version      1.2.77
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -1031,6 +1031,8 @@
         0: {rain: 7, storm: 1.5},
         1: {rain: 7, snow: 1, storm: 2},
         31: {rain: 8, sun: 8, storm: 2},
+        34: {rain: 4, sun: 7, storm: 1.5, ash: 4},
+        38: {rain: 8, sun: 5, storm: 2, fog: 3, snow: 1},
         49: {rain: 16, sun: 4.75, storm: 5},
         52: {rain: 20, sun: 5.5, storm: 3, fog: 2},
         55: {snow: 16, blizzard: 17},
@@ -2617,7 +2619,7 @@
         94: ['kalos', '冰山徽章'], 95: ['kalos', '冠军之路'],
     };
     const MEGA_METHODS = {
-        wild: '野怪掉落', spot: '地图问号', boss: '章节超级首领', story: '剧情赠送',
+        wild: '野怪掉落', spot: '地图问号', boss: '超级团体战', story: '剧情赠送',
         geode: '超级晶洞', rank: '提升等阶', pension: '寄养与孵蛋', tower: '对战塔', casino: '推币机',
     };
     const MEGA_WILD = {
@@ -2643,25 +2645,33 @@
         pinsirite: 3, scizorite: 3, heracronite: 3, houndoominite: 1.5, tyranitarite: 3, mawilite: 3,
     };
     const MEGA_SPOTS = {
-        gengarite: [4, '宝可梦塔', '耿鬼'],
-        ampharosite: [19, '浅葱灯塔', '电龙'],
-        medichamite: [38, '送神山山顶', '恰雷姆', '雾天'],
-        cameruptite: [34, '112号道路', '喷火驼', '烈日'],
-        banettite: [38, '送神山山顶', '诅咒娃娃', '夜间'],
-        galladite: [51, '209号道路', '艾路雷朵和沙奈朵'],
+        gengarite: {chapter: 4, place: '宝可梦塔', area: 'Tour Pokémon', team: '耿鬼', ids: [94]},
+        ampharosite: {chapter: 19, place: '浅葱灯塔', area: "Phare d'Oliville", team: '电龙', ids: [181]},
+        medichamite: {chapter: 38, place: '送神山山顶', area: 'Sommet du Mont Mémoria', team: '恰雷姆', ids: [308], when: 'fog'},
+        cameruptite: {chapter: 34, place: '112号道路', area: 'Route 112', team: '喷火驼', ids: [323], when: 'sun'},
+        banettite: {chapter: 38, place: '送神山山顶', area: 'Sommet du Mont Mémoria', team: '诅咒娃娃', ids: [354], when: 'night'},
+        galladite: {chapter: 51, place: '209号道路', area: 'Route 209', team: '艾路雷朵和沙奈朵', ids: [475, 282]},
     };
+    const MEGA_SPOT_FORMS = {70941: 94, 71811: 181, 73081: 308, 73231: 323, 73541: 354, 74751: 475, 72821: 282};
+    const MEGA_SPOT_WEATHER = {fog: {fog: 3, rain: 1, snow: 1}, sun: {sun: 2, rain: 1, storm: .5}};
+    const MEGA_SPOT_CONDITIONS = {fog: '雾天', sun: '烈日', night: '夜间'};
     const MEGA_BOSSES = {
-        slowbronite: [4, '12–13号道路', '雨天'],
-        gyaradosite: [20, '愤怒之湖', '雷雨'],
-        absolite: [37, '120号道路', '雷雨'],
-        abomasite: [55, '216／217号道路', '暴风雪'],
-        pidgeotite: [0, '1／2号道路', '强风'],
-        manectite: [33, '110号道路', '雷雨'],
-        altarianite: [35, '114号道路', '强风'],
-        glalitite: [38, '送神山山顶', '下雪'],
-        sharpedonite: [39, '124号道路', '雨天'],
+        slowbronite: [4, '12–13号道路', '雨天', 'rain'],
+        gyaradosite: [20, '愤怒之湖', '雷雨', 'storm'],
+        absolite: [37, '120号道路', '雷雨', 'storm'],
+        abomasite: [55, '216／217号道路', '暴风雪', 'blizzard'],
+        pidgeotite: [0, '1／2号道路', '强风', 'gale'],
+        manectite: [33, '110号道路', '雷雨', 'storm'],
+        altarianite: [35, '114号道路', '强风', 'gale'],
+        glalitite: [38, '送神山山顶', '下雪', 'snow'],
+        sharpedonite: [39, '124号道路', '雨天', 'rain'],
         lucarionite: [89, '精练之塔'],
     };
+    const MEGA_HOUR = 3600000;
+    const MEGA_ROAM_WEATHER = {243: 'storm', 244: 'sun', 245: 'rain', 380: 'breeze', 381: 'breeze', 641: 'gale', 642: 'storm'};
+    const MEGA_WINDOW_FORMAT = new Intl.DateTimeFormat('zh-CN', {
+        month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
     const MEGA_BOSS_IDS = {
         slowbronite: 70801, gyaradosite: 71301, absolite: 73591, abomasite: 74601, pidgeotite: 70181,
         manectite: 73101, altarianite: 73341, glalitite: 73621, sharpedonite: 73191, lucarionite: 74481,
@@ -2689,16 +2699,78 @@
         return save?.adv?.unlocked > 100 || save?.adv?.badges?.includes('Maître Kalos');
     }
 
+    function megaRaidSlot(key, slot) {
+        let streak = 0;
+        while (streak < 16 && specialWeatherRoll('mraid:' + key + '|' + (slot - streak)) < .075) streak++;
+        return streak % 2 === 1;
+    }
+
+    function megaRoamingWeather(chapter, save, now) {
+        const visit = Object.entries(save.roam?.at ?? {}).find(([id, visit]) =>
+            visit?.ch === chapter && visit.until > now && !save.roam.caught?.includes(Number(id)));
+        return MEGA_ROAM_WEATHER[visit?.[0]];
+    }
+
+    function megaRaidWindow(key, save, now) {
+        const [chapter, , , weather] = MEGA_BOSSES[key];
+        const slot = Math.floor(now / MEGA_HOUR);
+        const scheduled = megaRaidSlot(key, slot);
+        const override = weather && megaRoamingWeather(chapter, save, now);
+        const limit = slot + 24 * 30;
+        let next = slot + 1;
+        while (next <= limit && !megaRaidSlot(key, next)) next++;
+        return {
+            until: scheduled && (!override || weather === override) ? (slot + 1) * MEGA_HOUR : null,
+            next: next <= limit ? next * MEGA_HOUR : null,
+        };
+    }
+
+    function queuedMegaSpot(save, key) {
+        if (Object.hasOwn(save.mega?.wait ?? {}, key)) return save.mega.wait[key] ? 's' : 'g';
+        if (save.mega?.spot?.key === key) return save.mega.spot.shiny ? 's' : 'g';
+        return null;
+    }
+
+    function megaSpotWait(key, save, now) {
+        if (queuedMegaSpot(save, key)) return '';
+        const {chapter, team, ids, when} = MEGA_SPOTS[key];
+        const region = MEGA_ROUTES[chapter][0];
+        const link = save.link;
+        const side = link?.to === region ? 'to' : 'from';
+        const teamUids = new Set(link && side !== link.side ? link.stash?.team ?? [] :
+            save.road?.length ? save.road : save.team);
+        const roster = save.fmt === 2 ? save.mz?.m : save.mons;
+        const activeIds = new Set();
+        for (const mon of roster ?? []) {
+            const compact = Array.isArray(mon);
+            const uid = compact ? mon[7]?.uid ?? mon[0] : mon?.uid;
+            if (!teamUids.has(uid)) continue;
+            const id = compact ? mon[7]?.id ?? mon[1] : mon?.id;
+            activeIds.add(MEGA_SPOT_FORMS[id] ?? id);
+        }
+        if (!ids.every(id => activeIds.has(id))) return '等待冒险队伍带上' + team;
+        const night = isSpecialNight(save, now);
+        if (when === 'night') return night ? '' : '等待夜间';
+        if (!when) return '';
+        const summitRaid = chapter === 38 && megaRaidSlot('glalitite', Math.floor(now / MEGA_HOUR));
+        const weather = megaRoamingWeather(chapter, save, now) ?? (summitRaid ? 'snow' :
+            specialWeather({chapter, climate: MEGA_SPOT_WEATHER[when]}, night, now));
+        return weather === when ? '' : '等待' + MEGA_SPOT_CONDITIONS[when];
+    }
+
+    function megaSpotBattlesLeft(key, save) {
+        const battles = Math.max(0, Number(save.stats?.battles) || 0);
+        const checkedAt = Number(save.mega?.qb?.[key]);
+        return battles >= checkedAt ? Math.max(0, 15 - (battles - checkedAt)) : 0;
+    }
+
     function megaWildWait(chapter, when, save, now) {
         const night = isSpecialNight(save, now);
         if (when === 'day' && night) return '等待白天';
         if (when === 'night' && !night) return '等待夜间';
         if (when !== 'rain') return '';
         if (chapter === 0) {
-            const slot = Math.floor(now / 3600000);
-            let streak = 0;
-            while (streak < 16 && specialWeatherRoll('mraid:pidgeotite|' + (slot - streak)) < .075) streak++;
-            if (streak % 2) return '等待强风结束后下雨';
+            if (megaRaidSlot('pidgeotite', Math.floor(now / MEGA_HOUR))) return '等待强风结束后下雨';
         }
         const weather = specialWeather({chapter, climate: MEGA_RAIN_CLIMATES[chapter]}, night, now);
         return weather === 'rain' ? '' : '等待雨天';
@@ -2727,13 +2799,11 @@
         }
         const spot = MEGA_SPOTS[key];
         if (spot) {
-            const queued = Object.hasOwn(save.mega?.wait ?? {}, key)
-                ? (save.mega.wait[key] ? 's' : 'g')
-                : save.mega?.spot?.key === key ? (save.mega.spot.shiny ? 's' : 'g') : null;
+            const queued = queuedMegaSpot(save, key);
             const text = queued && missing.includes(queued)
-                ? `${spot[1]}已有${variantName(queued)}进化石待拾取`
-                : `队伍带${spot[2]}${spot[3] ? ' · ' + spot[3] : ''} · 在${spot[1]}触发问号 · 每次判定 1%，两次判定至少隔 15 场战斗`;
-            routes.push({kind: 'spot', text, chapters: [[spot[0], spot[1]]]});
+                ? `${spot.place}已有${variantName(queued)}进化石待拾取`
+                : `队伍带${spot.team}${spot.when ? ' · ' + MEGA_SPOT_CONDITIONS[spot.when] : ''} · 在${spot.place}触发问号 · 每次判定 1%，两次判定至少隔 15 场战斗`;
+            routes.push({kind: 'spot', text, chapters: [[spot.chapter, spot.place]]});
         }
         const boss = MEGA_BOSSES[key];
         if (boss && (key !== 'lucarionite' || missing.includes('s'))) {
@@ -2801,6 +2871,7 @@
         view.append(toolbar, queueTitle, queueList, queueControls, status, list);
 
         const queue = [];
+        const raidTimes = new Map();
         let farm = null;
         let resumeAt = 0;
         let lastRaw, snapshot;
@@ -2865,14 +2936,19 @@
         function addToQueue(stone, route, [chapter, label, areas, when]) {
             const idx = queue.findIndex(task => task.stone.key === stone.key);
             if (idx >= 0 && queue[idx] === farm?.task) return;
-            const task = {stone, chapter, label, areas, when, isBoss: route.kind === 'boss', waitUntil: 0};
+            const task = {stone, chapter, label, areas, when, kind: route.kind, waitUntil: 0};
             if (idx < 0) queue.push(task);
             else queue[idx] = task;
             renderQueue();
             if (!running()) status.textContent = `第 ${idx < 0 ? queue.length : idx + 1} 项 · ${stone.name}进化石`;
         }
         function taskWait(task, save, now) {
-            if (task.isBoss) return now < task.waitUntil ? '等待首领出现' : '';
+            if (task.kind === 'boss') {
+                const {until, next} = megaRaidWindow(task.stone.key, save, undergroundNow());
+                if (until && now >= task.waitUntil) return '';
+                return '等待首领出现' + (next ? ' · 预计 ' + MEGA_WINDOW_FORMAT.format(next) : '');
+            }
+            if (task.kind === 'spot') return megaSpotWait(task.stone.key, save, undergroundNow());
             return megaWildWait(task.chapter, task.when, save, now + 3500);
         }
         function selectNext(save, now) {
@@ -2939,11 +3015,12 @@
                 save = read();
             }
             const state = save?.adv;
-            const {stone, chapter, label, areas, when, isBoss} = farm;
+            const {stone, chapter, label, areas, kind} = farm;
             if (!state) {
                 finish('已停止，无法确认游戏版本或卡洛斯联盟进度。');
                 return;
             }
+            const isBoss = kind === 'boss';
             const inBoss = isBoss && state.zone?.mch === stone.key;
             const obtained = stone.missing.find(variant => hasMegaStone(save, stone.key, variant));
             const obtainedMessage = obtained ? `已取得${obtained === 's' ? '异色' : '普通'}${stone.name}进化石。` : '';
@@ -2970,7 +3047,24 @@
                 deferFarm(now);
                 return;
             }
-            if (!isBoss && state.chapter === chapter && Array.isArray(state.nodes)) {
+            if (kind === 'spot' && state.chapter === chapter && Array.isArray(state.nodes)) {
+                farm.refreshRoute = true;
+                const gemAhead = state.nodes.some((node, index) => index >= state.node && node?.find?.gem === stone.key);
+                if (gemAhead) {
+                    farmStatus(`问号已出现，正在前往拾取 · ${label}`);
+                    return;
+                }
+                if (state.nodes.length && !state.nodes.some(node => node?.name === MEGA_SPOTS[stone.key].area)) {
+                    finish('已停止，这章路线里找不到所选问号地点。');
+                    return;
+                }
+                const battlesLeft = queuedMegaSpot(save, stone.key) ? 0 : megaSpotBattlesLeft(stone.key, save);
+                if (battlesLeft && state.node < state.nodes.length) {
+                    farmStatus(`正在刷${label} · 距下次问号判定还差 ${battlesLeft} 场战斗`);
+                    return;
+                }
+            }
+            if (kind === 'wild' && state.chapter === chapter && Array.isArray(state.nodes)) {
                 const last = lastMegaWildNode(state.nodes, areas);
                 if (last < 0) {
                     finish('已停止，这章路线里找不到所选野怪区域。');
@@ -2999,16 +3093,16 @@
                     farmStatus('已进入超级首领挑战');
                     return;
                 }
-                const slot = Math.floor(now / 3600000);
-                farm.task.waitUntil = (slot + 1) * 3600000;
+                farm.task.waitUntil = now + 60000;
             }
             if (!switchChapter(entry, chapter, state.chapter === chapter)) {
                 finish('已停止，地图暂时无法重开所选章节。');
                 return;
             }
             farm.rounds++;
-            farm.refreshRoute = false;
+            farm.refreshRoute = kind === 'spot';
             if (isBoss) deferFarm(now);
+            else if (kind === 'spot') farmStatus(`正在检查${label}的问号 · 已重开 ${farm.rounds} 次`);
             else farmStatus(`正在刷${label} · 已重开 ${farm.rounds} 次`);
         }
         function startQueue() {
@@ -3067,6 +3161,7 @@
 
         function display() {
             list.replaceChildren();
+            raidTimes.clear();
             const save = read();
             if (!save?.adv) {
                 status.textContent = '找不到本地冒险存档。';
@@ -3096,6 +3191,11 @@
                 for (const route of routes) {
                     const note = element('p', `${MEGA_METHODS[route.kind]} · ${route.text}`, 'muted');
                     card.append(note);
+                    if (route.kind === 'boss' && routesVerified) {
+                        const time = element('p', undefined, 'muted');
+                        raidTimes.set(stone.key, time);
+                        card.append(time);
+                    }
                     const destinations = element('div', undefined, 'toolbar');
                     const requiresLeague = route.kind !== 'story' && !leagueDone;
                     for (const destination of route.chapters ?? [[null, route.label]]) {
@@ -3106,8 +3206,9 @@
                         button.disabled = Boolean(requiresLeague || route.finished || chapterUnavailable);
                         button.addEventListener('click', () => go(route, chapter));
                         destinations.append(button);
-                        if (route.kind === 'wild' || route.kind === 'boss') {
-                            const auto = element('button', route.kind === 'wild' ? '加入队列 · ' + label : '首领加入队列');
+                        if (route.kind === 'wild' || route.kind === 'boss' || route.kind === 'spot') {
+                            const labels = {wild: '加入队列 · ' + label, boss: '首领加入队列', spot: '问号加入队列'};
+                            const auto = element('button', labels[route.kind]);
                             auto.type = 'button';
                             auto.disabled = button.disabled;
                             auto.addEventListener('click', () => addToQueue(stone, route, destination));
@@ -3120,6 +3221,18 @@
                 list.append(card);
             }
             if (!visible) list.append(element('p', missing ? '这个获取方式下没有缺失的超级石。' : '普通和异色超级石均已集齐。', 'muted'));
+            updateRaidTimes();
+        }
+        function updateRaidTimes() {
+            if (!raidTimes.size) return;
+            const save = read();
+            if (!save?.adv) return;
+            const now = undergroundNow();
+            for (const [key, line] of raidTimes) {
+                const {until, next} = megaRaidWindow(key, save, now);
+                const current = until ? '当前时段至 ' + MEGA_WINDOW_FORMAT.format(until) + ' · ' : '';
+                line.textContent = current + (next ? '下次预计 ' + MEGA_WINDOW_FORMAT.format(next) : '未来 30 天暂无时段') + '（本地时间）';
+            }
         }
         method.addEventListener('change', display);
         reread.addEventListener('click', display);
@@ -3135,6 +3248,9 @@
         });
         document.addEventListener('visibilitychange', tickFarm);
         setInterval(tickFarm, 500);
+        setInterval(() => {
+            if (!document.hidden && !view.hidden) updateRaidTimes();
+        }, 30000);
         return display;
     }
 
