@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.77
+// @version      1.2.78
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2725,6 +2725,10 @@
         };
     }
 
+    function megaRaidTime(save, at) {
+        return (isSpecialNight(save, at) ? '夜晚 ' : '白天 ') + MEGA_WINDOW_FORMAT.format(at);
+    }
+
     function queuedMegaSpot(save, key) {
         if (Object.hasOwn(save.mega?.wait ?? {}, key)) return save.mega.wait[key] ? 's' : 'g';
         if (save.mega?.spot?.key === key) return save.mega.spot.shiny ? 's' : 'g';
@@ -2852,6 +2856,11 @@
             option.value = value;
             method.append(option);
         }
+        const today = element('input');
+        today.type = 'checkbox';
+        const todayLabel = element('label');
+        todayLabel.hidden = true;
+        todayLabel.append(today, ' 今日可参与');
         const reread = element('button', '重新读取存档');
         reread.type = 'button';
         const stop = element('button', '停止自动刷石');
@@ -2860,7 +2869,7 @@
         const start = element('button', '开始刷队列');
         start.type = 'button';
         start.disabled = true;
-        toolbar.append(method, reread);
+        toolbar.append(method, todayLabel, reread);
         const queueTitle = element('p', '刷石队列 · 从下方选择路线加入', 'muted');
         const queueList = element('ol', undefined, 'roamer-queue');
         const queueControls = element('div', undefined, 'toolbar');
@@ -2868,7 +2877,9 @@
         const status = element('p', undefined, 'muted');
         status.setAttribute('role', 'status');
         const list = element('div');
-        view.append(toolbar, queueTitle, queueList, queueControls, status, list);
+        const todayEmpty = element('p', '今天剩余时段没有可参与的团体战。', 'muted');
+        todayEmpty.hidden = true;
+        view.append(toolbar, queueTitle, queueList, queueControls, status, list, todayEmpty);
 
         const queue = [];
         const raidTimes = new Map();
@@ -2946,7 +2957,7 @@
             if (task.kind === 'boss') {
                 const {until, next} = megaRaidWindow(task.stone.key, save, undergroundNow());
                 if (until && now >= task.waitUntil) return '';
-                return '等待首领出现' + (next ? ' · 预计 ' + MEGA_WINDOW_FORMAT.format(next) : '');
+                return '等待首领出现' + (next ? ' · 预计 ' + megaRaidTime(save, next) : '');
             }
             if (task.kind === 'spot') return megaSpotWait(task.stone.key, save, undergroundNow());
             return megaWildWait(task.chapter, task.when, save, now + 3500);
@@ -3162,6 +3173,8 @@
         function display() {
             list.replaceChildren();
             raidTimes.clear();
+            todayLabel.hidden = method.value !== 'boss';
+            todayEmpty.hidden = true;
             const save = read();
             if (!save?.adv) {
                 status.textContent = '找不到本地冒险存档。';
@@ -3193,7 +3206,8 @@
                     card.append(note);
                     if (route.kind === 'boss' && routesVerified) {
                         const time = element('p', undefined, 'muted');
-                        raidTimes.set(stone.key, time);
+                        raidTimes.set(stone.key, {line: time, card,
+                            joinable: leagueDone && route.chapters[0][0] <= save.adv.unlocked});
                         card.append(time);
                     }
                     const destinations = element('div', undefined, 'toolbar');
@@ -3220,21 +3234,33 @@
                 }
                 list.append(card);
             }
-            if (!visible) list.append(element('p', missing ? '这个获取方式下没有缺失的超级石。' : '普通和异色超级石均已集齐。', 'muted'));
+            if (!visible && (todayLabel.hidden || !today.checked)) {
+                list.append(element('p', missing ? '这个获取方式下没有缺失的超级石。' : '普通和异色超级石均已集齐。', 'muted'));
+            }
             updateRaidTimes();
         }
         function updateRaidTimes() {
-            if (!raidTimes.size) return;
+            if (!raidTimes.size && todayLabel.hidden) return;
             const save = read();
             if (!save?.adv) return;
+            const todayOnly = !todayLabel.hidden && today.checked;
             const now = undergroundNow();
-            for (const [key, line] of raidTimes) {
+            const midnight = new Date(now);
+            midnight.setHours(24, 0, 0, 0);
+            let available = false;
+            for (const [key, {line, card, joinable}] of raidTimes) {
                 const {until, next} = megaRaidWindow(key, save, now);
-                const current = until ? '当前时段至 ' + MEGA_WINDOW_FORMAT.format(until) + ' · ' : '';
-                line.textContent = current + (next ? '下次预计 ' + MEGA_WINDOW_FORMAT.format(next) : '未来 30 天暂无时段') + '（本地时间）';
+                const current = until ? (isSpecialNight(save, now) ? '夜晚开放中，至 ' : '白天开放中，至 ') +
+                    MEGA_WINDOW_FORMAT.format(until) + ' · ' : '';
+                line.textContent = current + (next ? '下次预计 ' + megaRaidTime(save, next) : '未来 30 天暂无时段') + '（本地时间）';
+                const canJoinToday = joinable && (until !== null || (next !== null && next < midnight.getTime()));
+                available ||= canJoinToday;
+                card.hidden = todayOnly && !canJoinToday;
             }
+            todayEmpty.hidden = !todayOnly || available || !MEGA_ROUTE_BUILDS.has(gameBuild().build);
         }
         method.addEventListener('change', display);
+        today.addEventListener('change', display);
         reread.addEventListener('click', display);
         start.addEventListener('click', startQueue);
         stop.addEventListener('click', () => {
@@ -3247,6 +3273,9 @@
             tickFarm();
         });
         document.addEventListener('visibilitychange', tickFarm);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && !view.hidden) updateRaidTimes();
+        });
         setInterval(tickFarm, 500);
         setInterval(() => {
             if (!document.hidden && !view.hidden) updateRaidTimes();
