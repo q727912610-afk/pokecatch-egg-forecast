@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.78
+// @version      1.2.79
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2632,7 +2632,7 @@
         scizorite: [5, '白天击败飞天螳螂或巨钳螳螂', [[17, '自然公园', ['Parc Naturel'], 'day']]],
         heracronite: [5, '白天击败赫拉克罗斯', [[15, '33号道路', ['Route 33'], 'day'], [20, '42号道路', ['Route 42'], 'day']]],
         houndoominite: [2.5, '夜间击败戴鲁比或黑鲁加', [[22, '广播塔', ['Sous-sol', 'Tour Radio'], 'night'], [52, '214号道路／立志湖畔', ['Route 214', 'Rive du Lac Courage'], 'night']]],
-        tyranitarite: [5, '击败幼基拉斯一家，18号道路的目标夜间出现', [[30, '白银山', ['Mont Argenté', 'Sommet']], [94, '18号道路', ['Route 18'], 'night']]],
+        tyranitarite: [5, '击败幼基拉斯一家', [[30, '白银山', ['Mont Argenté', 'Sommet']], [94, '18号道路（夜晚）', ['Route 18'], 'night']]],
         sceptilite: [1, '击败木守宫一家', [[31, '101号道路', ['Route 101']], [37, '119号道路', ['Route 119']]]],
         blazikenite: [1, '夜间击败火稚鸡一家', [[31, '102–103号道路', ['Routes 102-103'], 'night']]],
         swampertite: [1, '雨天击败水跃鱼一家', [[31, '104号道路', ['Route 104'], 'rain']]],
@@ -2861,6 +2861,14 @@
         const todayLabel = element('label');
         todayLabel.hidden = true;
         todayLabel.append(today, ' 今日可参与');
+        const wildTime = element('select');
+        wildTime.hidden = true;
+        wildTime.setAttribute('aria-label', '按野怪掉落时段筛选');
+        for (const [value, label] of [['', '全部时段'], ['day', '白天'], ['night', '晚上']]) {
+            const option = element('option', label);
+            option.value = value;
+            wildTime.append(option);
+        }
         const reread = element('button', '重新读取存档');
         reread.type = 'button';
         const stop = element('button', '停止自动刷石');
@@ -2869,7 +2877,7 @@
         const start = element('button', '开始刷队列');
         start.type = 'button';
         start.disabled = true;
-        toolbar.append(method, todayLabel, reread);
+        toolbar.append(method, todayLabel, wildTime, reread);
         const queueTitle = element('p', '刷石队列 · 从下方选择路线加入', 'muted');
         const queueList = element('ol', undefined, 'roamer-queue');
         const queueControls = element('div', undefined, 'toolbar');
@@ -3174,6 +3182,7 @@
             list.replaceChildren();
             raidTimes.clear();
             todayLabel.hidden = method.value !== 'boss';
+            wildTime.hidden = method.value !== 'wild';
             todayEmpty.hidden = true;
             const save = read();
             if (!save?.adv) {
@@ -3193,9 +3202,16 @@
             const missing = stones.reduce((sum, stone) => sum + stone.missing.length, 0);
             list.append(element('p', `已获得 ${total - missing}/${total} · 缺 ${missing} 个普通或异色版本`, 'muted'));
             if (!leagueDone) list.append(element('p', '剧情赠送可随剧情领取。其余获取方式需先通过卡洛斯联盟。', 'notice'));
+            const period = wildTime.hidden ? '' : wildTime.value;
             let visible = 0;
             for (const stone of stones) {
-                const routes = megaStoneSources(stone, save, build).filter(route => !method.value || method.value === route.kind);
+                let routes = megaStoneSources(stone, save, build).filter(route => !method.value || method.value === route.kind);
+                if (period) {
+                    routes = routes.map(route => ({
+                        ...route,
+                        chapters: route.chapters.filter(([, , , when]) => when === period || (when !== 'day' && when !== 'night')),
+                    })).filter(route => route.chapters.length);
+                }
                 if (!routes.length) continue;
                 visible++;
                 const card = element('details', undefined, 'mega-stone');
@@ -3261,6 +3277,7 @@
         }
         method.addEventListener('change', display);
         today.addEventListener('change', display);
+        wildTime.addEventListener('change', display);
         reread.addEventListener('click', display);
         start.addEventListener('click', startQueue);
         stop.addEventListener('click', () => {
