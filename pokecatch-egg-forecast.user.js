@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.79
+// @version      1.2.80
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -129,7 +129,7 @@
         };
     }
 
-    // Verified against the public game's native egg rolls; no live game functions are called.
+    // Matches the game's local fixed rolls for eggs, geodes and Mega raids.
     function hashRoll(key) {
         let low = 1779033703 ^ ((24348 << 16) | 41597);
         let high = 3144134277 ^ ((15337 << 16) | 49222);
@@ -2668,6 +2668,7 @@
         lucarionite: [89, '精练之塔'],
     };
     const MEGA_HOUR = 3600000;
+    const MEGA_RAID_SCAN_LIMIT = 5000;
     const MEGA_ROAM_WEATHER = {243: 'storm', 244: 'sun', 245: 'rain', 380: 'breeze', 381: 'breeze', 641: 'gale', 642: 'storm'};
     const MEGA_WINDOW_FORMAT = new Intl.DateTimeFormat('zh-CN', {
         month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -2727,6 +2728,49 @@
 
     function megaRaidTime(save, at) {
         return (isSpecialNight(save, at) ? '夜晚 ' : '白天 ') + MEGA_WINDOW_FORMAT.format(at);
+    }
+
+    function megaRaidDropRate(key, build) {
+        if (key === 'lucarionite') return 1;
+        return MEGA_REBALANCE_BUILDS.has(build) ? .03 : .05;
+    }
+
+    function megaRaidWins(save, key) {
+        const wins = Math.max(0, Math.floor(Number(save.mega?.r?.[key]) || 0));
+        return isCounter(wins) ? wins : null;
+    }
+
+    function megaRaidProgress(save, key, build) {
+        const wins = megaRaidWins(save, key);
+        if (wins === null) return '无法读取该首领的累计胜场。';
+        const tally = `累计胜利 ${wins} 场`;
+        const missing = (key === 'lucarionite' ? ['s'] : ['g', 's']).filter(variant => !hasMegaStone(save, key, variant));
+        if (!missing.length) return tally + ' · 可掉落的进化石已获得';
+        const {id, since} = save.trainer ?? {};
+        if (!isSeedPart(since) || !isSeedPart(id) || !isCounter(wins + MEGA_RAID_SCAN_LIMIT)) {
+            return tally + ' · 存档信息不足，无法预测掉落';
+        }
+        const rate = megaRaidDropRate(key, build);
+        const seed = `${since}:${id}|mraid:${key}|`;
+        const battle = save.adv?.battle;
+        const currentEnemy = battle?.megaRaid === key ? battle.enemies?.[0] : null;
+        const next = new Map();
+        for (let offset = 0; offset < MEGA_RAID_SCAN_LIMIT && next.size < missing.length; offset++) {
+            const rollKey = seed + (wins + offset) + '|';
+            const shiny = key === 'lucarionite' ||
+                (offset === 0 && currentEnemy ? Boolean(currentEnemy.shiny) : hashRoll(rollKey + '0') < .1);
+            const variant = shiny ? 's' : 'g';
+            if (missing.includes(variant) && !next.has(variant) && hashRoll(rollKey + '1') < rate) {
+                next.set(variant, offset + 1);
+            }
+        }
+        const forecast = missing.map(variant => {
+            const label = variant === 's' ? '异色' : '普通';
+            const remaining = next.get(variant);
+            return remaining ? `${label}预计再胜 ${remaining} 场（第 ${wins + remaining} 胜）`
+                : `${label}未来 ${MEGA_RAID_SCAN_LIMIT} 胜内未预测到掉落`;
+        });
+        return [tally, ...forecast].join(' · ');
     }
 
     function queuedMegaSpot(save, key) {
@@ -2812,7 +2856,7 @@
         const boss = MEGA_BOSSES[key];
         if (boss && (key !== 'lucarionite' || missing.includes('s'))) {
             const text = key === 'lucarionite' ? '异色版 · 击败可尔妮的异色超级路卡利欧，必掉'
-                : `在${boss[2]}且首领出现时挑战 · 胜利后 ${rebalanced ? 3 : 5}% 掉落与首领同色的石头`;
+                : `在${boss[2]}且首领出现时挑战 · 胜利后 ${megaRaidDropRate(key, build) * 100}% 掉落与首领同色的石头`;
             routes.push({kind: 'boss', text, chapters: [[boss[0], boss[1]]]});
         }
         if (key === 'lucarionite' && missing.includes('g')) {
@@ -3059,7 +3103,14 @@
                         entry.row.click();
                         if (switchChapter(entry, chapter, false)) completeFarm(obtainedMessage);
                     }
-                } else farmStatus('正在挑战超级首领，游戏会在当前时段内重试');
+                } else {
+                    const wins = megaRaidWins(save, stone.key);
+                    if (farm.lastRaidWins !== wins) {
+                        farm.lastRaidWins = wins;
+                        updateRaidDetails();
+                    }
+                    farmStatus(wins === null ? '正在挑战超级首领' : `正在挑战超级首领 · 累计胜利 ${wins} 场`);
+                }
                 return;
             }
             if (taskWait(farm.task, save, now)) {
@@ -3222,9 +3273,10 @@
                     card.append(note);
                     if (route.kind === 'boss' && routesVerified) {
                         const time = element('p', undefined, 'muted');
-                        raidTimes.set(stone.key, {line: time, card,
+                        const progress = element('p', undefined, 'muted');
+                        raidTimes.set(stone.key, {line: time, progress, card,
                             joinable: leagueDone && route.chapters[0][0] <= save.adv.unlocked});
-                        card.append(time);
+                        card.append(time, progress);
                     }
                     const destinations = element('div', undefined, 'toolbar');
                     const requiresLeague = route.kind !== 'story' && !leagueDone;
@@ -3253,27 +3305,29 @@
             if (!visible && (todayLabel.hidden || !today.checked)) {
                 list.append(element('p', missing ? '这个获取方式下没有缺失的超级石。' : '普通和异色超级石均已集齐。', 'muted'));
             }
-            updateRaidTimes();
+            updateRaidDetails();
         }
-        function updateRaidTimes() {
+        function updateRaidDetails() {
             if (!raidTimes.size && todayLabel.hidden) return;
             const save = read();
             if (!save?.adv) return;
+            const {build} = gameBuild();
             const todayOnly = !todayLabel.hidden && today.checked;
             const now = undergroundNow();
             const midnight = new Date(now);
             midnight.setHours(24, 0, 0, 0);
             let available = false;
-            for (const [key, {line, card, joinable}] of raidTimes) {
+            for (const [key, {line, progress, card, joinable}] of raidTimes) {
                 const {until, next} = megaRaidWindow(key, save, now);
                 const current = until ? (isSpecialNight(save, now) ? '夜晚开放中，至 ' : '白天开放中，至 ') +
                     MEGA_WINDOW_FORMAT.format(until) + ' · ' : '';
                 line.textContent = current + (next ? '下次预计 ' + megaRaidTime(save, next) : '未来 30 天暂无时段') + '（本地时间）';
+                progress.textContent = megaRaidProgress(save, key, build);
                 const canJoinToday = joinable && (until !== null || (next !== null && next < midnight.getTime()));
                 available ||= canJoinToday;
                 card.hidden = todayOnly && !canJoinToday;
             }
-            todayEmpty.hidden = !todayOnly || available || !MEGA_ROUTE_BUILDS.has(gameBuild().build);
+            todayEmpty.hidden = !todayOnly || available || !MEGA_ROUTE_BUILDS.has(build);
         }
         method.addEventListener('change', display);
         today.addEventListener('change', display);
@@ -3291,11 +3345,11 @@
         });
         document.addEventListener('visibilitychange', tickFarm);
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden && !view.hidden) updateRaidTimes();
+            if (!document.hidden && !view.hidden) updateRaidDetails();
         });
         setInterval(tickFarm, 500);
         setInterval(() => {
-            if (!document.hidden && !view.hidden) updateRaidTimes();
+            if (!document.hidden && !view.hidden) updateRaidDetails();
         }, 30000);
         return display;
     }
