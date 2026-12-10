@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.80
+// @version      1.2.81
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2644,6 +2644,9 @@
     const MEGA_REBALANCED_WILD_RATES = {
         pinsirite: 3, scizorite: 3, heracronite: 3, houndoominite: 1.5, tyranitarite: 3, mawilite: 3,
     };
+    const MEGA_CHARIZARD_STONES = ['charizardite-x', 'charizardite-y'];
+    const MEGA_SPOT_RATE = .01;
+    const MEGA_DROP_SCAN_LIMIT = 5000;
     const MEGA_SPOTS = {
         gengarite: {chapter: 4, place: '宝可梦塔', area: 'Tour Pokémon', team: '耿鬼', ids: [94]},
         ampharosite: {chapter: 19, place: '浅葱灯塔', area: "Phare d'Oliville", team: '电龙', ids: [181]},
@@ -2774,8 +2777,8 @@
     }
 
     function queuedMegaSpot(save, key) {
-        if (Object.hasOwn(save.mega?.wait ?? {}, key)) return save.mega.wait[key] ? 's' : 'g';
         if (save.mega?.spot?.key === key) return save.mega.spot.shiny ? 's' : 'g';
+        if (Object.hasOwn(save.mega?.wait ?? {}, key)) return save.mega.wait[key] ? 's' : 'g';
         return null;
     }
 
@@ -2812,6 +2815,64 @@
         return battles >= checkedAt ? Math.max(0, 15 - (battles - checkedAt)) : 0;
     }
 
+    function megaWildDropRate(key, build) {
+        const rebalancedRate = MEGA_REBALANCE_BUILDS.has(build) ? MEGA_REBALANCED_WILD_RATES[key] : undefined;
+        return (rebalancedRate ?? MEGA_WILD[key][0]) / 100;
+    }
+
+    function megaDropProgress(save, key, kind, build) {
+        const spot = kind === 'spot';
+        const shared = !spot && MEGA_CHARIZARD_STONES.includes(key);
+        const group = shared ? 'charizardite' : key;
+        const rolls = spot ? save.mega?.q : save.mega?.n;
+        const count = Math.max(0, Math.floor(Number(rolls?.[group]) || 0));
+        if (!isCounter(count)) return '无法读取累计判定次数。';
+        const parts = [`累计判定 ${count} 次`];
+        const variantName = variant => variant === 's' ? '异色' : '普通';
+        if (shared) parts.push('喷火龙Ｘ与Ｙ共用计数');
+        const pending = spot ? queuedMegaSpot(save, key) : null;
+        if (pending) parts.push(`${variantName(pending)}问号待拾取，拾取后才能继续判定`);
+        else if (spot) {
+            const battlesLeft = megaSpotBattlesLeft(key, save);
+            if (battlesLeft > 0) parts.push(`距下次可判定还差 ${battlesLeft} 场战斗`);
+        }
+        const stones = shared ? MEGA_CHARIZARD_STONES : [key];
+        const candidates = new Map();
+        for (const stone of stones) {
+            const missing = ['g', 's'].filter(variant =>
+                !hasMegaStone(save, stone, variant) && !(stone === key && pending === variant));
+            if (missing.length) candidates.set(stone, missing);
+        }
+        const target = candidates.get(key);
+        if (!target) return parts.join(' · ');
+        const {id, since} = save.trainer ?? {};
+        if (!isSeedPart(since) || !isSeedPart(id) || !isCounter(count + MEGA_DROP_SCAN_LIMIT)) {
+            return [...parts, '存档信息不足，无法预测掉落'].join(' · ');
+        }
+        const rate = spot ? MEGA_SPOT_RATE : megaWildDropRate(key, build);
+        const seed = `${since}:${id}|${spot ? 'spot' : 'gem'}:${group}|`;
+        const colorDraw = spot ? '1' : '2';
+        const next = new Map();
+        for (let offset = 0; offset < MEGA_DROP_SCAN_LIMIT && candidates.has(key); offset++) {
+            const rollKey = seed + (count + offset) + '|';
+            if (hashRoll(rollKey + '0') >= rate) continue;
+            const eligible = [...candidates.keys()];
+            const stone = eligible[Math.floor(hashRoll(rollKey + '1') * eligible.length)];
+            const remaining = candidates.get(stone);
+            let [variant] = remaining;
+            if (remaining.length === 2 && hashRoll(rollKey + colorDraw) < .1) variant = 's';
+            if (stone === key) next.set(variant, offset + 1);
+            if (remaining.length === 1) candidates.delete(stone);
+            else candidates.set(stone, remaining.filter(value => value !== variant));
+        }
+        for (const variant of target) {
+            const remaining = next.get(variant);
+            parts.push(remaining ? `${variantName(variant)}预计再判定 ${remaining} 次（第 ${count + remaining} 次）`
+                : `${variantName(variant)}未来 ${MEGA_DROP_SCAN_LIMIT} 次判定内未预测到`);
+        }
+        return parts.join(' · ');
+    }
+
     function megaWildWait(chapter, when, save, now) {
         const night = isSpecialNight(save, now);
         if (when === 'day' && night) return '等待白天';
@@ -2842,8 +2903,7 @@
         }
         const wild = MEGA_WILD[key];
         if (wild) {
-            const rate = (rebalanced ? MEGA_REBALANCED_WILD_RATES[key] : undefined) ?? wild[0];
-            routes.push({kind: 'wild', text: `${wild[1]} · 符合条件的每场 ${rate}%`, chapters: wild[2]});
+            routes.push({kind: 'wild', text: `${wild[1]} · 每次有效判定 ${megaWildDropRate(key, build) * 100}%`, chapters: wild[2]});
         }
         const spot = MEGA_SPOTS[key];
         if (spot) {
@@ -2935,6 +2995,7 @@
 
         const queue = [];
         const raidTimes = new Map();
+        const dropDetails = [];
         let farm = null;
         let resumeAt = 0;
         let lastRaw, snapshot;
@@ -3107,7 +3168,7 @@
                     const wins = megaRaidWins(save, stone.key);
                     if (farm.lastRaidWins !== wins) {
                         farm.lastRaidWins = wins;
-                        updateRaidDetails();
+                        updateMegaDetails();
                     }
                     farmStatus(wins === null ? '正在挑战超级首领' : `正在挑战超级首领 · 累计胜利 ${wins} 场`);
                 }
@@ -3232,6 +3293,7 @@
         function display() {
             list.replaceChildren();
             raidTimes.clear();
+            dropDetails.length = 0;
             todayLabel.hidden = method.value !== 'boss';
             wildTime.hidden = method.value !== 'wild';
             todayEmpty.hidden = true;
@@ -3278,6 +3340,11 @@
                             joinable: leagueDone && route.chapters[0][0] <= save.adv.unlocked});
                         card.append(time, progress);
                     }
+                    if ((route.kind === 'wild' || route.kind === 'spot') && routesVerified) {
+                        const progress = element('p', undefined, 'muted');
+                        dropDetails.push({key: stone.key, kind: route.kind, progress});
+                        card.append(progress);
+                    }
                     const destinations = element('div', undefined, 'toolbar');
                     const requiresLeague = route.kind !== 'story' && !leagueDone;
                     for (const destination of route.chapters ?? [[null, route.label]]) {
@@ -3305,10 +3372,10 @@
             if (!visible && (todayLabel.hidden || !today.checked)) {
                 list.append(element('p', missing ? '这个获取方式下没有缺失的超级石。' : '普通和异色超级石均已集齐。', 'muted'));
             }
-            updateRaidDetails();
+            updateMegaDetails();
         }
-        function updateRaidDetails() {
-            if (!raidTimes.size && todayLabel.hidden) return;
+        function updateMegaDetails() {
+            if (!raidTimes.size && !dropDetails.length && todayLabel.hidden) return;
             const save = read();
             if (!save?.adv) return;
             const {build} = gameBuild();
@@ -3326,6 +3393,9 @@
                 const canJoinToday = joinable && (until !== null || (next !== null && next < midnight.getTime()));
                 available ||= canJoinToday;
                 card.hidden = todayOnly && !canJoinToday;
+            }
+            for (const {key, kind, progress} of dropDetails) {
+                progress.textContent = megaDropProgress(save, key, kind, build);
             }
             todayEmpty.hidden = !todayOnly || available || !MEGA_ROUTE_BUILDS.has(build);
         }
@@ -3345,11 +3415,11 @@
         });
         document.addEventListener('visibilitychange', tickFarm);
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden && !view.hidden) updateRaidDetails();
+            if (!document.hidden && !view.hidden) updateMegaDetails();
         });
         setInterval(tickFarm, 500);
         setInterval(() => {
-            if (!document.hidden && !view.hidden) updateRaidDetails();
+            if (!document.hidden && !view.hidden) updateMegaDetails();
         }, 30000);
         return display;
     }
