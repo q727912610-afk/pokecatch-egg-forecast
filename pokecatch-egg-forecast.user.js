@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.81
+// @version      1.2.82
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -309,6 +309,25 @@
     function isVisible(button) {
         return Boolean(button && !button.disabled && button.getClientRects().length
             && getComputedStyle(button).visibility === 'visible');
+    }
+
+    function mountMegaRewardDismissal() {
+        let root;
+        const observer = new MutationObserver(closeReward);
+        function closeReward() {
+            if (!root) {
+                root = document.getElementById('modal-root');
+                if (!root) return;
+                observer.disconnect();
+                observer.observe(root, {childList: true, attributes: true, attributeFilter: ['class']});
+            }
+            const card = root.querySelector(':scope.open > .dexcard-modal.gf-modal');
+            if (!card?.querySelector('.modal-body .gf-hero > img.gf-gem')) return;
+            const button = card.querySelector(':scope > .modal-actions.solo > button.btn.gold:only-child');
+            if (isVisible(button)) button.click();
+        }
+        observer.observe(document.body, {childList: true});
+        closeReward();
     }
 
     function mountUpdateReentry(panel, automation) {
@@ -4041,6 +4060,7 @@
         panel.append(menu, ...views);
         root.append(style, panel, launcher);
         document.body.append(host);
+        mountMegaRewardDismissal();
         mountUpdateReentry(panel, automation);
         mountRoamer(roamerView, automation);
         mountUnderground(undergroundView);
