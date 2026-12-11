@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.82
+// @version      1.2.83
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -15,19 +15,19 @@
     'use strict';
 
     const SAVE_KEY = 'gachamon-save-v1';
-    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b']);
-    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b']);
+    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff']);
+    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff']);
     const VERIFIED_BUILDS = new Map([
         ['f1ef0dd44e', 1], ['afec80c6e0', 1],
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4], ['4a1547283b', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4], ['4a1547283b', 4], ['327fba13ff', 4],
     ]);
-    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b']);
+    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff']);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b']);
-    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b']);
+    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff']);
+    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff']);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -1007,7 +1007,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -1636,7 +1636,7 @@
         "566": "始祖小鸟",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const OPAL_TIER = '蛋白石';
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
@@ -1722,21 +1722,20 @@
             'fairy dark flying dragon ground rock psychic ghost fire water',
         ]},
     ];
+    const GEODE_TYPE_OVERRIDE_BUILDS = new Set(['4a1547283b', '327fba13ff']);
     const GEODE_TYPE_OVERRIDES = {
-        '4a1547283b': {
-            kanto: {2: 'grass poison fire flying water psychic ice ghost fighting normal bug electric rock dragon'},
-            johto: {
-                1: 'normal flying bug poison water electric psychic grass fairy rock ground steel fire ice dragon fighting',
-                2: 'grass fire water fairy flying electric psychic dark normal steel ground bug rock fighting ice',
-            },
-            hoenn: {
-                0: 'dark normal bug water grass flying ground fighting fairy rock steel psychic electric poison fire ghost ice',
-                2: 'grass fire fighting water ground psychic fairy normal steel rock bug dragon flying',
-            },
-            sinnoh: {2: 'grass ground fire fighting water steel rock ghost dark dragon flying normal electric fairy ice psychic'},
+        kanto: {2: 'grass poison fire flying water psychic ice ghost fighting normal bug electric rock dragon'},
+        johto: {
+            1: 'normal flying bug poison water electric psychic grass fairy rock ground steel fire ice dragon fighting',
+            2: 'grass fire water fairy flying electric psychic dark normal steel ground bug rock fighting ice',
         },
+        hoenn: {
+            0: 'dark normal bug water grass flying ground fighting fairy rock steel psychic electric poison fire ghost ice',
+            2: 'grass fire fighting water ground psychic fairy normal steel rock bug dragon flying',
+        },
+        sinnoh: {2: 'grass ground fire fighting water steel rock ghost dark dragon flying normal electric fairy ice psychic'},
     };
-    const SUPREME_GEODE_BUILDS = new Set(['04653a29e3', '4a1547283b']);
+    const SUPREME_GEODE_BUILDS = new Set(['04653a29e3', '4a1547283b', '327fba13ff']);
     const SUPREME_GEODE_NAME = '至尊晶洞';
     const SUPREME_GEM_NAME = '至尊宝石';
     const SUPREME_GEODE_TYPES = 'psychic fighting dragon water ground fire flying rock fairy'.split(' ');
@@ -1767,7 +1766,7 @@
         collection.forEach(rememberForm);
         save.pension?.mons?.forEach(entry => rememberForm(entry?.mon));
         save.under?.slots?.forEach(slot => slot?.mons?.forEach(rememberForm));
-        const overrides = GEODE_TYPE_OVERRIDES[build];
+        const overrides = GEODE_TYPE_OVERRIDE_BUILDS.has(build) ? GEODE_TYPE_OVERRIDES : null;
         const pools = GEODE_TIERS.map((_, tier) => {
             const types = new Set(regions.flatMap(region => (overrides?.[region.key]?.[tier] ?? region.types[tier]).split(' ')));
             if (tier === 3) for (const type of arceus) types.add(type);
@@ -1913,6 +1912,8 @@
     }
 
     const UNDERGROUND_TEAM_BUILDS = new Map([
+        ['327fba13ff', {hash: '327fba13ff7c8ec11bb2afb34540f287919f84c97739745345d10879146ef207',
+            timer: 'ms', interval: 'dr', names: '/bundle/lang-zh-Hans.cf9571d976.js'}],
         ['4a1547283b', {hash: '4a1547283bb3a58ef66b3deec431658b12ce1e7b1dd2898da535ad437b848f29',
             timer: 'ps', interval: 'fr', names: '/bundle/lang-zh-Hans.7e87a6c308.js'}],
         ['04653a29e3', {
@@ -2409,7 +2410,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -2659,7 +2660,7 @@
         aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟', ['Grotte Granite']]]],
         lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场', ['Square Paisible']], [49, '花苑花田', ['Pré de Floraville']]]],
     };
-    const MEGA_REBALANCE_BUILDS = new Set(['04653a29e3', '4a1547283b']);
+    const MEGA_REBALANCE_BUILDS = new Set(['04653a29e3', '4a1547283b', '327fba13ff']);
     const MEGA_REBALANCED_WILD_RATES = {
         pinsirite: 3, scizorite: 3, heracronite: 3, houndoominite: 1.5, tyranitarite: 3, mawilite: 3,
     };
@@ -3955,6 +3956,164 @@
         setInterval(tick, 750);
     }
 
+    const ENCOUNTER_FORECAST_BUILDS = new Set(['4a1547283b', '327fba13ff']);
+    const WILD_FORECAST_REGIONS = {
+        kanto: [0, 1, 151], johto: [14, 152, 251], hoenn: [31, 252, 386],
+        sinnoh: [48, 387, 493], unova: [66, 494, 649], kalos: [84, 650, 721],
+    };
+    const WILD_DEX_FORM_COUNTS = {
+        172: 1, 351: 3, 386: 3, 412: 2, 413: 2, 421: 1, 422: 1, 423: 1, 479: 5, 487: 1, 492: 1, 493: 16,
+        521: 1, 550: 1, 555: 1, 585: 3, 586: 3, 592: 1, 593: 1, 641: 1, 642: 1, 645: 1, 646: 2, 648: 1, 649: 4,
+        666: 19, 668: 1, 669: 4, 670: 4, 671: 4, 676: 9, 678: 1, 681: 1, 710: 3, 711: 3, 720: 1,
+    };
+    const SLOT_STOPS = [
+        'seven berry psy koki pika bar magneti berry psy koki seven pika magneti berry koki psy bar pika magneti berry',
+        'bar psy seven koki berry magneti pika koki psy bar berry magneti seven pika koki psy berry magneti pika koki',
+        'koki seven psy berry magneti pika bar koki psy berry magneti psy pika koki bar berry magneti psy pika koki',
+    ].map(strip => strip.split(' '));
+    const SLOT_LINES = [[1, 1, 1], [0, 0, 0], [2, 2, 2], [0, 1, 2], [2, 1, 0]];
+    const SLOT_LINE_SETTINGS = {1: 1, 3: 2, 5: 3};
+    const SLOT_PAYOUTS = {seven: 220, bar: 66, pika: 15, magneti: 12, psy: 10, koki: 8, berry: 6};
+    const SLOT_NAMES = {seven: '7', bar: 'BAR', pika: '皮卡丘', magneti: '小磁怪', psy: '可达鸭', koki: '大舌贝', berry: '树果'};
+    const SLOT_MULTIPLIERS = [1, 5, 10, 50, 100, 250];
+    const ENCOUNTER_SCAN_LIMIT = 30000;
+
+    function encounterSeed(save) {
+        const {since, id} = save.trainer ?? {};
+        if (!isSeedPart(since) || !isSeedPart(id)) throw Error('找不到有效的训练家种子。');
+        return `${since}:${id}`;
+    }
+
+    function wildShinyForecast(save, region, now) {
+        const [, first, last] = WILD_FORECAST_REGIONS[region];
+        const dex = save.dex ?? {};
+        let complete = true;
+        for (let id = first; id <= last && complete; id++) {
+            if (dex[id]) continue;
+            complete = false;
+            for (let form = 1; form <= (WILD_DEX_FORM_COUNTS[id] ?? 0) && !complete; form++) {
+                complete = Boolean(dex[id * 100 + form]);
+            }
+        }
+        const buff = save.buffs?.shiny;
+        const boosted = buff?.key === 'starf-berry' && buff.until > now &&
+            !(buff.side === 'from' && save.link?.side === 'to');
+        const denominator = 2048 / (complete ? 2 : 1) / (boosted ? 2 : 1);
+        const count = save.wildN ?? Math.max(0, Math.floor(Number(save.stats?.battles) || 0));
+        if (!isCounter(count) || !isCounter(count + ENCOUNTER_SCAN_LIMIT)) throw Error('无法读取野外遇敌计数。');
+        const seed = encounterSeed(save);
+        const hits = [];
+        for (let offset = 0; offset < ENCOUNTER_SCAN_LIMIT && hits.length < 5; offset++) {
+            if (hashRoll(`${seed}|wild|${count + offset}|0`) < 1 / denominator) hits.push(offset + 1);
+        }
+        const battle = save.adv?.battle;
+        const currentShiny = battle?.kind === 'wild' && isCounter(battle.wk) && battle.enemies?.some(mon => mon?.shiny);
+        return {count, denominator, complete, boosted, hits, currentShiny};
+    }
+
+    function predictSlotSpin(seed, multiplier, lineCount, count) {
+        const stops = SLOT_STOPS.map((strip, reel) =>
+            Math.floor(hashRoll(`${seed}|slot|${multiplier}x${SLOT_LINE_SETTINGS[lineCount]}:${count}|${reel}`) * strip.length));
+        const wins = [];
+        for (const line of SLOT_LINES.slice(0, lineCount)) {
+            const [first, second, third] = SLOT_STOPS.map((strip, reel) => strip[(stops[reel] + line[reel]) % strip.length]);
+            if (first !== second) continue;
+            if (first === third) wins.push({symbol: first, matches: 3, coins: SLOT_PAYOUTS[first]});
+            else if (first === 'berry' || first === 'koki') wins.push({symbol: first, matches: 2, coins: first === 'berry' ? 2 : 1});
+        }
+        return {wins, coins: wins.reduce((total, win) => total + win.coins, 0) * multiplier};
+    }
+
+    function mountEncounterForecast(view) {
+        const select = (options, name) => {
+            const input = element('select');
+            input.setAttribute('aria-label', name);
+            for (const [value, label] of options) {
+                const option = element('option', label);
+                option.value = value;
+                input.append(option);
+            }
+            return input;
+        };
+        const wild = element('details');
+        const region = select([['', '当前冒险地区'], ...Object.entries(DEX_REGIONS)], '路闪预测地区');
+        const slots = element('details');
+        const multiplier = select(SLOT_MULTIPLIERS.map(value => [value, `×${value}`]), '老虎机倍率');
+        const lines = select([1, 3, 5].map(value => [value, `${value} 条中奖线`]), '老虎机中奖线');
+        lines.value = '5';
+
+        const wildResult = element('div', undefined, 'output');
+        const slotResult = element('div', undefined, 'output');
+        const wildRead = element('button', '读取路闪预测');
+        const slotRead = element('button', '读取老虎机预测');
+        wildRead.type = slotRead.type = 'button';
+        const wildControls = element('div', undefined, 'toolbar');
+        const slotControls = element('div', undefined, 'toolbar');
+        wildControls.append(region, wildRead);
+        slotControls.append(multiplier, lines, slotRead);
+        wild.append(element('summary', '路闪预测'), wildControls, wildResult);
+        slots.append(element('summary', '老虎机预测'), slotControls, slotResult);
+        view.append(wild, slots);
+
+        function render(output, predict) {
+            output.replaceChildren();
+            try {
+                const {build} = gameBuild();
+                if (!ENCOUNTER_FORECAST_BUILDS.has(build)) throw Error('此游戏构建的预测规则尚未核对。');
+                const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                if (!save?.adv) throw Error('找不到本地冒险存档。');
+                predict(save);
+            } catch (error) {
+                output.append(element('p', error.message, 'notice'));
+            }
+        }
+
+        function readWild() {
+            render(wildResult, save => {
+                const chapter = save.adv.zone?.back ?? save.adv.event?.back ?? save.adv.chapter;
+                const key = region.value || Object.keys(WILD_FORECAST_REGIONS)
+                    .findLast(key => chapter >= WILD_FORECAST_REGIONS[key][0]);
+                if (!key) throw Error('无法识别当前冒险地区。');
+                const forecast = wildShinyForecast(save, key, undergroundNow());
+                field(wildResult, '地区与闪率　', `${DEX_REGIONS[key]} · 1/${forecast.denominator}` +
+                    (forecast.complete ? ' · 地区图鉴加成' : '') + (forecast.boosted ? ' · 星桃果加成' : ''));
+                field(wildResult, '已判定野外遇敌　', String(forecast.count));
+                if (forecast.currentShiny) wildResult.append(element('p', '存档里的当前野外战斗已有闪光。', 'egg-shiny'));
+                field(wildResult, '接下来出闪　', forecast.hits.length ? forecast.hits.map(hit => `第 ${hit} 次`).join('、') :
+                    `未来 ${ENCOUNTER_SCAN_LIMIT} 次判定内未找到闪光`);
+                wildResult.append(element('p', '按参与路闪判定的野外遇敌数计算。地区或树果加成变化后请重新读取。', 'muted'));
+            });
+        }
+
+        function readSlots() {
+            render(slotResult, save => {
+                const bet = Number(multiplier.value);
+                const lineCount = Number(lines.value);
+                const count = Number(save.casino?.n?.sq?.[`${bet}x${SLOT_LINE_SETTINGS[lineCount]}`] ?? 0);
+                if (!isCounter(count) || !isCounter(count + ENCOUNTER_SCAN_LIMIT)) throw Error('无法读取这个设置的转数。');
+                const seed = encounterSeed(save);
+                field(slotResult, '当前设置已转　', `${count} 次`);
+                let jackpot = null;
+                for (let offset = 0; offset < ENCOUNTER_SCAN_LIMIT; offset++) {
+                    const spin = predictSlotSpin(seed, bet, lineCount, count + offset);
+                    if (offset < 5) {
+                        const wins = spin.wins.map(win => Array(win.matches).fill(SLOT_NAMES[win.symbol]).join('＋'));
+                        field(slotResult, `接下来第 ${offset + 1} 转　`, spin.coins ? `${spin.coins} 枚代币 · ${wins.join('、')}` : '未中奖');
+                    }
+                    if (jackpot === null && spin.wins.some(win => win.symbol === 'seven')) jackpot = offset + 1;
+                    if (jackpot !== null && offset >= 4) break;
+                }
+                field(slotResult, '下次三个 7　', jackpot === null ? `未来 ${ENCOUNTER_SCAN_LIMIT} 转内未找到` : `接下来第 ${jackpot} 转`);
+                slotResult.append(element('p', '选择和游戏里相同的倍率与中奖线。每种组合分别计数。', 'muted'));
+            });
+        }
+        wildRead.addEventListener('click', readWild);
+        region.addEventListener('change', readWild);
+        slotRead.addEventListener('click', readSlots);
+        multiplier.addEventListener('change', readSlots);
+        lines.addEventListener('change', readSlots);
+    }
+
     function mount() {
         const host = element('div');
         host.id = 'pc-egg-forecast';
@@ -4041,8 +4200,9 @@
         const readMegaStones = mountMegaStones(megaView, automation);
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
-        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全'].map((label, index) => {
+        const encounterView = element('section');
+        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView];
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与老虎机'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
@@ -4067,6 +4227,7 @@
         mountSpecial(specialView, automation);
         mountLeagueFarm(leagueView, automation);
         mountDexCompletion(dexView, automation, () => choices[3].click());
+        mountEncounterForecast(encounterView);
 
         mountLauncher(host, panel, launcher);
         mountTradeBadges();
