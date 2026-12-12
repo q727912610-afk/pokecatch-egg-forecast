@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.85
+// @version      1.2.86
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -341,33 +341,37 @@
         let returning = started > 0 && Date.now() >= started && Date.now() - started < timeout;
         let readySince = 0;
         const clicked = new WeakSet();
-        const hourlyKey = 'pokecatch-plugin.hourly-refresh';
-        const hour = 3600000;
+        const refreshKey = 'pokecatch-plugin.hourly-refresh';
+        const refreshInterval = 30 * 60000;
         const setting = element('label', undefined, 'hourly-refresh');
         const toggle = element('input');
         toggle.type = 'checkbox';
         const caption = element('span');
         setting.append(toggle, caption);
         panel.querySelector('.plugin-menu').after(setting);
-        try { toggle.checked = sessionStorage.getItem(hourlyKey) === '1'; } catch {}
+        try { toggle.checked = sessionStorage.getItem(refreshKey) === '1'; } catch {}
         let elapsed = 0;
         let lastTick = null;
         let unloading = false;
         function updateCaption() {
-            const remaining = Math.max(0, Math.ceil((hour - elapsed) / 60000));
-            const text = '前台挂机满1小时自动刷新' + (toggle.checked ?
-                (remaining ? ' · 剩余' + remaining + '分钟' : ' · 等待返回游戏') : '');
+            const remaining = Math.max(0, Math.ceil((refreshInterval - elapsed) / 60000));
+            let text = '前台挂机满30分钟自动刷新';
+            if (toggle.checked) {
+                if (automation.owner) text += ' · 自动任务运行中，已暂停';
+                else if (remaining) text += ` · 剩余 ${remaining} 分钟`;
+                else text += ' · 等待可刷新';
+            }
             if (caption.textContent !== text) caption.textContent = text;
         }
-        function tickHourly() {
+        function tickRefresh() {
             const now = performance.now();
             if (lastTick !== null) elapsed += now - lastTick;
-            const playing = toggle.checked && !['league', 'mega', 'dex'].includes(automation.owner) && !document.hidden &&
+            const playing = toggle.checked && !automation.owner && !document.hidden &&
                 !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled') &&
                 document.querySelector('.screen.active, .sleep-fx');
             lastTick = playing ? now : null;
             updateCaption();
-            if (!playing || elapsed < hour || unloading ||
+            if (!playing || elapsed < refreshInterval || unloading ||
                 document.querySelector('#modal-root.open, #screen-trade.active, #enemy-slot .enemy.in-ball')) return;
             try { sessionStorage.setItem(key, String(Date.now())); } catch { return; }
             unloading = true;
@@ -375,17 +379,17 @@
         }
         toggle.addEventListener('change', () => {
             try {
-                if (toggle.checked) sessionStorage.setItem(hourlyKey, '1');
-                else sessionStorage.removeItem(hourlyKey);
+                if (toggle.checked) sessionStorage.setItem(refreshKey, '1');
+                else sessionStorage.removeItem(refreshKey);
             } catch { toggle.checked = false; }
             elapsed = 0;
             lastTick = null;
-            tickHourly();
+            tickRefresh();
         });
 
         function check() {
-            tickHourly();
-            if (document.hidden || ['league', 'mega', 'dex'].includes(automation.owner)) return;
+            tickRefresh();
+            if (document.hidden || automation.owner) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
             if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
@@ -3980,6 +3984,25 @@
     const SLOT_PAYOUTS = {seven: 220, bar: 66, pika: 15, magneti: 12, psy: 10, koki: 8, berry: 6};
     const SLOT_NAMES = {seven: '7', bar: 'BAR', pika: '皮卡丘', magneti: '小磁怪', psy: '可达鸭', koki: '大舌贝', berry: '树果'};
     const SLOT_MULTIPLIERS = [1, 5, 10, 50, 100, 250];
+    const PUSHER_REWARD_BUILDS = new Set(['4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13']);
+    const PUSHER_DROP_INTERVAL = 100;
+    const PUSHER_GEM_TYPES = [
+        'normal', 'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
+        'flying', 'psychic', 'bug', 'rock', 'ghost', 'dragon', 'dark', 'steel', 'fairy',
+    ];
+    const PUSHER_GEM_WEIGHTS = [0.6, 0.28, 0.1, 0.02];
+    const PUSHER_STONES = ['fire-stone', 'water-stone', 'thunder-stone', 'leaf-stone', 'moon-stone'];
+    const PUSHER_REGION_STONES = {
+        johto: ['sun-stone'],
+        sinnoh: ['shiny-stone', 'dusk-stone', 'dawn-stone', 'ice-stone'],
+    };
+    const PUSHER_EVOLUTION_ITEMS = ['kings-rock', 'metal-coat', 'dragon-scale', 'prism-scale', 'deep-sea-tooth', 'deep-sea-scale'];
+    const PUSHER_ITEM_NAMES = {
+        'fire-stone': '火之石', 'water-stone': '水之石', 'thunder-stone': '雷之石', 'leaf-stone': '叶之石',
+        'moon-stone': '月之石', 'sun-stone': '日之石', 'shiny-stone': '光之石', 'dusk-stone': '暗之石',
+        'dawn-stone': '觉醒之石', 'ice-stone': '冰之石', 'kings-rock': '王者之证', 'metal-coat': '金属膜',
+        'dragon-scale': '龙之鳞片', 'prism-scale': '美丽鳞片', 'deep-sea-tooth': '深海之牙', 'deep-sea-scale': '深海鳞片',
+    };
     const ENCOUNTER_SCAN_LIMIT = 30000;
 
     function encounterSeed(save) {
@@ -4028,6 +4051,29 @@
         return {wins, coins: wins.reduce((total, win) => total + win.coins, 0) * multiplier};
     }
 
+    function pusherStonePool(save) {
+        const traveled = Array.isArray(save.travel?.to) ? save.travel.to : [];
+        return PUSHER_STONES.concat(...Object.entries(PUSHER_REGION_STONES)
+            .filter(([region]) => traveled.includes(region) && save.adv.unlocked >= WILD_FORECAST_REGIONS[region][0])
+            .map(([, stones]) => stones));
+    }
+
+    function predictPusherDrop(seed, count, stones) {
+        const roll = draw => hashRoll(`${seed}|pushsky|${count}|${draw}`);
+        let kind = roll(0) - 0.55;
+        if (kind >= 0) {
+            kind -= 0.3;
+            if (kind < 0 && stones.length) return {item: stones[Math.floor(roll(3) * stones.length)]};
+            if (kind >= 0 && kind - 0.15 < 0) {
+                return {item: PUSHER_EVOLUTION_ITEMS[Math.floor(roll(3) * PUSHER_EVOLUTION_ITEMS.length)]};
+            }
+        }
+        let tierRoll = roll(1);
+        let tier = 0;
+        for (; tier < PUSHER_GEM_WEIGHTS.length - 1 && (tierRoll -= PUSHER_GEM_WEIGHTS[tier]) >= 0; tier++) {}
+        return {type: PUSHER_GEM_TYPES[Math.floor(roll(2) * PUSHER_GEM_TYPES.length)], tier};
+    }
+
     function mountEncounterForecast(view) {
         const select = (options, name) => {
             const input = element('select');
@@ -4042,28 +4088,32 @@
         const wild = element('details');
         const region = select([['', '当前冒险地区'], ...Object.entries(DEX_REGIONS)], '路闪预测地区');
         const slots = element('details');
+        const pusher = element('details');
         const multiplier = select(SLOT_MULTIPLIERS.map(value => [value, `×${value}`]), '老虎机倍率');
         const lines = select([1, 3, 5].map(value => [value, `${value} 条中奖线`]), '老虎机中奖线');
         lines.value = '5';
 
         const wildResult = element('div', undefined, 'output');
         const slotResult = element('div', undefined, 'output');
+        const pusherResult = element('div', undefined, 'output');
         const wildRead = element('button', '读取路闪预测');
         const slotRead = element('button', '读取老虎机预测');
-        wildRead.type = slotRead.type = 'button';
+        const pusherRead = element('button', '读取推币机预测');
+        wildRead.type = slotRead.type = pusherRead.type = 'button';
         const wildControls = element('div', undefined, 'toolbar');
         const slotControls = element('div', undefined, 'toolbar');
         wildControls.append(region, wildRead);
         slotControls.append(multiplier, lines, slotRead);
         wild.append(element('summary', '路闪预测'), wildControls, wildResult);
         slots.append(element('summary', '老虎机预测'), slotControls, slotResult);
-        view.append(wild, slots);
+        pusher.append(element('summary', '推币机预测'), pusherRead, pusherResult);
+        view.append(wild, slots, pusher);
 
-        function render(output, predict) {
+        function render(output, predict, builds = ENCOUNTER_FORECAST_BUILDS) {
             output.replaceChildren();
             try {
                 const {build} = gameBuild();
-                if (!ENCOUNTER_FORECAST_BUILDS.has(build)) throw Error('此游戏构建的预测规则尚未核对。');
+                if (!builds.has(build)) throw Error('此游戏构建的预测规则尚未核对。');
                 const save = JSON.parse(localStorage.getItem(SAVE_KEY));
                 if (!save?.adv) throw Error('找不到本地冒险存档。');
                 predict(save);
@@ -4111,11 +4161,33 @@
                 slotResult.append(element('p', '选择和游戏里相同的倍率与中奖线。每种组合分别计数。', 'muted'));
             });
         }
+
+        function readPusher() {
+            render(pusherResult, save => {
+                const seed = encounterSeed(save);
+                const push = save.casino?.push;
+                const count = Number(push?.k ?? 0);
+                const progress = Number(push?.tb?.gg ?? 0);
+                if (!isCounter(count + 4) || !isCounter(count) || !isCounter(progress) || progress >= PUSHER_DROP_INTERVAL) {
+                    throw Error('无法读取推币机的存档进度。');
+                }
+                const stones = pusherStonePool(save);
+                field(pusherResult, '本轮已投币　', `${progress} / ${PUSHER_DROP_INTERVAL} 枚`);
+                for (let offset = 0; offset < 5; offset++) {
+                    const drop = predictPusherDrop(seed, count + offset, stones);
+                    const name = drop.item ? PUSHER_ITEM_NAMES[drop.item] : `${GEODE_TIERS[drop.tier]}宝石 · ${GEODE_TYPE_NAMES[drop.type]}属性`;
+                    const coins = PUSHER_DROP_INTERVAL * (offset + 1) - progress;
+                    field(pusherResult, `再投 ${coins} 枚　`, name);
+                }
+                pusherResult.append(element('p', '按最近一次存档预测普通展示柜。奖品掉上盘面后还要推进中间；胡地进化石和硬币雨另算。', 'muted'));
+            }, PUSHER_REWARD_BUILDS);
+        }
         wildRead.addEventListener('click', readWild);
         region.addEventListener('change', readWild);
         slotRead.addEventListener('click', readSlots);
         multiplier.addEventListener('change', readSlots);
         lines.addEventListener('change', readSlots);
+        pusherRead.addEventListener('click', readPusher);
     }
 
     function mount() {
@@ -4206,7 +4278,7 @@
         menu.setAttribute('aria-label', '插件功能');
         const encounterView = element('section');
         const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与老虎机'].map((label, index) => {
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与游戏城'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
