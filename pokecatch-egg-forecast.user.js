@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.86
+// @version      1.2.87
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2245,6 +2245,233 @@
         };
     }
 
+    function eliteSimulation(engine, {raw, now, names, target}) {
+        const runtime = {Clock: {now: () => now}, UI: {fmt: String}, dispatchEvent() {}, addEventListener() {}};
+        const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
+        engine(runtime, text => text, () => 0, () => 0, storage,
+            {documentElement: {lang: 'fr'}, querySelector: () => null}, {hostname: ''}, Math);
+        const {Game: game, Adventure: adventure, LegendZones: zones, CONFIG: config} = runtime;
+        game.load();
+        const save = game.S;
+        if (!save.adv || !save.mons.length) throw Error('找不到本机冒险存档或宝可梦。');
+        if (!runtime.Underground.unlocked()) throw Error('尚未解锁地下通道和精英挑战。');
+        const name = id => names[id] || game.DEX[id]?.name || '#' + id;
+        const targets = [...zones.ZONES, ...zones.ROAM_ZONES]
+            .filter(zone => zones.eliteOpen(zone) && zones.eliteNext(zone.id))
+            .map(zone => {
+                const foe = zones.eliteFoe(zone);
+                const tier = zones.eliteNext(zone.id);
+                return {id: zone.id, foe, tier, label: `${name(foe)} #${foe} · 第 ${tier} 阶`};
+            });
+        if (!target) return {targets};
+        const current = targets.find(row => row.id === target.id);
+        if (!current || current.foe !== target.foe || current.tier !== target.tier) {
+            throw Error('开放时段、形态或进度已变化，请重新读取挑战。');
+        }
+        const {id, foe, tier} = current;
+        const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, rank: tier, elite: tier};
+        const candidates = save.mons.filter(mon => mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
+            .map(mon => ({uid: mon.uid, legend: game.isLegend(mon.id), ...adventure.counterParts(mon, enemy)}));
+        if (!candidates.length) throw Error('当前没有能参加这场挑战的宝可梦。');
+        const score = row => row.value + row.dot + row.para;
+        candidates.sort((left, right) => score(right) - score(left));
+        const size = config.TEAM_SIZE;
+        const ranked = candidates.map(row => row.uid);
+        const teams = new Map();
+        function addTeam(order) {
+            const team = game.eliteTeam([...new Set(order)]).slice(0, size);
+            if (team.length) teams.set(JSON.stringify(team), team);
+        }
+        const planned = game.zoneTeam(id);
+        const eligible = new Set(ranked);
+        addTeam((planned.length ? planned : save.team).filter(uid => eligible.has(uid)));
+        const counters = adventure.counterTeam(candidates, size, config.ELITE.LEGENDS);
+        addTeam([...counters, ...ranked]);
+        addTeam(ranked);
+        const pool = game.eliteTeam(ranked).slice(0, size * 3);
+        for (const uid of pool) {
+            addTeam([uid, ...ranked]);
+            addTeam([uid, ...counters, ...ranked]);
+        }
+        // Test alternatives that compete for the same restricted slot.
+        const tips = zones.eliteTips(id, foe);
+        const suggested = candidates.filter(row => tips.includes(game.getMon(row.uid).id));
+        addTeam([...suggested.map(row => row.uid), ...ranked]);
+        for (const group of [candidates.filter(row => row.legend), candidates.filter(row => game.isMegaMon(game.getMon(row.uid)))]) {
+            for (const {uid} of group.slice(0, 6)) addTeam([uid, ...ranked]);
+        }
+        const trialState = structuredClone(save);
+        trialState.road = null;
+        trialState.eventTeams['zone:' + id] = [...teams.values().next().value];
+        game.sandbox(trialState, () => {
+            if (!adventure.startZone(id, tier)) throw Error('当前无法进入该精英挑战，请重新读取。');
+        });
+        const roster = new Map(trialState.mons.map(mon => [mon.uid, mon]));
+        function fight(team, seed) {
+            const state = structuredClone({
+                ...trialState, mons: team.map(uid => roster.get(uid)), team, road: [...team],
+                eventTeams: {['zone:' + id]: [...team]},
+            });
+            return game.sandbox(state, () => {
+                game.setDice(game.awayDice('elite-preview|' + seed));
+                try {
+                    let boss;
+                    let maxHp;
+                    for (let step = 1; step <= 600; step++) {
+                        const events = adventure.step();
+                        if (!boss && state.adv.battle) {
+                            boss = state.adv.battle.enemies[0];
+                            maxHp = boss.hp;
+                        }
+                        if (events.some(event => event.type === 'eliteWin')) return {win: true, remaining: 0, step};
+                        if (boss && !state.adv.battle) return {win: false, remaining: game.curHp(boss) / maxHp, step};
+                    }
+                    throw Error('战斗未能正常结束，无法比较阵容。');
+                } finally {
+                    game.setDice(null);
+                }
+            });
+        }
+        function evaluate(team, trials, firstSeed) {
+            let wins = 0, remaining = 0, steps = 0;
+            for (let i = 0; i < trials; i++) {
+                const result = fight(team, firstSeed + i);
+                if (result.win) wins++;
+                remaining += result.remaining;
+                steps += result.step;
+            }
+            return {team, wins, trials, remaining: remaining / trials, steps: steps / trials};
+        }
+        const compare = (left, right) => right.wins - left.wins || left.remaining - right.remaining || left.steps - right.steps;
+        const tested = [];
+        const screen = () => {
+            for (const team of [...teams.values()].slice(tested.length)) {
+                tested.push(evaluate(team, 4, 0));
+                if (tested.length % 5 === 0) self.postMessage({progress: `已初筛 ${tested.length} 套阵容及顺序…`});
+            }
+        };
+        screen();
+        for (const {team} of [...tested].sort(compare).slice(0, 3)) {
+            for (let i = 1; i < team.length; i++) addTeam([...team.slice(i), ...team.slice(0, i)]);
+            addTeam([...team].reverse());
+        }
+        screen();
+        const finalists = tested.sort(compare).slice(0, 5);
+        const results = finalists.map(({team}, index) => {
+            self.postMessage({progress: `正在复试第 ${index + 1}/${finalists.length} 队…`});
+            const result = evaluate(team, 30, 100);
+            result.team = team.map(uid => {
+                const mon = roster.get(uid);
+                const rank = game.rankOf(mon);
+                const nickname = mon.nickname ? `（${mon.nickname}）` : '';
+                return `${name(mon.id)}${nickname}${mon.shiny ? ' ✦' : ''} Lv.${mon.level}${rank ? ' · ' + rank + '阶' : ''}`;
+            });
+            return result;
+        });
+        return {best: results.sort(compare)[0], tested: tested.length, label: current.label};
+    }
+
+    function mountEliteSimulation(view) {
+        const read = element('button', '读取精英挑战');
+        const select = element('select');
+        select.setAttribute('aria-label', '神兽与精英难度');
+        const run = element('button', '模拟配队');
+        const output = element('div', undefined, 'output');
+        output.setAttribute('role', 'status');
+        read.type = run.type = 'button';
+        select.hidden = run.hidden = true;
+        view.append(read, select, run, output);
+        let targets = [];
+        let active;
+        let cached;
+        function finish() {
+            active.controller.abort();
+            active.worker?.terminate();
+            if (active.url) URL.revokeObjectURL(active.url);
+            active = null;
+            read.disabled = select.disabled = false;
+            run.hidden = !targets.length;
+            run.textContent = '模拟配队';
+        }
+        function show(data) {
+            if (data.error) throw Error(data.error);
+            if (data.targets) {
+                targets = data.targets;
+                select.replaceChildren(...targets.map(row => new Option(row.label, String(row.id))));
+                select.hidden = !targets.length;
+                output.textContent = targets.length ? '按当前开放的固定和游走神兽下一阶试打。' : '当前没有开放且尚未打通的普通精英挑战。';
+                return;
+            }
+            const {best, tested, label} = data;
+            output.replaceChildren(element('p', label));
+            field(output, '复试胜率　', `${best.wins}/${best.trials}（${Math.round(best.wins * 100 / best.trials)}%）`);
+            if (!best.wins) field(output, '未通关 · 首领平均剩余血量　', (best.remaining * 100).toFixed(1) + '%');
+            const list = element('ol');
+            list.append(...best.team.map(text => element('li', text)));
+            output.append(element('p', best.wins ? '推荐出场顺序' : '最接近通关的出场顺序'), list,
+                element('p', `共初筛 ${tested} 套，按复试胜场优先推荐。随机试打仅供参考，需手动上阵。`, 'muted'));
+        }
+        async function start(target) {
+            const job = {controller: new AbortController()};
+            active = job;
+            read.disabled = select.disabled = true;
+            run.hidden = false;
+            run.textContent = '停止模拟';
+            output.textContent = '正在读取存档和精英战斗规则…';
+            const fail = message => {
+                if (active !== job) return;
+                output.textContent = message;
+                finish();
+            };
+            try {
+                const {build, problem} = gameBuild();
+                const native = UNDERGROUND_TEAM_BUILDS.get(build);
+                if (problem || !native || build !== '95e43dca13') throw Error(problem || '当前构建的精英挑战尚未核对。');
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (!raw) throw Error('找不到本机游戏存档。');
+                if (!cached) {
+                    const {signal} = job.controller;
+                    const [response, names] = await Promise.all([
+                        fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(native.names, signal),
+                    ]);
+                    if (!response.ok) throw Error('无法读取游戏战斗模块。');
+                    const bytes = await response.arrayBuffer();
+                    const digest = await crypto.subtle.digest('SHA-256', bytes);
+                    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+                    if (hash !== native.hash) throw Error('游戏构建已变化，请刷新游戏。');
+                    if (active !== job) return;
+                    const bundle = new TextDecoder().decode(bytes);
+                    const tower = bundle.slice(bundle.indexOf('a.Tower=function'), bundle.indexOf(',a.CandyRun=function'));
+                    const zones = bundle.slice(bundle.indexOf('function(){const t=()=>a.Game,r=()=>a.POKEDEX,n='), bundle.indexOf(',a.Roaming=function'));
+                    const engine = `function(a,e,${native.timer},${native.interval},localStorage,document,location,Math){\n${undergroundEngineSource(bundle)};\n${tower};\nvoid ${zones};\n}`;
+                    const script = `onmessage=({data})=>{try{postMessage((${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
+                    cached = {script, names};
+                }
+                job.url = URL.createObjectURL(new Blob([cached.script], {type: 'text/javascript'}));
+                job.worker = new Worker(job.url);
+                job.worker.onerror = () => fail('浏览器无法运行精英模拟。');
+                job.worker.onmessage = ({data}) => {
+                    if (active !== job) return;
+                    if (data.progress) {
+                        output.textContent = data.progress;
+                        return;
+                    }
+                    try { show(data); } catch (error) { output.textContent = error.message; }
+                    finish();
+                };
+                job.worker.postMessage({raw, now: undergroundNow(), names: cached.names, target});
+            } catch (error) { fail(error.message); }
+        }
+        read.addEventListener('click', () => start());
+        select.addEventListener('change', () => output.replaceChildren());
+        run.addEventListener('click', () => {
+            if (active) {
+                finish();
+                output.textContent = '已停止模拟。';
+            } else start(targets[select.selectedIndex]);
+        });
+    }
+
     function mountUndergroundTeams(view) {
         const label = '模拟可出发主题';
         const button = element('button', label);
@@ -4277,8 +4504,9 @@
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
         const encounterView = element('section');
-        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与游戏城'].map((label, index) => {
+        const eliteView = element('section');
+        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView, eliteView];
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与游戏城', '神兽精英配队'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
@@ -4304,6 +4532,7 @@
         mountLeagueFarm(leagueView, automation);
         mountDexCompletion(dexView, automation, () => choices[3].click());
         mountEncounterForecast(encounterView);
+        mountEliteSimulation(eliteView);
 
         mountLauncher(host, panel, launcher);
         mountTradeBadges();
