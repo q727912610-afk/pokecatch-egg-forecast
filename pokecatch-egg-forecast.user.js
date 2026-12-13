@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.89
+// @version      1.2.90
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2306,7 +2306,7 @@
             });
         if (!target) return {targets};
         const current = targets.find(row => row.id === target.id);
-        if (!current || current.foe !== target.foe || current.tier !== target.tier) {
+        if (!current || (target.foe != null && current.foe !== target.foe) || current.tier !== target.tier) {
             throw Error('开放时段、形态或进度已变化，请重新读取挑战。');
         }
         const {id, foe, tier} = current;
@@ -2401,6 +2401,7 @@
         const results = finalists.map(({team}, index) => {
             self.postMessage({progress: `正在复试第 ${index + 1}/${finalists.length} 队…`});
             const result = evaluate(team, 30, 100);
+            result.uids = [...team];
             result.team = team.map(uid => {
                 const mon = roster.get(uid);
                 const rank = game.rankOf(mon);
@@ -2409,10 +2410,104 @@
             });
             return result;
         });
-        return {best: results.sort(compare)[0], tested: tested.length, label: current.label};
+        const best = results.sort(compare)[0];
+        const numbers = Object.fromEntries(save.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
+        return {best, numbers, tested: tested.length, label: current.label};
     }
 
-    function mountEliteSimulation(view) {
+    function applyEliteTeam(picker, {best, numbers}) {
+        const search = picker.querySelector('#evt-search');
+        const grid = picker.querySelector('#evt-pc');
+        const slots = () => [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
+        const lineup = () => slots().map(slot => slot.dataset.uid);
+        const original = lineup();
+        const desired = best.uids;
+        if (!search || !grid || !desired.length || !picker.matches('#evt-pick.open')) throw Error('请重新打开精英配队页。');
+        if (picker.querySelector('#evt-shiny.on, #evt-active [data-clear]:not([data-clear="q"])')) {
+            throw Error('请先清除仓库筛选，再点一键上阵。');
+        }
+        const query = search.value;
+        const scroll = grid.scrollTop;
+        function filter(value) {
+            search.value = value;
+            grid.scrollTop = 0;
+            search.dispatchEvent(new Event('input', {bubbles: true}));
+        }
+        function find(uid) {
+            filter(String(numbers[uid]));
+            return [...grid.querySelectorAll('.pc-cell[data-uid]:not(.evt-lock)')].find(cell => cell.dataset.uid === uid);
+        }
+        function tap(node) {
+            if (!node?.isConnected || !picker.classList.contains('open')) throw Error('成员已变化，请重新模拟。');
+            const options = {bubbles: true, pointerId: 790, pointerType: 'mouse', button: 0};
+            node.dispatchEvent(new PointerEvent('pointerdown', options));
+            node.dispatchEvent(new PointerEvent('pointerup', options));
+        }
+        function setTeam(ids) {
+            const before = lineup();
+            let keep = 0;
+            while (keep < ids.length && before[keep] === ids[keep]) keep++;
+            for (let index = before.length - 1; index >= keep; index--) {
+                tap(slots()[index]);
+                if (slots().length !== index) throw Error('移除成员失败。');
+            }
+            for (let index = keep; index < ids.length; index++) {
+                tap(find(ids[index]));
+                if (lineup()[index] !== ids[index]) throw Error('成员不可用。');
+            }
+        }
+        try {
+            // The game virtualizes the PC. Search by Pokédex number and verify each individual UID.
+            if (original.some(uid => !numbers[uid]) || desired.some(uid => !original.includes(uid) && !find(uid))) {
+                throw Error('仓库成员已变化，请清除筛选后重新模拟。');
+            }
+            try { setTeam(desired); }
+            catch {
+                try { setTeam(original); }
+                catch { throw Error('换队未完成，请核对当前队员。'); }
+                throw Error('换队失败，已恢复原阵容。');
+            }
+        } finally {
+            filter(query);
+            grid.scrollTop = scroll;
+        }
+    }
+
+    const ELITE_PICKER_BUILDS = new Set(['5718a4349b']);
+
+    function mountElitePicker() {
+        let dispose;
+        document.addEventListener('click', event => {
+            const trigger = event.target.closest?.('[data-lz-team][data-lz-tier]');
+            if (!trigger || trigger.disabled || trigger.hasAttribute('data-lz-chroma')) return;
+            const id = Number(trigger.dataset.lzTeam);
+            const tier = Number(trigger.dataset.lzTier);
+            if (!id || ![1, 2, 3, 4, 5].includes(tier)) return;
+            if (document.querySelector('#evt-pick.open')) return;
+            setTimeout(() => {
+                const picker = document.querySelector('#evt-pick.open');
+                const foot = picker?.querySelector('#evt-foot');
+                if (!foot || !picker.querySelector('#evt-team') || !ELITE_PICKER_BUILDS.has(gameBuild().build)) return;
+                dispose?.();
+                const bar = element('div', undefined, 'evt-foot pc-elite-tools');
+                bar.style.flex = 'none';
+                foot.before(bar);
+                const cancel = mountEliteSimulation(bar, {id, tier, picker});
+                const observer = new MutationObserver(() => {
+                    if (!picker.classList.contains('open')) dispose?.();
+                });
+                observer.observe(picker, {attributes: true, attributeFilter: ['class']});
+                dispose = () => {
+                    observer.disconnect();
+                    cancel();
+                    bar.remove();
+                    dispose = null;
+                };
+            }, 0);
+        }, true);
+    }
+
+    function mountEliteSimulation(view, inline = null) {
         const read = element('button', '读取精英挑战');
         const select = element('select');
         select.setAttribute('aria-label', '神兽与精英难度');
@@ -2421,7 +2516,23 @@
         output.setAttribute('role', 'status');
         read.type = run.type = 'button';
         select.hidden = run.hidden = true;
-        view.append(read, select, run, output);
+        const apply = element('button', '一键上阵', 'btn small gold');
+        apply.type = 'button';
+        apply.hidden = true;
+        let recommendation;
+        if (inline) {
+            run.hidden = false;
+            run.className = 'btn small primary';
+            output.style.cssText = 'flex:1 1 160px;line-height:1.4;overflow-wrap:anywhere;max-height:6em;overflow:auto';
+            view.append(run, apply, output);
+            apply.addEventListener('click', () => {
+                try {
+                    applyEliteTeam(inline.picker, recommendation);
+                    output.textContent = '已按推荐顺序上阵 · ' + recommendation.label;
+                    apply.hidden = true;
+                } catch (error) { output.textContent = error.message; }
+            });
+        } else view.append(read, select, run, output);
         let targets = [];
         let active;
         let cached;
@@ -2431,7 +2542,7 @@
             if (active.url) URL.revokeObjectURL(active.url);
             active = null;
             read.disabled = select.disabled = false;
-            run.hidden = !targets.length;
+            run.hidden = !inline && !targets.length;
             run.textContent = '模拟配队';
         }
         function show(data) {
@@ -2444,6 +2555,14 @@
                 return;
             }
             const {best, tested, label} = data;
+            if (inline) {
+                recommendation = data;
+                const summary = best.wins ? `试打胜场 ${best.wins}/${best.trials}` :
+                    `未通关，平均剩余 ${(best.remaining * 100).toFixed(1)}% 血量`;
+                output.textContent = `${label} · ${summary} · ${best.team.join(' → ')}`;
+                apply.hidden = false;
+                return;
+            }
             output.replaceChildren(element('p', label));
             field(output, '复试胜率　', `${best.wins}/${best.trials}（${Math.round(best.wins * 100 / best.trials)}%）`);
             if (!best.wins) field(output, '未通关 · 首领平均剩余血量　', (best.remaining * 100).toFixed(1) + '%');
@@ -2458,6 +2577,7 @@
             read.disabled = select.disabled = true;
             run.hidden = false;
             run.textContent = '停止模拟';
+            apply.hidden = true;
             output.textContent = '正在读取存档和精英战斗规则…';
             const fail = message => {
                 if (active !== job) return;
@@ -2509,8 +2629,9 @@
             if (active) {
                 finish();
                 output.textContent = '已停止模拟。';
-            } else start(targets[select.selectedIndex]);
+            } else start(inline ? {id: inline.id, tier: inline.tier} : targets[select.selectedIndex]);
         });
+        return () => { if (active) finish(); };
     }
 
     function mountUndergroundTeams(view) {
@@ -4577,6 +4698,7 @@
         mountDexCompletion(dexView, automation, () => choices[3].click());
         mountEncounterForecast(encounterView);
         mountEliteSimulation(eliteView);
+        mountElitePicker();
 
         mountLauncher(host, panel, launcher);
         mountTradeBadges();
