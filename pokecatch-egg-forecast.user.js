@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.88
+// @version      1.2.89
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2069,6 +2069,16 @@
         }
     }
 
+    function simulationName(runtime, names, id) {
+        const forms = runtime.FORMS;
+        if (forms.isMega(id)) {
+            const base = names[forms.baseOf(id)];
+            const tag = forms.tagOf(id);
+            if (base) return tag === 'P' ? '原始' + base : '超级' + base + (tag.slice(1) || '');
+        }
+        return names[id] || runtime.Game.DEX[id]?.name || '#' + id;
+    }
+
     // Runs in a dedicated worker. The game's engine gets only temporary storage and a copy of the save.
     function runUndergroundTeamWorker(loadEngine) {
         const themeSlots = (ug, config, under) => {
@@ -2108,17 +2118,20 @@
             const shortlist = new Set();
             const groups = new Set();
             for (const option of options) {
-                const group = game.beingOf(option.mon);
+                // Mega forms share a team slot, but have different battle stats and typings.
+                const group = game.isMegaMon(option.mon) ? option.mon.id : game.beingOf(option.mon);
                 if (!groups.has(group)) {
                     groups.add(group);
                     shortlist.add(option);
                 }
-                if (shortlist.size === 8) break;
+                if (shortlist.size === 12) break;
             }
-            for (let index = 0; index < guards.length && shortlist.size < 14; index++) {
+            for (let index = 0; index < guards.length && shortlist.size < 18; index++) {
                 const best = options.reduce((left, right) => right.scores[index] > left.scores[index] ? right : left);
                 shortlist.add(best);
             }
+            // Also keep enough non-Mega partners even when Mega forms dominate the ranking.
+            for (const option of options.filter(item => !game.isMegaMon(item.mon)).slice(0, 6)) shortlist.add(option);
             const selected = [...shortlist];
             const compatible = (a, b) => !game.teamApart(a, b) && game.beingOf(a) !== game.beingOf(b);
             const triples = [];
@@ -2139,13 +2152,21 @@
             const ids = new Set();
             function add(team) {
                 if (!team) return;
-                const key = JSON.stringify(team.map(mon => mon.uid).sort());
+                const key = JSON.stringify(team.map(mon => mon.uid));
                 if (!ids.has(key)) {
                     ids.add(key);
                     teams.push(team);
                 }
             }
             add(triples[0]?.team);
+            const megaChoices = new Set();
+            for (const {team} of triples) {
+                const mega = team.find(mon => game.isMegaMon(mon));
+                if (!mega || megaChoices.has(mega.id)) continue;
+                megaChoices.add(mega.id);
+                add(team);
+                if (megaChoices.size >= 4) break;
+            }
             for (const mon of triples[0]?.team ?? []) add(triples.find(item => !item.team.includes(mon))?.team);
             for (const {team} of triples) {
                 if (teams.length >= 6) break;
@@ -2168,13 +2189,14 @@
             const sorted = [...floors].sort((left, right) => left - right);
             const middle = (sorted.length - 1) / 2;
             return {
+                low: sorted[Math.floor(middle / 2)], high: sorted[Math.ceil(middle * 1.5)],
                 peak: sorted.at(-1), median: (sorted[Math.floor(middle)] + sorted[Math.ceil(middle)]) / 2,
                 mean: average(sorted), reached150: sorted.filter(floor => floor >= 150).length,
                 reached200: sorted.filter(floor => floor >= 200).length, trials: sorted.length,
             };
         }
 
-        const byDepth = (left, right) => right.peak - left.peak || right.median - left.median || right.mean - left.mean;
+        const byDepth = (left, right) => right.median - left.median || right.mean - left.mean || right.low - left.low;
 
         self.onmessage = async ({data: {raw, now, names}}) => {
             try {
@@ -2211,12 +2233,12 @@
                 const starts = ug.starts();
                 const results = [];
                 const describeTeam = team => team.map(mon => ({
-                    name: mon.nickname || names[mon.id] || game.DEX[mon.id].name,
-                    id: mon.id, level: mon.level, rank: mon.rank ?? 0, shiny: Boolean(mon.shiny),
+                    name: simulationName(a, names, mon.id) + (mon.nickname ? `（${mon.nickname}）` : ''),
+                    id: mon.id, level: mon.level, rank: game.rankOf(mon), shiny: Boolean(mon.shiny),
                 }));
                 for (const [index, {bay, theme}] of ready.entries()) {
-                    const progress = (tested, totalTeams) => self.postMessage({
-                        type: 'progress', index, total: ready.length, theme: theme.key, tested, totalTeams,
+                    const progress = (tested, totalTeams, phase, step, totalSteps) => self.postMessage({
+                        type: 'progress', index, total: ready.length, theme: theme.key, tested, totalTeams, phase, step, totalSteps,
                     });
                     progress(0, 0);
                     const teams = candidateTeams(game, adventure, available, ug.guardsOf(theme.key), game.S.eventTeams?.['under:' + bay]);
@@ -2225,30 +2247,34 @@
                         continue;
                     }
                     async function simulate(team, from, trial) {
-                        // Use the same seeds for competing teams in the same theme.
-                        randomState = (0x83d2e47b + Math.imul(trial + 1, 0x9e3779b9)) >>> 0;
-                        const result = await ug.simulate(team, theme, from);
+                        // Use the native, separate route and combat streams with paired sample seeds.
+                        const seed = `preview:${game.S.under?.n ?? 0}:${trial}`;
+                        const result = await ug.simulate(team, theme, from, seed);
                         if (result.steps > 200000 && !result.floors) throw Error('战斗模拟超出限制。');
                         return result.floors >= from ? result.floors : 0;
                     }
+                    async function evaluate(candidate, start, count) {
+                        const floors = [];
+                        for (let i = 0; i < count; i++) {
+                            floors.push(await simulate(candidate.team, candidate.from, start + i));
+                        }
+                        return {...candidate, ...summarize(floors)};
+                    }
                     const candidates = [];
                     for (const [teamIndex, team] of teams.entries()) {
-                        for (const from of starts) {
-                            const floors = [await simulate(team, from, 0)];
-                            candidates.push({team, from, floors, ...summarize(floors)});
-                        }
+                        for (const from of starts) candidates.push(await evaluate({team, from}, 0, 3));
                         progress(teamIndex + 1, teams.length);
                     }
                     candidates.sort(byDepth);
-                    const finalists = candidates.slice(0, 3);
-                    for (const candidate of finalists) {
-                        for (let trial = 1; trial < 10; trial++) {
-                            candidate.floors.push(await simulate(candidate.team, candidate.from, trial));
-                        }
-                        Object.assign(candidate, summarize(candidate.floors));
+                    const finalists = [];
+                    for (const candidate of candidates.slice(0, 4)) {
+                        progress(teams.length, teams.length, '复试', finalists.length + 1, 4);
+                        finalists.push(await evaluate(candidate, 3, 10));
                     }
-                    const {team, from, peak, median, mean, reached150, reached200, trials} = finalists.sort(byDepth)[0];
-                    results.push({bay, theme: theme.key, team: describeTeam(team), from, peak, median, mean, reached150, reached200, trials});
+                    const best = finalists.sort(byDepth)[0];
+                    progress(teams.length, teams.length, '独立验证', 1, 1);
+                    const estimate = await evaluate(best, 13, 24);
+                    results.push({...estimate, bay, theme: theme.key, team: describeTeam(best.team)});
                 }
                 results.sort((left, right) => left.team && right.team ? byDepth(left, right) : Boolean(right.team) - Boolean(left.team));
                 const best = results[0]?.team ? results[0] : null;
@@ -2270,7 +2296,7 @@
         const save = game.S;
         if (!save.adv || !save.mons.length) throw Error('找不到本机冒险存档或宝可梦。');
         if (!runtime.Underground.unlocked()) throw Error('尚未解锁地下通道和精英挑战。');
-        const name = id => names[id] || game.DEX[id]?.name || '#' + id;
+        const name = id => simulationName(runtime, names, id);
         const targets = [...zones.ZONES, ...zones.ROAM_ZONES]
             .filter(zone => zones.eliteOpen(zone) && zones.eliteNext(zone.id))
             .map(zone => {
@@ -2459,7 +2485,7 @@
                     const tower = bundle.slice(bundle.indexOf('a.Tower=function'), bundle.indexOf(',a.CandyRun=function'));
                     const zones = bundle.slice(bundle.lastIndexOf('function(){const t=()=>a.Game', bundle.indexOf('a.LegendZones=')), bundle.indexOf(',a.Roaming=function'));
                     const engine = `function(a,e,${native.timer},${native.interval},localStorage,document,location,Math){\n${undergroundEngineSource(bundle)};\n${tower};\nvoid ${zones};\n}`;
-                    const script = `onmessage=({data})=>{try{postMessage((${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
+                    const script = `${simulationName}\nonmessage=({data})=>{try{postMessage((${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
                     cached = {script, names};
                 }
                 job.url = URL.createObjectURL(new Blob([cached.script], {type: 'text/javascript'}));
@@ -2507,8 +2533,10 @@
         }
 
         const describe = item => `${UNDERGROUND_THEME_NAMES[item.theme]} · 槽位 ${item.bay + 1}`;
-        const depths = item => item.peak < item.from ? `第 ${item.from} 层出发 · 未完成起始层` :
-            `第 ${item.from} 层出发 · 最高 ${item.peak} 层 · 中位 ${item.median < item.from ? '未完成起始层' : `${item.median} 层`}`;
+        const depths = item => {
+            const floor = value => value < item.from ? '未过起始层' : `${value} 层`;
+            return `第 ${item.from} 层出发 · 中位 ${floor(item.median)} · 中间 50% 为 ${floor(item.low)} 至 ${floor(item.high)} · 最高 ${floor(item.peak)}`;
+        };
         const members = ({team}) => team.map(mon => `${mon.name} Lv.${mon.level}` +
             (mon.rank ? ` 阶${mon.rank}` : '') + (mon.shiny ? ' ✦' : '')).join('、');
 
@@ -2541,7 +2569,7 @@
                 if (hash !== native.hash) throw Error('战斗模块校验失败，请刷新游戏后再试。');
                 if (running !== run) return;
                 const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
-                const source = `(${runUndergroundTeamWorker})(function (a, e, ${native.timer}, ${native.interval ?? 'uo'}, localStorage, document, location, Math) {\n${engine}\n});`;
+                const source = `${simulationName}\n(${runUndergroundTeamWorker})(function (a, e, ${native.timer}, ${native.interval ?? 'uo'}, localStorage, document, location, Math) {\n${engine}\n});`;
                 run.url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
                 run.worker = new Worker(run.url);
                 run.worker.onerror = () => {
@@ -2553,7 +2581,8 @@
                     if (running !== run) return;
                     if (data.type === 'progress') {
                         const name = UNDERGROUND_THEME_NAMES[data.theme];
-                        const teams = data.totalTeams ? ` · 初筛 ${data.tested}/${data.totalTeams} 队` : '';
+                        const teams = data.phase ? ` · ${data.phase} ${data.step}/${data.totalSteps}` :
+                            data.totalTeams ? ` · 初筛 ${data.tested}/${data.totalTeams} 队` : '';
                         output.replaceChildren(element('p', `正在模拟 ${name} · ${data.index + 1}/${data.total} 个主题${teams}`, 'muted'));
                         return;
                     }
@@ -2571,7 +2600,7 @@
                             if (item.team) comparison.append(element('p', members(item), 'muted'));
                         }
                         output.append(comparison);
-                        output.append(element('p', `按最高试跑楼层排序。根据开始时存档的 ${available} 只可派遣宝可梦筛选配队，实际出发会重新随机。`, 'muted'));
+                        output.append(element('p', `从 ${available} 只可派遣宝可梦中筛选，按独立试跑 ${best.trials} 次的中位层数推荐。联网出发时由服务器提供随机种子，实际层数会波动。`, 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                     }
                     finish(run);
