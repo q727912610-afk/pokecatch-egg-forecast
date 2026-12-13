@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.93
+// @version      1.2.94
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2519,6 +2519,7 @@
 
     const ELITE_PICKER_BUILDS = new Set(['5718a4349b']);
 
+    let elitePreview, openElitePicker;
     function mountElitePicker() {
         let dispose;
         document.addEventListener('click', event => {
@@ -2536,7 +2537,8 @@
                 const bar = element('div', undefined, 'evt-foot pc-elite-tools');
                 bar.style.flex = 'none';
                 foot.before(bar);
-                const cancel = mountEliteSimulation(bar, {id, tier, picker});
+                openElitePicker = {id, tier, picker};
+                const cancel = mountEliteSimulation(bar, openElitePicker);
                 const observer = new MutationObserver(() => {
                     if (!picker.classList.contains('open')) dispose?.();
                 });
@@ -2544,6 +2546,7 @@
                 dispose = () => {
                     observer.disconnect();
                     cancel();
+                    openElitePicker = null;
                     bar.remove();
                     dispose = null;
                 };
@@ -2560,23 +2563,51 @@
         output.setAttribute('role', 'status');
         read.type = run.type = 'button';
         select.hidden = run.hidden = true;
-        const apply = element('button', '一键上阵', 'btn small gold');
+        const apply = element('button', '一键配队', 'btn small gold');
         apply.type = 'button';
-        apply.hidden = true;
+        apply.hidden = !inline;
+        const matches = (a, b) => a && b && a.id === b.id && a.tier === b.tier;
+        const fresh = preview => preview && Date.now() - preview.at < 5 * 60000;
         let recommendation;
         if (inline) {
             run.hidden = false;
             run.className = 'btn small primary';
             output.style.cssText = 'flex:1 1 160px;line-height:1.4;overflow-wrap:anywhere;max-height:6em;overflow:auto';
             view.append(run, apply, output);
-            apply.addEventListener('click', () => {
-                try {
-                    applyEliteTeam(inline.picker, recommendation);
-                    output.textContent = '已按推荐顺序上阵 · ' + recommendation.label;
-                    apply.hidden = true;
-                } catch (error) { output.textContent = error.message; }
-            });
-        } else view.append(read, select, run, output);
+            if (matches(inline, elitePreview) && fresh(elitePreview)) {
+                recommendation = elitePreview;
+                output.textContent = '已载入推荐阵容 · ' + recommendation.data.label;
+            } else output.textContent = '一键配队会模拟并上阵，不会开始挑战。';
+        } else view.append(read, select, run, apply, output);
+        function equip(preview) {
+            const current = openElitePicker;
+            if (!matches(preview, current) || !current.picker.matches('#evt-pick.open')) {
+                output.textContent = '请打开对应神兽和阶数的精英配队页。';
+                return;
+            }
+            try {
+                applyEliteTeam(current.picker, preview.data);
+                output.textContent = '已按推荐顺序上阵 · ' + preview.data.label;
+            } catch (error) { output.textContent = error.message; }
+        }
+        apply.addEventListener('click', () => {
+            if (active) return;
+            if (!fresh(recommendation)) {
+                if (inline) start({id: inline.id, tier: inline.tier}, true);
+                else output.textContent = '推荐已过期，请重新模拟。';
+                return;
+            }
+            if (inline || matches(recommendation, openElitePicker)) return equip(recommendation);
+            const {id, tier} = recommendation;
+            const trigger = document.querySelector(`[data-lz-team="${id}"][data-lz-tier="${tier}"]:not([data-lz-chroma]):not(:disabled)`);
+            if (!trigger || !trigger.getClientRects().length || document.querySelector('#evt-pick.open')) {
+                output.textContent = recommendation.data.label + ' · 请收起插件，进入该精英挑战，点队伍头像，再点「一键配队」。5 分钟内无需重复模拟。';
+                return;
+            }
+            const preview = recommendation;
+            trigger.click();
+            setTimeout(() => { if (preview === recommendation) equip(preview); }, 0);
+        });
         let targets = [];
         let active;
         let cached;
@@ -2586,6 +2617,7 @@
             if (active.url) URL.revokeObjectURL(active.url);
             active = null;
             read.disabled = select.disabled = false;
+            apply.hidden = !inline && !recommendation;
             run.hidden = !inline && !targets.length;
             run.textContent = '模拟配队';
         }
@@ -2600,7 +2632,6 @@
             }
             const {best, tested, label} = data;
             if (inline) {
-                recommendation = data;
                 const summary = best.wins ? `试打胜场 ${best.wins}/${best.trials}` :
                     `未通关，平均剩余 ${(best.remaining * 100).toFixed(1)}% 血量`;
                 output.textContent = `${label} · ${summary} · ${best.team.join(' → ')}`;
@@ -2615,9 +2646,10 @@
             output.append(element('p', best.wins ? '推荐出场顺序' : '最接近通关的出场顺序'), list,
                 element('p', `共初筛 ${tested} 套，按决选胜场优先推荐，另用 80 场验证。模拟结果仅供参考。`, 'muted'));
         }
-        async function start(target) {
+        async function start(target, autoEquip = false) {
             const job = {controller: new AbortController()};
             active = job;
+            recommendation = null;
             read.disabled = select.disabled = true;
             run.hidden = false;
             run.textContent = '停止模拟';
@@ -2661,14 +2693,24 @@
                         output.textContent = data.progress;
                         return;
                     }
-                    try { show(data); } catch (error) { output.textContent = error.message; }
+                    try {
+                        show(data);
+                        if (data.best && target) {
+                            recommendation = elitePreview = {id: target.id, tier: target.tier, at: Date.now(), data};
+                            if (autoEquip) equip(recommendation);
+                        }
+                    } catch (error) { output.textContent = error.message; }
                     finish();
                 };
                 job.worker.postMessage({raw, now: undergroundNow(), names: cached.names, target});
             } catch (error) { fail(error.message); }
         }
         read.addEventListener('click', () => start());
-        select.addEventListener('change', () => output.replaceChildren());
+        select.addEventListener('change', () => {
+            recommendation = null;
+            apply.hidden = true;
+            output.replaceChildren();
+        });
         run.addEventListener('click', () => {
             if (active) {
                 finish();
