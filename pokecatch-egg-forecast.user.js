@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.92
+// @version      1.2.93
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2355,6 +2355,8 @@
                 eventTeams: {['zone:' + id]: [...team]},
             });
             return game.sandbox(state, () => {
+                // startZone heals only the initial lineup. Reset each alternative too.
+                game.healTeam();
                 game.setDice(game.awayDice('elite-preview|' + seed));
                 try {
                     let boss;
@@ -2398,10 +2400,46 @@
             addTeam([...team].reverse());
         }
         screen();
-        const finalists = tested.sort(compare).slice(0, 5);
+        // Keep the original search winner as a control for the expanded search.
+        self.postMessage({progress: '正在复试基础阵容…'});
+        const baseline = [...tested].sort(compare).slice(0, 5)
+            .map(({team}) => evaluate(team, 30, 100)).sort(compare)[0];
+        const specialists = [];
+        for (const key of ['dot', 'para', 'value']) {
+            const order = candidates.filter(row => row[key] > 0).sort((a, b) => b[key] - a[key]).map(row => row.uid);
+            const leads = game.eliteTeam(order).slice(0, 3);
+            specialists.push(...leads);
+            if (leads.length) addTeam([...leads, ...ranked]);
+        }
+        const lead = baseline.team;
+        for (let i = 0; i < lead.length; i++) {
+            for (let j = i + 1; j < lead.length; j++) {
+                const order = [...lead];
+                [order[i], order[j]] = [order[j], order[i]];
+                addTeam(order);
+            }
+        }
+        const bench = new Set([...specialists, ...suggested.map(row => row.uid), ...pool]);
+        const limit = teams.size + 24;
+        for (const uid of bench) {
+            if (lead.includes(uid)) continue;
+            for (let i = lead.length - 1; i >= 0 && teams.size < limit; i--) {
+                const order = [...lead];
+                order[i] = uid;
+                if (game.eliteTeam(order).length === lead.length) addTeam([...order, ...ranked]);
+            }
+            if (teams.size >= limit) break;
+        }
+        screen();
+        const shortlist = tested.sort(compare).slice(0, 10);
+        const finalists = shortlist.map(({team}, index) => {
+            self.postMessage({progress: `正在复试第 ${index + 1}/${shortlist.length} 队…`});
+            return evaluate(team, 20, 140);
+        }).sort(compare).filter(row => row.team !== lead).slice(0, 2);
+        finalists.unshift(baseline);
         const results = finalists.map(({team}, index) => {
-            self.postMessage({progress: `正在复试第 ${index + 1}/${finalists.length} 队…`});
-            const result = evaluate(team, 30, 100);
+            self.postMessage({progress: `正在决选第 ${index + 1}/${finalists.length} 队…`});
+            const result = evaluate(team, 100, 200);
             result.uids = [...team];
             result.team = team.map(uid => {
                 const mon = roster.get(uid);
@@ -2413,6 +2451,10 @@
             return result;
         });
         const best = results.sort(compare)[0];
+        // Use fresh rolls for the displayed estimate to avoid selection bias.
+        self.postMessage({progress: '正在用 80 场独立试打验证推荐阵容…'});
+        const check = evaluate(best.uids, 80, 400);
+        Object.assign(best, {wins: check.wins, trials: check.trials, remaining: check.remaining, steps: check.steps});
         const numbers = Object.fromEntries(save.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
         return {best, numbers, tested: tested.length, label: current.label};
     }
@@ -2566,12 +2608,12 @@
                 return;
             }
             output.replaceChildren(element('p', label));
-            field(output, '复试胜率　', `${best.wins}/${best.trials}（${Math.round(best.wins * 100 / best.trials)}%）`);
+            field(output, '独立试打胜率　', `${best.wins}/${best.trials}（${Math.round(best.wins * 100 / best.trials)}%）`);
             if (!best.wins) field(output, '未通关 · 首领平均剩余血量　', (best.remaining * 100).toFixed(1) + '%');
             const list = element('ol');
             list.append(...best.team.map(text => element('li', text)));
             output.append(element('p', best.wins ? '推荐出场顺序' : '最接近通关的出场顺序'), list,
-                element('p', `共初筛 ${tested} 套，按复试胜场优先推荐。随机试打仅供参考，需手动上阵。`, 'muted'));
+                element('p', `共初筛 ${tested} 套，按决选胜场优先推荐，另用 80 场验证。模拟结果仅供参考。`, 'muted'));
         }
         async function start(target) {
             const job = {controller: new AbortController()};
