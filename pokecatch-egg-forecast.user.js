@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.90
+// @version      1.2.91
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2297,6 +2297,7 @@
         if (!save.adv || !save.mons.length) throw Error('找不到本机冒险存档或宝可梦。');
         if (!runtime.Underground.unlocked()) throw Error('尚未解锁地下通道和精英挑战。');
         const name = id => simulationName(runtime, names, id);
+        const participated = runtime.Underground.today().used;
         const targets = [...zones.ZONES, ...zones.ROAM_ZONES]
             .filter(zone => zones.eliteOpen(zone) && zones.eliteNext(zone.id))
             .map(zone => {
@@ -2406,7 +2407,8 @@
                 const mon = roster.get(uid);
                 const rank = game.rankOf(mon);
                 const nickname = mon.nickname ? `（${mon.nickname}）` : '';
-                return `${name(mon.id)}${nickname}${mon.shiny ? ' ✦' : ''} Lv.${mon.level}${rank ? ' · ' + rank + '阶' : ''}`;
+                const participation = participated[uid] ? ' · 今日已参加地下通道' : '';
+                return `${name(mon.id)}${nickname}${mon.shiny ? ' ✦' : ''} Lv.${mon.level}${rank ? ' · ' + rank + '阶' : ''}${participation}`;
             });
             return result;
         });
@@ -2838,8 +2840,21 @@
         });
     }
 
-    function mountTradeBadges() {
-        const selector = '.pc-cell[data-uid], #team-mini .slot[data-uid], #team-slots .slot[data-uid]';
+    function mountPokemonBadges() {
+        const selector = '.pc-cell[data-uid], #team-mini .slot[data-uid], #team-slots .slot[data-uid], #evt-team .slot[data-uid]';
+        let underground, eventTeams;
+        function updateParticipation(card, uid, used) {
+            const badge = card.querySelector(':scope > .pc-under-badge');
+            if (!uid || !used?.[uid]) {
+                badge?.remove();
+                return;
+            }
+            if (badge) return;
+            const marker = element('span', '今日已参加', 'pc-under-badge');
+            marker.title = '今天已参加过地下通道';
+            marker.setAttribute('aria-label', marker.title);
+            card.append(marker);
+        }
         const day = 86400000;
         let lastRaw, arrivals = new Map(), tradeState = null;
 
@@ -2848,7 +2863,10 @@
             if (raw === lastRaw) return;
             lastRaw = raw;
             arrivals = new Map();
+            underground = eventTeams = null;
             const save = JSON.parse(raw);
+            underground = save?.under;
+            eventTeams = save?.eventTeams;
             for (const mon of (save?.fmt === 2 ? save.mz?.m : save?.mons) ?? []) {
                 const packed = Array.isArray(mon);
                 const data = packed ? mon[7] : mon;
@@ -2884,6 +2902,11 @@
             };
         }
         document.head.append(element('style', `
+            .pc-under-badge { position:absolute; left:50%; top:1px; transform:translateX(-50%);
+                z-index:4; pointer-events:none; padding:1px 2px; color:#fff1be; background:#583a13ed;
+                border-radius:3px; font:700 10px/1.2 system-ui,sans-serif; white-space:nowrap; }
+            .pc-cell:has(.pc-trade-badge) > .pc-under-badge, .slot:has(.pc-trade-badge) > .pc-under-badge { top:15px; }
+            @media (max-width:640px) { .pc-under-badge { font-size:8px; } }
             .pc-trade-badge { position:absolute; inset:1px 0 auto; z-index:2; pointer-events:none;
                 text-align:center; container-type:inline-size; }
             .pc-trade-badge > span { display:block; margin:auto; width:max-content; max-width:100%;
@@ -2896,11 +2919,22 @@
         function refresh() {
             if (document.hidden) return;
             const cards = document.querySelectorAll(selector);
-            if (!cards.length) return;
-            try { readArrivals(); } catch { arrivals.clear(); }
+            const slots = document.querySelectorAll('.ug-slot.full[data-ug-slot]');
+            if (!cards.length && !slots.length) return;
+            let used;
+            try {
+                readArrivals();
+                const {year, month, day} = parisDateParts(undergroundNow());
+                if (underground?.day === `${year}-${month}-${day}`) used = underground.used;
+            } catch { arrivals.clear(); }
+            for (const slot of slots) {
+                const [bay, index] = slot.dataset.ugSlot.split('.');
+                updateParticipation(slot, eventTeams?.['under:' + bay]?.[index], used);
+            }
             const now = Date.now();
             for (const card of cards) {
                 const uid = card.dataset.uid;
+                updateParticipation(card, uid, used);
                 const arrival = arrivals.get(uid);
                 const confirmed = tradeState?.wait.get(uid);
                 const fresh = tradeState && now - tradeState.at < 60000;
@@ -4701,7 +4735,7 @@
         mountElitePicker();
 
         mountLauncher(host, panel, launcher);
-        mountTradeBadges();
+        mountPokemonBadges();
 
         button.addEventListener('click', () => {
             button.disabled = true;
