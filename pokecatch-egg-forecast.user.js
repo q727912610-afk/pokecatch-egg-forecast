@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.95
+// @version      1.2.96
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2312,8 +2312,20 @@
         }
         const {id, foe, tier} = current;
         const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, rank: tier, elite: tier};
-        const candidates = save.mons.filter(mon => mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
-            .map(mon => ({uid: mon.uid, legend: game.isLegend(mon.id), ...adventure.counterParts(mon, enemy)}));
+        const effectiveRanks = new Map();
+        const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: tier, level: enemy.level}, league: null, event: null}};
+        const candidates = game.sandbox(preview, () => save.mons
+            .filter(mon => mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
+            .map(mon => {
+                const rank = game.rankOf(mon);
+                const effective = game.fightRank(mon);
+                effectiveRanks.set(mon.uid, effective);
+                // counterParts marks both sides as foes, bypassing fightRank. Carry
+                // the native fractional multiplier into this scoring copy only.
+                const unit = effective === rank ? mon : {...mon, rank: 0,
+                    statMult: (mon.statMult || 1) * config.UNDERGROUND.RANK_STAT ** effective};
+                return {uid: mon.uid, legend: game.isLegend(mon.id), ...adventure.counterParts(unit, enemy)};
+            }));
         if (!candidates.length) throw Error('当前没有能参加这场挑战的宝可梦。');
         const score = row => row.value + row.dot + row.para;
         candidates.sort((left, right) => score(right) - score(left));
@@ -2476,9 +2488,12 @@
             result.team = team.map(uid => {
                 const mon = roster.get(uid);
                 const rank = game.rankOf(mon);
+                const effective = effectiveRanks.get(uid);
+                const rankLabel = effective === rank ? (rank ? ' · ' + rank + '阶' : '') :
+                    ` · ${rank}阶（实战${+effective.toFixed(2)}阶）`;
                 const nickname = mon.nickname ? `（${mon.nickname}）` : '';
                 const participation = participated[uid] ? ' · 今日已参加地下通道' : '';
-                return `${name(mon.id)}${nickname}${mon.shiny ? ' ✦' : ''} Lv.${mon.level}${rank ? ' · ' + rank + '阶' : ''}${participation}`;
+                return `${name(mon.id)}${nickname}${mon.shiny ? ' ✦' : ''} Lv.${mon.level}${rankLabel}${participation}`;
             });
             return result;
         }
