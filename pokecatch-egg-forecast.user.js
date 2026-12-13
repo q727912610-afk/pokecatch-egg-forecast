@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.91
+// @version      1.2.92
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2843,6 +2843,31 @@
     function mountPokemonBadges() {
         const selector = '.pc-cell[data-uid], #team-mini .slot[data-uid], #team-slots .slot[data-uid], #evt-team .slot[data-uid]';
         let underground, eventTeams;
+        const tastes = new Map();
+        const stats = ['atk', 'def', 'spa', 'spd', 'spe'];
+        function hasTaste(taste) {
+            // Match TASTES.valid on load and the detail tile's natureOf(...).up.
+            if (!stats.includes(taste?.h) || !Number.isFinite(+(taste.n || 0))) return false;
+            const ups = Object.keys(taste.up || {});
+            return ups.length > 0 && ups.length <= 2 && ups.every(key =>
+                stats.includes(key) && key !== taste.h && taste.up[key] > 0 && taste.up[key] <= 25.000001);
+        }
+        function updateTaste(card, uid) {
+            const state = tastes.get(uid);
+            const badge = card.querySelector(':scope > .pc-taste-badge');
+            if (!state) {
+                badge?.remove();
+                return;
+            }
+            if (badge?.dataset.state === state) return;
+            const marker = badge || element('span', '', 'pc-taste-badge');
+            marker.dataset.state = state;
+            marker.textContent = state === 'known' ? '味✓' : state === 'locked' ? '味锁' : '味?';
+            marker.title = state === 'known' ? '口味已解锁' :
+                state === 'locked' ? '口味功能未开放，需解锁合众地区' : '口味未解锁';
+            marker.setAttribute('aria-label', marker.title);
+            if (!badge) card.append(marker);
+        }
         function updateParticipation(card, uid, used) {
             const badge = card.querySelector(':scope > .pc-under-badge');
             if (!uid || !used?.[uid]) {
@@ -2863,15 +2888,18 @@
             if (raw === lastRaw) return;
             lastRaw = raw;
             arrivals = new Map();
+            tastes.clear();
             underground = eventTeams = null;
             const save = JSON.parse(raw);
+            const locked = save?.adv?.unlocked < 66; // First Unova chapter
             underground = save?.under;
             eventTeams = save?.eventTeams;
             for (const mon of (save?.fmt === 2 ? save.mz?.m : save?.mons) ?? []) {
                 const packed = Array.isArray(mon);
                 const data = packed ? mon[7] : mon;
+                const uid = data?.uid ?? mon?.[0];
+                if (uid) tastes.set(uid, locked ? 'locked' : hasTaste(data?.taste) ? 'known' : 'unknown');
                 if (!data?.shiny) continue;
-                const uid = data.uid ?? mon[0];
                 let at = data.caughtAt;
                 if (at == null && packed && /^[0-9a-z]{8}/.test(uid) &&
                     Number.isSafeInteger(mon[6]) && Math.abs(mon[6]) < 1e15) {
@@ -2902,6 +2930,12 @@
             };
         }
         document.head.append(element('style', `
+            .pc-taste-badge { position:absolute; left:1px; bottom:24%; z-index:3; pointer-events:none;
+                font:700 10px/1.2 system-ui,sans-serif; padding:1px 2px; border-radius:3px;
+                white-space:nowrap; color:#ffdf94; background:#452e10ed; }
+            .pc-taste-badge[data-state="known"] { color:#acffdb; background:#063c32ed; }
+            .pc-taste-badge[data-state="locked"] { color:#ebeef5; background:#343948ed; }
+            @media (max-width:640px) { .pc-taste-badge { font-size:8px; } }
             .pc-under-badge { position:absolute; left:50%; top:1px; transform:translateX(-50%);
                 z-index:4; pointer-events:none; padding:1px 2px; color:#fff1be; background:#583a13ed;
                 border-radius:3px; font:700 10px/1.2 system-ui,sans-serif; white-space:nowrap; }
@@ -2929,12 +2963,15 @@
             } catch { arrivals.clear(); }
             for (const slot of slots) {
                 const [bay, index] = slot.dataset.ugSlot.split('.');
-                updateParticipation(slot, eventTeams?.['under:' + bay]?.[index], used);
+                const uid = eventTeams?.['under:' + bay]?.[index];
+                updateParticipation(slot, uid, used);
+                updateTaste(slot, uid);
             }
             const now = Date.now();
             for (const card of cards) {
                 const uid = card.dataset.uid;
                 updateParticipation(card, uid, used);
+                updateTaste(card, uid);
                 const arrival = arrivals.get(uid);
                 const confirmed = tradeState?.wait.get(uid);
                 const fresh = tradeState && now - tradeState.at < 60000;
