@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.94
+// @version      1.2.95
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2339,8 +2339,14 @@
         const tips = zones.eliteTips(id, foe);
         const suggested = candidates.filter(row => tips.includes(game.getMon(row.uid).id));
         addTeam([...suggested.map(row => row.uid), ...ranked]);
-        for (const group of [candidates.filter(row => row.legend), candidates.filter(row => game.isMegaMon(game.getMon(row.uid)))]) {
-            for (const {uid} of group.slice(0, 6)) addTeam([uid, ...ranked]);
+        for (const {uid} of candidates.filter(row => row.legend).slice(0, 6)) addTeam([uid, ...ranked]);
+        // Use the strongest available individual per Mega form, even outside the top six.
+        const megas = new Map();
+        for (const {uid} of candidates) {
+            const mon = game.getMon(uid);
+            if (!game.isMegaMon(mon) || megas.has(mon.id)) continue;
+            megas.set(mon.id, uid);
+            addTeam([uid, ...ranked]);
         }
         const trialState = structuredClone(save);
         trialState.road = null;
@@ -2419,6 +2425,26 @@
                 addTeam(order);
             }
         }
+        const isMega = uid => game.isMegaMon(roster.get(uid));
+        function swapMega(team, form, uid) {
+            const base = runtime.FORMS.baseOf(form);
+            const slot = team.findIndex(key => roster.get(key).id === base);
+            if (slot < 0 || team.includes(uid)) return;
+            const order = [...team];
+            const other = order.findIndex(isMega);
+            order[slot] = uid;
+            if (other >= 0) {
+                const rest = order.filter((_, index) => index !== other);
+                const replacement = game.eliteTeam([...rest, ...ranked])[rest.length];
+                if (!replacement || replacement === team[slot]) return;
+                order[other] = replacement;
+            }
+            if (game.eliteTeam(order).length === team.length) return order;
+        }
+        for (const [form, uid] of megas) {
+            const order = swapMega(lead, form, uid);
+            if (order) addTeam(order);
+        }
         const bench = new Set([...specialists, ...suggested.map(row => row.uid), ...pool]);
         const limit = teams.size + 24;
         for (const uid of bench) {
@@ -2432,14 +2458,20 @@
         }
         screen();
         const shortlist = tested.sort(compare).slice(0, 10);
+        const megaTeams = tested.filter(row => row.team.some(isMega)).slice(0, 3);
+        for (const row of megaTeams) if (!shortlist.includes(row)) shortlist.push(row);
         const finalists = shortlist.map(({team}, index) => {
             self.postMessage({progress: `正在复试第 ${index + 1}/${shortlist.length} 队…`});
             return evaluate(team, 20, 140);
         }).sort(compare).filter(row => row.team !== lead).slice(0, 2);
         finalists.unshift(baseline);
+        if (megaTeams.length && !finalists.some(row => row.team.some(isMega))) finalists.push(megaTeams[0]);
         const results = finalists.map(({team}, index) => {
             self.postMessage({progress: `正在决选第 ${index + 1}/${finalists.length} 队…`});
-            const result = evaluate(team, 100, 200);
+            return describe(evaluate(team, 100, 200));
+        });
+        function describe(result) {
+            const team = result.team;
             result.uids = [...team];
             result.team = team.map(uid => {
                 const mon = roster.get(uid);
@@ -2449,14 +2481,23 @@
                 return `${name(mon.id)}${nickname}${mon.shiny ? ' ✦' : ''} Lv.${mon.level}${rank ? ' · ' + rank + '阶' : ''}${participation}`;
             });
             return result;
-        });
+        }
         const best = results.sort(compare)[0];
         // Use fresh rolls for the displayed estimate to avoid selection bias.
         self.postMessage({progress: '正在用 80 场独立试打验证推荐阵容…'});
         const check = evaluate(best.uids, 80, 400);
         Object.assign(best, {wins: check.wins, trials: check.trials, remaining: check.remaining, steps: check.steps});
         const numbers = Object.fromEntries(save.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
-        return {best, numbers, tested: tested.length, label: current.label};
+        const alternatives = [];
+        for (const [form, uid] of megas) {
+            const order = swapMega(best.uids, form, uid);
+            if (!order) continue;
+            self.postMessage({progress: '正在对比' + name(form) + '…'});
+            const alt = describe(evaluate(order, 80, 400));
+            alt.form = name(form);
+            alternatives.push(alt);
+        }
+        return {best, alternatives, megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
     function applyEliteTeam(picker, {best, numbers}) {
@@ -2566,6 +2607,29 @@
         const apply = element('button', '一键配队', 'btn small gold');
         apply.type = 'button';
         apply.hidden = !inline;
+        const variants = element('select');
+        variants.hidden = true;
+        variants.style.maxWidth = '100%';
+        variants.setAttribute('aria-label', '推荐队伍与 Mega 换位对比');
+        const rate = row => `胜率 ${+(100 * row.wins / row.trials).toFixed(2)}%（试打胜场 ${row.wins}/${row.trials}）`;
+        function summary(data) {
+            const row = data.best;
+            return rate(row) + ' · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
+                (row.wins ? '' : ' · 首领平均剩余 ' + (row.remaining * 100).toFixed(1) + '% 血量') +
+                ' · ' + row.team.join(' → ');
+        }
+        function setVariants(data) {
+            variants.replaceChildren(new Option('推荐 · ' + rate(data.best), '0'),
+                ...data.alternatives.map((row, i) => new Option(row.form + ' · ' + rate(row), String(i + 1))));
+            variants.hidden = !data.alternatives.length;
+        }
+        variants.addEventListener('change', () => {
+            if (!recommendation) return;
+            const data = recommendation.original;
+            recommendation = {...recommendation, data: {...data, best: data.alternatives[+variants.value - 1] || data.best}};
+            output.textContent = summary(recommendation.data);
+            output.scrollTop = 0;
+        });
         const matches = (a, b) => a && b && a.id === b.id && a.tier === b.tier;
         const fresh = preview => preview && Date.now() - preview.at < 5 * 60000;
         let recommendation;
@@ -2573,12 +2637,14 @@
             run.hidden = false;
             run.className = 'btn small primary';
             output.style.cssText = 'flex:1 1 160px;line-height:1.4;overflow-wrap:anywhere;max-height:6em;overflow:auto';
-            view.append(run, apply, output);
+            view.append(run, apply, variants, output);
             if (matches(inline, elitePreview) && fresh(elitePreview)) {
                 recommendation = elitePreview;
-                output.textContent = '已载入推荐阵容 · ' + recommendation.data.label;
+                setVariants(recommendation.original);
+                variants.selectedIndex = recommendation.original.alternatives.indexOf(recommendation.data.best) + 1;
+                output.textContent = '已载入推荐阵容 · ' + summary(recommendation.data);
             } else output.textContent = '一键配队会模拟并上阵，不会开始挑战。';
-        } else view.append(read, select, run, apply, output);
+        } else view.append(read, select, run, apply, variants, output);
         function equip(preview) {
             const current = openElitePicker;
             if (!matches(preview, current) || !current.picker.matches('#evt-pick.open')) {
@@ -2587,7 +2653,8 @@
             }
             try {
                 applyEliteTeam(current.picker, preview.data);
-                output.textContent = '已按推荐顺序上阵 · ' + preview.data.label;
+                output.textContent = '已按推荐顺序上阵 · ' + summary(preview.data);
+                output.scrollTop = 0;
             } catch (error) { output.textContent = error.message; }
         }
         apply.addEventListener('click', () => {
@@ -2601,10 +2668,12 @@
             const {id, tier} = recommendation;
             const trigger = document.querySelector(`[data-lz-team="${id}"][data-lz-tier="${tier}"]:not([data-lz-chroma]):not(:disabled)`);
             if (!trigger || !trigger.getClientRects().length || document.querySelector('#evt-pick.open')) {
-                output.textContent = recommendation.data.label + ' · 请收起插件，进入该精英挑战，点队伍头像，再点「一键配队」。5 分钟内无需重复模拟。';
+                elitePreview = recommendation;
+                output.textContent = rate(recommendation.data.best) + ' · ' + recommendation.data.label + ' · 请收起插件，进入该精英挑战，点队伍头像，再点「一键配队」。5 分钟内无需重复模拟。';
                 return;
             }
             const preview = recommendation;
+            elitePreview = preview;
             trigger.click();
             setTimeout(() => { if (preview === recommendation) equip(preview); }, 0);
         });
@@ -2631,15 +2700,15 @@
                 return;
             }
             const {best, tested, label} = data;
+            setVariants(data);
             if (inline) {
-                const summary = best.wins ? `试打胜场 ${best.wins}/${best.trials}` :
-                    `未通关，平均剩余 ${(best.remaining * 100).toFixed(1)}% 血量`;
-                output.textContent = `${label} · ${summary} · ${best.team.join(' → ')}`;
+                output.textContent = summary(data);
+                output.scrollTop = 0;
                 apply.hidden = false;
                 return;
             }
             output.replaceChildren(element('p', label));
-            field(output, '独立试打胜率　', `${best.wins}/${best.trials}（${Math.round(best.wins * 100 / best.trials)}%）`);
+            output.append(element('p', rate(best) + ' · 已试 ' + data.megaCount + ' 种 Mega'));
             if (!best.wins) field(output, '未通关 · 首领平均剩余血量　', (best.remaining * 100).toFixed(1) + '%');
             const list = element('ol');
             list.append(...best.team.map(text => element('li', text)));
@@ -2650,6 +2719,7 @@
             const job = {controller: new AbortController()};
             active = job;
             recommendation = null;
+            variants.hidden = true;
             read.disabled = select.disabled = true;
             run.hidden = false;
             run.textContent = '停止模拟';
@@ -2696,7 +2766,7 @@
                     try {
                         show(data);
                         if (data.best && target) {
-                            recommendation = elitePreview = {id: target.id, tier: target.tier, at: Date.now(), data};
+                            recommendation = elitePreview = {id: target.id, tier: target.tier, at: Date.now(), data, original: data};
                             if (autoEquip) equip(recommendation);
                         }
                     } catch (error) { output.textContent = error.message; }
@@ -2708,7 +2778,7 @@
         read.addEventListener('click', () => start());
         select.addEventListener('change', () => {
             recommendation = null;
-            apply.hidden = true;
+            variants.hidden = apply.hidden = true;
             output.replaceChildren();
         });
         run.addEventListener('click', () => {
