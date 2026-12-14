@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.97
+// @version      1.2.98
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2200,7 +2200,7 @@
 
         const byDepth = (left, right) => right.median - left.median || right.mean - left.mean || right.low - left.low;
 
-        self.onmessage = async ({data: {raw, now, names}}) => {
+        self.onmessage = async ({data: {raw, now, names, helper, ports = []}}) => {
             try {
                 const snapshot = JSON.parse(raw);
                 const collection = snapshot?.fmt === 2 ? snapshot.mz?.m : snapshot?.mons;
@@ -2232,6 +2232,41 @@
                 if (!ready.length) throw Error('本机存档还没有生成空槽主题。等游戏显示主题并保存后再读取。');
                 const available = game.S.mons.filter(mon => game.DEX[mon?.id] && mon.uid && !ug.why(mon));
                 if (available.length < 3) throw Error('今天还能派遣的宝可梦不足三只。');
+                // Underground battles do not change story progress. Cache caps only
+                // inside this disposable engine and invalidate on badge changes.
+                for (const key of ['levelCap', 'regionCap']) {
+                    const story = a.STORY;
+                    const native = story?.[key];
+                    if (!native || Object.isFrozen(story)) continue;
+                    const caps = new WeakMap();
+                    story[key] = function (adv, region) {
+                        if (!adv) return native.call(this, adv, region);
+                        let row = caps.get(adv);
+                        if (!row || row.unlocked !== adv.unlocked || row.badges !== adv.badges || row.count !== adv.badges?.length) {
+                            row = {unlocked: adv.unlocked, badges: adv.badges, count: adv.badges?.length, values: new Map()};
+                            caps.set(adv, row);
+                        }
+                        if (!row.values.has(region)) row.values.set(region, native.call(this, adv, region));
+                        return row.values.get(region);
+                    };
+                }
+                async function simulate(team, theme, from, trial) {
+                    const seed = `preview:${game.S.under?.n ?? 0}:${trial}`;
+                    const result = await ug.simulate(team, theme, from, seed);
+                    if (result.steps > 200000 && !result.floors) throw Error('战斗模拟超出限制。');
+                    return result.floors >= from ? result.floors : 0;
+                }
+                if (helper) {
+                    const roster = new Map(available.map(mon => [mon.uid, mon]));
+                    helper.onmessage = async ({data: {uids, key, from, trial}}) => {
+                        try {
+                            const theme = ready.find(row => row.theme.key === key).theme;
+                            const floor = await simulate(uids.map(uid => roster.get(uid)), theme, from, trial);
+                            helper.postMessage({floor});
+                        } catch (error) { helper.postMessage({error: error.message}); }
+                    };
+                    return;
+                }
                 const starts = ug.starts();
                 const results = [];
                 const describeTeam = team => team.map(mon => ({
@@ -2248,18 +2283,24 @@
                         results.push({bay, theme: theme.key});
                         continue;
                     }
-                    async function simulate(team, from, trial) {
-                        // Use the native, separate route and combat streams with paired sample seeds.
-                        const seed = `preview:${game.S.under?.n ?? 0}:${trial}`;
-                        const result = await ug.simulate(team, theme, from, seed);
-                        if (result.steps > 200000 && !result.floors) throw Error('战斗模拟超出限制。');
-                        return result.floors >= from ? result.floors : 0;
-                    }
+                    // Each engine runs one battle at a time. Index results by seed,
+                    // so timing cannot change sample order or team comparisons.
                     async function evaluate(candidate, start, count) {
-                        const floors = [];
-                        for (let i = 0; i < count; i++) {
-                            floors.push(await simulate(candidate.team, candidate.from, start + i));
+                        const floors = new Array(count);
+                        const {team, from} = candidate;
+                        const uids = team.map(mon => mon.uid);
+                        let next = 0;
+                        async function work(port) {
+                            while (next < count) {
+                                const i = next++;
+                                const trial = start + i;
+                                floors[i] = port ? await new Promise((resolve, reject) => {
+                                    port.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.floor);
+                                    port.postMessage({uids, key: theme.key, from, trial});
+                                }) : await simulate(team, theme, from, trial);
+                            }
                         }
+                        await Promise.all([null, ...ports].map(work));
                         return {...candidate, ...summarize(floors)};
                     }
                     const candidates = [];
@@ -2821,6 +2862,7 @@
             if (running !== run) return;
             run.controller.abort();
             run.worker?.terminate();
+            for (const helper of run.helpers || []) helper.terminate();
             if (run.url) URL.revokeObjectURL(run.url);
             running = null;
             button.textContent = label;
@@ -2899,7 +2941,28 @@
                     }
                     finish(run);
                 };
-                run.worker.postMessage({raw, now, names});
+                const ports = [];
+                run.helpers = [];
+                const cores = navigator.hardwareConcurrency || 2;
+                const count = typeof MessageChannel === 'undefined' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0;
+                for (let i = 0; i < count; i++) {
+                    const {port1, port2} = new MessageChannel();
+                    let worker;
+                    try {
+                        worker = new Worker(run.url);
+                        worker.onerror = run.worker.onerror;
+                        worker.onmessage = run.worker.onmessage;
+                        worker.postMessage({raw, now, helper: port2}, [port2]);
+                        run.helpers.push(worker);
+                        ports.push(port1);
+                    } catch {
+                        worker?.terminate();
+                        port1.close();
+                        port2.close();
+                        break;
+                    }
+                }
+                run.worker.postMessage({raw, now, names, ports}, ports);
             } catch (error) {
                 if (running !== run) return;
                 output.replaceChildren(element('p', error.message, 'notice'));
