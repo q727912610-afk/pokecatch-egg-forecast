@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.111
+// @version      1.2.112
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2256,8 +2256,8 @@
                 const {ready, unknown, openSlots} = themeSlots(ug, a.CONFIG.UNDERGROUND, game.S.under);
                 if (openSlots === 0) throw Error('当前没有空闲的探险槽位。');
                 if (!ready.length) throw Error('本机存档还没有生成空槽主题。等游戏显示主题并保存后再读取。');
-                const available = game.S.mons.filter(mon => game.DEX[mon?.id] && mon.uid && !ug.why(mon));
-                if (available.length < 3) throw Error('今天还能派遣的宝可梦不足三只。');
+                const available = game.S.mons.filter(mon => mon?.level === 100 && game.DEX[mon.id] && mon.uid && !ug.why(mon));
+                if (available.length < 3) throw Error(`今天可派遣的 100 级宝可梦只有 ${available.length} 只，至少需要 3 只。`);
                 // Underground battles do not change story progress. Cache caps only
                 // inside this disposable engine and invalidate on badge changes.
                 for (const key of ['levelCap', 'regionCap']) {
@@ -2881,7 +2881,7 @@
         button.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        output.append(element('p', '出发前比较所有可用主题，推荐队伍和起始层。', 'muted'));
+        output.append(element('p', '仅用 100 级宝可梦比较所有可用主题，推荐队伍和起始层。', 'muted'));
         view.append(button, output);
         let running = null;
 
@@ -2963,7 +2963,7 @@
                             if (item.team) comparison.append(element('p', members(item), 'muted'));
                         }
                         output.append(comparison);
-                        output.append(element('p', `从 ${available} 只可派遣宝可梦中筛选，按独立试跑 ${best.trials} 次的中位层数推荐。联网出发时由服务器提供随机种子，实际层数会波动。`, 'muted'));
+                        output.append(element('p', `从 ${available} 只可派遣的 100 级宝可梦中筛选，按独立试跑 ${best.trials} 次的中位层数推荐。联网出发时由服务器提供随机种子，实际层数会波动。`, 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                     }
                     finish(run);
@@ -3114,18 +3114,31 @@
                 stats.includes(key) && key !== taste.h && taste.up[key] > 0 && taste.up[key] <= 25.000001);
         }
         function updateTaste(card, uid) {
-            const state = tastes.get(uid);
+            const taste = tastes.get(uid);
+            const state = typeof taste === 'object' ? 'known' : taste;
             const badge = card.querySelector(':scope > .pc-taste-badge');
             if (!state) {
                 badge?.remove();
                 return;
             }
-            if (badge?.dataset.state === state) return;
+            const key = state === 'known' ? JSON.stringify([taste.up, taste.h]) : state;
+            if (badge?.dataset.key === key) return;
             const marker = badge || element('span', '', 'pc-taste-badge');
             marker.dataset.state = state;
-            marker.textContent = state === 'known' ? '味✓' : state === 'locked' ? '味锁' : '味?';
-            marker.title = state === 'known' ? '口味已解锁' :
-                state === 'locked' ? '口味功能未开放，需解锁合众地区' : '口味未解锁';
+            marker.dataset.key = key;
+            if (state === 'known') {
+                const labels = {atk: '攻击', def: '防御', spa: '特攻', spd: '特防', spe: '速度'};
+                const ups = stats.filter(k => taste.up[k] > 0).sort((a,b) => taste.up[b] - taste.up[a]);
+                // A raw taste level of 25 corresponds to the 20% cap.
+                const full = k => taste.up[k] >= 25;
+                const parts = ups.map(k => element('span', labels[k] + '+', full(k) ? 'full' : 'raising'));
+                parts.push(element('span', labels[taste.h] + '-', ups.every(full) ? 'full' : 'raising'));
+                marker.replaceChildren(...parts);
+                marker.title = '口味已解锁 · ' + marker.textContent;
+            } else {
+                marker.textContent = state === 'locked' ? '味锁' : '味?';
+                marker.title = state === 'locked' ? '口味功能未开放，需解锁合众地区' : '口味未解锁';
+            }
             marker.setAttribute('aria-label', marker.title);
             if (!badge) card.append(marker);
         }
@@ -3157,7 +3170,7 @@
                 const packed = Array.isArray(mon);
                 const data = packed ? mon[7] : mon;
                 const uid = data?.uid ?? mon?.[0];
-                if (uid) tastes.set(uid, locked ? 'locked' : hasTaste(data?.taste) ? 'known' : 'unknown');
+                if (uid) tastes.set(uid, locked ? 'locked' : hasTaste(data?.taste) ? data.taste : 'unknown');
             }
         }
 
@@ -3165,7 +3178,11 @@
             .pc-taste-badge { position:absolute; left:1px; bottom:24%; z-index:3; pointer-events:none;
                 font:700 10px/1.2 system-ui,sans-serif; padding:1px 2px; border-radius:3px;
                 white-space:nowrap; color:#ffdf94; background:#452e10ed; }
-            .pc-taste-badge[data-state="known"] { color:#acffdb; background:#063c32ed; }
+            .pc-taste-badge[data-state="known"] { left:50%; top:50%; bottom:auto; transform:translate(-50%,-50%);
+                display:flex; flex-wrap:wrap; justify-content:center; width:max-content; max-width:100%; box-sizing:border-box;
+                background:#111520df; text-shadow:0 1px 1px #000; }
+            .pc-taste-badge > .raising { color:#ff6969; }
+            .pc-taste-badge > .full { color:#ffdf42; }
             .pc-taste-badge[data-state="locked"] { color:#ebeef5; background:#343948ed; }
             @media (max-width:640px) { .pc-taste-badge { font-size:8px; } }
             .pc-under-badge { position:absolute; left:50%; top:1px; transform:translateX(-50%);
@@ -3698,7 +3715,7 @@
         start.type = 'button';
         start.disabled = true;
         toolbar.append(method, todayLabel, wildTime, reread);
-        const queueTitle = element('p', '刷石队列 · 刷齐所选路线可掉落的普通和异色石后切换', 'muted');
+        const queueTitle = element('p', '刷石队列 · 选择普通或异色加入，取得指定版本后切换', 'muted');
         const queueList = element('ol', undefined, 'roamer-queue');
         const queueControls = element('div', undefined, 'toolbar');
         queueControls.append(start, stop);
@@ -3754,8 +3771,7 @@
             queueList.replaceChildren();
             queue.forEach((task, index) => {
                 const current = farm?.task === task;
-                const variants = task.stone.missing.map(v => v === 's' ? '异色' : '普通').join('、');
-                const row = element('li', `${task.stone.name}进化石 · ${task.label} · 还缺${variants}${current ? ' · 正在刷' : ''}`);
+                const row = element('li', `${task.stone.name}进化石 · ${version(task.variant)} · ${task.label}${current ? ' · 正在刷' : ''}`);
                 const up = element('button', '上移');
                 up.type = 'button';
                 up.disabled = index === 0 || current || queue[index - 1] === farm?.task;
@@ -3774,16 +3790,15 @@
                 queueList.append(row);
             });
         }
-        function addToQueue(stone, route, [chapter, label, areas, when]) {
-            const idx = queue.findIndex(task => task.stone.key === stone.key);
+        const version = variant => variant === 's' ? '异色' : '普通';
+        function addToQueue(stone, route, [chapter, label, areas, when], variant) {
+            const idx = queue.findIndex(task => task.stone.key === stone.key && task.variant === variant);
             if (idx >= 0 && queue[idx] === farm?.task) return;
-            // The normal Lucarionite is a story reward, not a raid drop.
-            const missing = route.kind === 'boss' && stone.key === 'lucarionite' ? ['s'] : [...stone.missing];
-            const task = {stone: {...stone, missing}, chapter, label, areas, when, kind: route.kind, waitUntil: 0};
+            const task = {stone, variant, chapter, label, areas, when, kind: route.kind, waitUntil: 0};
             if (idx < 0) queue.push(task);
             else queue[idx] = task;
             renderQueue();
-            if (!running()) status.textContent = `第 ${idx < 0 ? queue.length : idx + 1} 项 · ${stone.name}进化石`;
+            if (!running()) status.textContent = `第 ${idx < 0 ? queue.length : idx + 1} 项 · ${version(variant)}${stone.name}进化石`;
         }
         function taskWait(task, save, now) {
             if (task.kind === 'boss') {
@@ -3796,9 +3811,8 @@
         }
         function selectNext(save, now) {
             for (let i = queue.length - 1; i >= 0; i--) {
-                const {stone} = queue[i];
-                stone.missing = stone.missing.filter(variant => !hasMegaStone(save, stone.key, variant));
-                if (!stone.missing.length) queue.splice(i, 1);
+                const {stone, variant} = queue[i];
+                if (hasMegaStone(save, stone.key, variant)) queue.splice(i, 1);
             }
             if (!queue.length) {
                 finish('刷石队列已完成。');
@@ -3838,7 +3852,7 @@
             status.textContent = message + '准备切换下一项。';
         }
         function farmStatus(text) {
-            const message = `${farm.stone.name}进化石 · ${text}`;
+            const message = `${version(farm.variant)}${farm.stone.name}进化石 · ${text}`;
             if (status.textContent !== message) status.textContent = message;
         }
         function tickFarm() {
@@ -3866,14 +3880,8 @@
             }
             const isBoss = kind === 'boss';
             const inBoss = isBoss && state.zone?.mch === stone.key;
-            const remaining = stone.missing.filter(variant => !hasMegaStone(save, stone.key, variant));
-            if (remaining.length && remaining.length < stone.missing.length) {
-                stone.missing = remaining;
-                renderQueue();
-                display();
-                farmStatus(remaining[0] === 's' ? '普通石已取得，继续刷异色石' : '异色石已取得，继续刷普通石');
-            }
-            const obtainedMessage = remaining.length ? '' : `${stone.name}进化石已刷齐（所选路线）。`;
+            const obtainedMessage = hasMegaStone(save, stone.key, farm.variant)
+                ? `已取得${version(farm.variant)}${stone.name}进化石。` : '';
             if ((obtainedMessage || farm.stopMessage) && !inBoss) {
                 completeFarm(obtainedMessage);
                 return;
@@ -4082,12 +4090,15 @@
                         button.addEventListener('click', () => go(route, chapter));
                         destinations.append(button);
                         if (route.kind === 'wild' || route.kind === 'boss' || route.kind === 'spot') {
-                            const labels = {wild: '加入队列 · ' + label, boss: '首领加入队列', spot: '问号加入队列'};
-                            const auto = element('button', labels[route.kind]);
-                            auto.type = 'button';
-                            auto.disabled = button.disabled;
-                            auto.addEventListener('click', () => addToQueue(stone, route, destination));
-                            destinations.append(auto);
+                            for (const variant of stone.missing) {
+                                if (route.kind === 'boss' && stone.key === 'lucarionite' && variant === 'g') continue;
+                                const auto = element('button', '加入队列 · ' + version(variant) +
+                                    (route.chapters.length > 1 ? ' · ' + label : ''));
+                                auto.type = 'button';
+                                auto.disabled = button.disabled;
+                                auto.addEventListener('click', () => addToQueue(stone, route, destination, variant));
+                                destinations.append(auto);
+                            }
                         }
                     }
                     if (route.finished) card.append(element('p', '存档记录该剧情赠礼已领取。', 'muted'));
