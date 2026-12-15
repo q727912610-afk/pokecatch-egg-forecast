@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.108
+// @version      1.2.109
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -3141,14 +3141,12 @@
             marker.setAttribute('aria-label', marker.title);
             card.append(marker);
         }
-        const day = 86400000;
-        let lastRaw, arrivals = new Map(), tradeState = null;
+        let lastRaw;
 
-        function readArrivals() {
+        function readBadges() {
             const raw = localStorage.getItem(SAVE_KEY);
             if (raw === lastRaw) return;
             lastRaw = raw;
-            arrivals = new Map();
             tastes.clear();
             underground = eventTeams = null;
             const save = JSON.parse(raw);
@@ -3160,36 +3158,9 @@
                 const data = packed ? mon[7] : mon;
                 const uid = data?.uid ?? mon?.[0];
                 if (uid) tastes.set(uid, locked ? 'locked' : hasTaste(data?.taste) ? 'known' : 'unknown');
-                if (!data?.shiny) continue;
-                let at = data.caughtAt;
-                if (at == null && packed && /^[0-9a-z]{8}/.test(uid) &&
-                    Number.isSafeInteger(mon[6]) && Math.abs(mon[6]) < 1e15) {
-                    at = parseInt(uid.slice(0, 8), 36) + mon[6];
-                }
-                if (typeof uid === 'string') arrivals.set(uid, Number(at) || 0);
             }
         }
 
-        // Read only the game's own trade-state response when it requests one.
-        const originalFetch = window.fetch;
-        if (originalFetch) {
-            let generation = 0;
-            window.fetch = function (input, ...options) {
-                const result = originalFetch.call(this, input, ...options);
-                if (/\/rest\/v1\/rpc\/trade_me(?:[?#]|$)/.test(String(input?.url ?? input))) {
-                    const request = ++generation;
-                    result.then(reply => reply.ok ? reply.clone().json() : null).then(state => {
-                        if (request !== generation) return;
-                        tradeState = Array.isArray(state?.rules) ? {
-                            wait: new Map(state.wait ?? []), known: new Set(state.known ?? []),
-                            young: state.rules.includes('young'), at: Date.now()
-                        } : null;
-                        refresh();
-                    }).catch(() => {});
-                }
-                return result;
-            };
-        }
         document.head.append(element('style', `
             .pc-taste-badge { position:absolute; left:1px; bottom:24%; z-index:3; pointer-events:none;
                 font:700 10px/1.2 system-ui,sans-serif; padding:1px 2px; border-radius:3px;
@@ -3200,16 +3171,7 @@
             .pc-under-badge { position:absolute; left:50%; top:1px; transform:translateX(-50%);
                 z-index:4; pointer-events:none; padding:1px 2px; color:#fff1be; background:#583a13ed;
                 border-radius:3px; font:700 10px/1.2 system-ui,sans-serif; white-space:nowrap; }
-            .pc-cell:has(.pc-trade-badge) > .pc-under-badge, .slot:has(.pc-trade-badge) > .pc-under-badge { top:15px; }
             @media (max-width:640px) { .pc-under-badge { font-size:8px; } }
-            .pc-trade-badge { position:absolute; inset:1px 0 auto; z-index:2; pointer-events:none;
-                text-align:center; container-type:inline-size; }
-            .pc-trade-badge > span { display:block; margin:auto; width:max-content; max-width:100%;
-                white-space:nowrap; color:#ffdf94; background:#211c15e8; border-radius:3px;
-                font:700 9px/1.3 system-ui,sans-serif; font-size:clamp(7px,14cqi,11px); }
-            .pc-trade-badge .compact { display:none; }
-            @container (max-width:56px) { .pc-trade-badge .long { display:none; }
-                .pc-trade-badge .compact { display:block; } }
         `));
         function refresh() {
             if (document.hidden) return;
@@ -3218,46 +3180,20 @@
             if (!cards.length && !slots.length) return;
             let used;
             try {
-                readArrivals();
+                readBadges();
                 const {year, month, day} = parisDateParts(undergroundNow());
                 if (underground?.day === `${year}-${month}-${day}`) used = underground.used;
-            } catch { arrivals.clear(); }
+            } catch { tastes.clear(); }
             for (const slot of slots) {
                 const [bay, index] = slot.dataset.ugSlot.split('.');
                 const uid = eventTeams?.['under:' + bay]?.[index];
                 updateParticipation(slot, uid, used);
                 updateTaste(slot, uid);
             }
-            const now = Date.now();
             for (const card of cards) {
                 const uid = card.dataset.uid;
                 updateParticipation(card, uid, used);
                 updateTaste(card, uid);
-                const arrival = arrivals.get(uid);
-                const confirmed = tradeState?.wait.get(uid);
-                const fresh = tradeState && now - tradeState.at < 60000;
-                const estimate = confirmed == null && arrival > 0 &&
-                    !tradeState?.known.has(uid) && (!fresh || tradeState.young);
-                const until = confirmed ?? (estimate ? arrival + day : 0);
-                let badge = card.querySelector('.pc-trade-badge');
-                if (arrival === undefined || !(until > now)) {
-                    badge?.remove();
-                    continue;
-                }
-                const minutes = Math.ceil((until - now) / 60000);
-                const key = uid + ':' + minutes + ':' + estimate;
-                if (badge?.dataset.label === key) continue;
-                const h = Math.floor(minutes / 60), m = minutes % 60;
-                const prefix = estimate ? '约' : '';
-                const time = (h ? h + '时' : '') + m + '分';
-                if (!badge) {
-                    badge = element('span', undefined, 'pc-trade-badge');
-                    card.append(badge);
-                }
-                badge.dataset.label = key;
-                badge.setAttribute('aria-label', '距离交换还剩' + prefix + time);
-                badge.replaceChildren(element('span', '交换 ' + prefix + time, 'long'),
-                    element('span', '交换' + prefix + h + ':' + String(m).padStart(2, '0'), 'compact'));
             }
         }
         function tick() {
@@ -3485,6 +3421,11 @@
         return (isSpecialNight(save, at) ? '夜晚 ' : '白天 ') + MEGA_WINDOW_FORMAT.format(at);
     }
 
+    const PRE_PITY_RAIDS = new Set(['04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405']);
+    const EARLY_PITY_RAIDS = new Set(['9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35']);
+    const raidPity = build => MEGA_REBALANCE_BUILDS.has(build) && !PRE_PITY_RAIDS.has(build);
+    const spotPity = build => raidPity(build) && !EARLY_PITY_RAIDS.has(build) && build !== '4c6da440b5';
+    const chanceLabel = rate => Math.round(rate * 1000) / 10 + '%';
     function megaRaidDropRate(key, build) {
         if (key === 'lucarionite') return 1;
         return MEGA_REBALANCE_BUILDS.has(build) ? .03 : .05;
@@ -3498,26 +3439,41 @@
     function megaRaidProgress(save, key, build) {
         const wins = megaRaidWins(save, key);
         if (wins === null) return '无法读取该首领的累计胜场。';
-        const tally = `累计胜利 ${wins} 场`;
+        let tally = `累计胜利 ${wins} 场`;
         const missing = (key === 'lucarionite' ? ['s'] : ['g', 's']).filter(variant => !hasMegaStone(save, key, variant));
         if (!missing.length) return tally + ' · 可掉落的进化石已获得';
+        const boosted = raidPity(build) && key !== 'lucarionite';
+        const saved = save.mega?.dry?.[key];
+        const dry = {g: saved?.n ?? wins, s: saved?.s ?? Math.floor(wins * .1)};
+        const chance = variant => {
+            const base = megaRaidDropRate(key, build);
+            if (!boosted) return base;
+            const shiny = variant === 's';
+            const step = EARLY_PITY_RAIDS.has(build) ? (shiny ? .1 : .02) : .01;
+            return Math.min(1, base + Math.max(0, dry[variant] + 1 - (shiny ? 5 : 30)) * step);
+        };
+        if (boosted) tally += ' · ' + missing.map(v =>
+            (v === 's' ? '异色' : '普通') + `累计 ${dry[v]} 胜未掉落，下次同色胜利掉率 ${chanceLabel(chance(v))}`).join(' · ');
         const {id, since} = save.trainer ?? {};
         if (!isSeedPart(since) || !isSeedPart(id) || !isCounter(wins + MEGA_RAID_SCAN_LIMIT)) {
             return tally + ' · 存档信息不足，无法预测掉落';
         }
-        const rate = megaRaidDropRate(key, build);
+        let forceShiny = boosted && hasMegaStone(save, key, 'g');
+        if (forceShiny) tally += ' · 后续固定异色';
         const seed = `${since}:${id}|mraid:${key}|`;
         const battle = save.adv?.battle;
         const currentEnemy = battle?.megaRaid === key ? battle.enemies?.[0] : null;
         const next = new Map();
         for (let offset = 0; offset < MEGA_RAID_SCAN_LIMIT && next.size < missing.length; offset++) {
             const rollKey = seed + (wins + offset) + '|';
-            const shiny = key === 'lucarionite' ||
+            const shiny = key === 'lucarionite' || (forceShiny && !(offset === 0 && currentEnemy)) ||
                 (offset === 0 && currentEnemy ? Boolean(currentEnemy.shiny) : hashRoll(rollKey + '0') < .1);
             const variant = shiny ? 's' : 'g';
-            if (missing.includes(variant) && !next.has(variant) && hashRoll(rollKey + '1') < rate) {
+            if (!missing.includes(variant) || next.has(variant)) continue;
+            if (hashRoll(rollKey + '1') < chance(variant)) {
                 next.set(variant, offset + 1);
-            }
+                if (boosted && variant === 'g') forceShiny = true;
+            } else dry[variant]++;
         }
         const forecast = missing.map(variant => {
             const label = variant === 's' ? '异色' : '普通';
@@ -3602,12 +3558,20 @@
             return [...parts, '存档信息不足，无法预测掉落'].join(' · ');
         }
         const rate = spot ? MEGA_SPOT_RATE : megaWildDropRate(key, build);
+        const rising = spot && spotPity(build);
+        let dry = save.mega?.qd?.[key] ?? (pending || target.length < 2 ? 0 : count);
+        const chance = () => rising ? Math.min(1, rate + Math.max(0, dry + 1 - 30) * .005) : rate;
+        if (rising) parts.push(`连续未出 ${dry} 次 · 下次判定 ${chanceLabel(chance())}`);
         const seed = `${since}:${id}|${spot ? 'spot' : 'gem'}:${group}|`;
         const colorDraw = spot ? '1' : '2';
         const next = new Map();
         for (let offset = 0; offset < MEGA_DROP_SCAN_LIMIT && candidates.has(key); offset++) {
             const rollKey = seed + (count + offset) + '|';
-            if (hashRoll(rollKey + '0') >= rate) continue;
+            if (hashRoll(rollKey + '0') >= chance()) {
+                dry++;
+                continue;
+            }
+            dry = 0;
             const eligible = [...candidates.keys()];
             const stone = eligible[Math.floor(hashRoll(rollKey + '1') * eligible.length)];
             const remaining = candidates.get(stone);
@@ -3662,13 +3626,13 @@
             const queued = queuedMegaSpot(save, key);
             const text = queued && missing.includes(queued)
                 ? `${spot.place}已有${variantName(queued)}进化石待拾取`
-                : `队伍带${spot.team}${spot.when ? ' · ' + MEGA_SPOT_CONDITIONS[spot.when] : ''} · 在${spot.place}触发问号 · 每次判定 1%，两次判定至少隔 15 场战斗`;
+                : `队伍带${spot.team}${spot.when ? ' · ' + MEGA_SPOT_CONDITIONS[spot.when] : ''} · 在${spot.place}触发问号 · 基础概率 1%，两次判定至少隔 15 场战斗`;
             routes.push({kind: 'spot', text, chapters: [[spot.chapter, spot.place]]});
         }
         const boss = MEGA_BOSSES[key];
         if (boss && (key !== 'lucarionite' || missing.includes('s'))) {
             const text = key === 'lucarionite' ? '异色版 · 击败可尔妮的异色超级路卡利欧，必掉'
-                : `在${boss[2]}且首领出现时挑战 · 胜利后 ${megaRaidDropRate(key, build) * 100}% 掉落与首领同色的石头`;
+                : `在${boss[2]}且首领出现时挑战 · 胜利后同色石基础掉率 ${megaRaidDropRate(key, build) * 100}%`;
             routes.push({kind: 'boss', text, chapters: [[boss[0], boss[1]]]});
         }
         if (key === 'lucarionite' && missing.includes('g')) {
