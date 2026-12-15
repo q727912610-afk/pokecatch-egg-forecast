@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.114
+// @version      1.3.1
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -4733,6 +4733,106 @@
         return {count, denominator, complete, boosted, hits, currentShiny};
     }
 
+    function slotBudget({seed, money, counts}, progress) {
+        const units = Math.floor(money / 2500);
+        const rows = [];
+        const total = 3 * SLOT_MULTIPLIERS.reduce((n, bet) => n + Math.floor(units / bet), 0);
+        let done = 0;
+        for (const lines of [1, 3, 5]) {
+            // All fallback spins start at this line setting's original ×1 counter.
+            const prefix = [0];
+            for (const bet of SLOT_MULTIPLIERS) {
+                const spins = Math.floor(units / bet);
+                if (!spins) continue;
+                const key = bet + 'x' + SLOT_LINE_SETTINGS[lines];
+                const start = Number(counts[key] ?? 0);
+                if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(start + spins))
+                    throw Error('无法读取 ×' + bet + ' 的转数。');
+                let primary = 0;
+                for (let i = 0; i < spins; i++) {
+                    primary += predictSlotSpin(seed, bet, lines, start + i).coins;
+                    if (bet === 1 && i < 249) prefix.push(primary);
+                    if (++done % 50000 === 0) progress(Math.floor(done * 100 / total));
+                }
+                const extra = units % bet;
+                const coins = primary + prefix[extra];
+                rows.push({lines, bet, spins, primary, extra, coins});
+            }
+        }
+        return rows.sort((a, b) => b.coins - a.coins || (a.spins + a.extra) - (b.spins + b.extra));
+    }
+
+    function mountSlotBudget(slots) {
+        const button = element('button', '按现有金币推荐倍率');
+        button.type = 'button';
+        const output = element('div', undefined, 'output');
+        slots.append(button, output);
+        let worker;
+        function finish() {
+            worker?.terminate();
+            worker = null;
+            button.textContent = '按现有金币推荐倍率';
+        }
+        const fmt = n => n.toLocaleString('zh-CN');
+        const plan = row => `×${row.bet} 转 ${fmt(row.spins)} 次` + (row.extra ? `，再 ×1 转 ${row.extra} 次` : '');
+        button.addEventListener('click', () => {
+            if (worker) {
+                finish();
+                output.textContent = '已停止计算。';
+                return;
+            }
+            try {
+                const {build, problem} = gameBuild();
+                if (problem || !ENCOUNTER_FORECAST_BUILDS.has(build)) throw Error(problem || '老虎机规则尚未核对。');
+                const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                const money = Math.floor(save?.money);
+                if (!isCounter(money)) throw Error('无法读取当前金币。');
+                if (money < 2500) throw Error(`现有 ${fmt(money)} 金币，至少需要 2,500 金币才能转一次。`);
+                const input = {money, seed: encounterSeed(save), counts: save.casino?.n?.sq ?? {}};
+                const rules = {SLOT_STOPS, SLOT_LINES, SLOT_LINE_SETTINGS, SLOT_PAYOUTS, SLOT_MULTIPLIERS};
+                const code = `const {SLOT_STOPS,SLOT_LINES,SLOT_LINE_SETTINGS,SLOT_PAYOUTS,SLOT_MULTIPLIERS}=${JSON.stringify(rules)};
+                    ${hashRoll}
+                    ${predictSlotSpin}
+                    ${slotBudget}
+                    onmessage=({data})=>{try{postMessage({rows:slotBudget(data,p=>postMessage({p}))})}
+                    catch(e){postMessage({error:e.message})}}`;
+                const url = URL.createObjectURL(new Blob([code], {type: 'text/javascript'}));
+                try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+                const current = worker;
+                button.textContent = '停止计算';
+                output.textContent = '正在比较各倍率和中奖线…';
+                worker.onerror = () => {
+                    if (current !== worker) return;
+                    finish();
+                    output.textContent = '浏览器无法运行预算模拟。';
+                };
+                worker.onmessage = ({data}) => {
+                    if (current !== worker) return;
+                    if (data.p != null) {
+                        output.textContent = '正在比较各倍率和中奖线 · ' + data.p + '%';
+                        return;
+                    }
+                    finish();
+                    if (data.error) { output.textContent = data.error; return; }
+                    const best = data.rows[0];
+                    output.replaceChildren(element('p', `推荐 ${best.lines} 条线 · ${plan(best)}`, 'egg-shiny'));
+                    field(output, '预计获得　', fmt(best.coins) + ' 枚游戏币');
+                    field(output, '现有金币　', fmt(money) + ' · 剩余 ' + fmt(money % 2500));
+                    const more = element('details');
+                    more.append(element('summary', '查看全部可用组合（按游戏币排序）'));
+                    for (const row of data.rows) {
+                        more.append(element('p', `${row.lines} 条线 · ${plan(row)} → ${fmt(row.coins)} 枚`));
+                    }
+                    output.append(more, element('p', '按读取时的金币和转数计算。每档余额用同线数 ×1 补转，平局优先少转。金币或转数变化后请重新计算。', 'muted'));
+                };
+                worker.postMessage(input);
+            } catch (error) {
+                finish();
+                output.textContent = error.message;
+            }
+        });
+    }
+
     function predictSlotSpin(seed, multiplier, lineCount, count) {
         const stops = SLOT_STOPS.map((strip, reel) =>
             Math.floor(hashRoll(`${seed}|slot|${multiplier}x${SLOT_LINE_SETTINGS[lineCount]}:${count}|${reel}`) * strip.length));
@@ -4989,7 +5089,9 @@
         wildControls.append(region, wildRead);
         slotControls.append(multiplier, lines, slotRead);
         wild.append(element('summary', '路闪预测'), wildControls, wildResult);
-        slots.append(element('summary', '老虎机预测'), slotControls, slotResult);
+        slots.append(element('summary', '老虎机预测'));
+        mountSlotBudget(slots);
+        slots.append(slotControls, slotResult);
         pusher.append(element('summary', '推币机预测'), pusherRead, pusherResult);
         view.append(wild);
         mountTargetWild(view, automation);
