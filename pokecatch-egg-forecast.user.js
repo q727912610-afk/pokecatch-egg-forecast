@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.109
+// @version      1.2.110
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -4491,15 +4491,6 @@
                 stopFarm(error.message);
             }
         }
-        function goChapter(route, restart = false) {
-            if (!document.querySelector('#screen-map.active')) {
-                document.querySelector('#tabs button[data-screen="map"]:not(.locked)')?.click();
-            }
-            const root = document.querySelector('#screen-map.active #map-root');
-            const map = root ? selectMapRegion(root, route.region) : openMap(route.region)?.map;
-            const row = map?.querySelector(`button.mp-row:not(.locked)[data-ch="${route.chapter}"]`);
-            return isVisible(row) && clickChapter(map, row, String(route.chapter), restart);
-        }
         function stopFarm(message) {
             farm = null;
             if (automation.owner === 'dex') automation.owner = null;
@@ -4762,7 +4753,196 @@
         return {type: PUSHER_GEM_TYPES[Math.floor(roll(2) * PUSHER_GEM_TYPES.length)], tier};
     }
 
-    function mountEncounterForecast(view) {
+    function goChapter(route, restart = false) {
+        if (!document.querySelector('#screen-map.active')) {
+            document.querySelector('#tabs button[data-screen="map"]:not(.locked)')?.click();
+        }
+        const root = document.querySelector('#screen-map.active #map-root');
+        const map = root ? selectMapRegion(root, route.region) : openMap(route.region)?.map;
+        const row = map?.querySelector(`button.mp-row:not(.locked)[data-ch="${route.chapter}"]`);
+        return isVisible(row) && clickChapter(map, row, String(route.chapter), restart);
+    }
+
+    function targetWildPlan(engine, {raw, now, target, skip = -1}) {
+        const a = {Clock: {now: () => now}, dispatchEvent() {}, addEventListener() {}};
+        const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
+        engine(a, text => text, () => 0, () => 0, storage,
+            {documentElement: {lang: 'fr'}, querySelector: () => null}, {hostname: ''}, Math);
+        const {Game: game, Adventure: adventure} = a;
+        game.load();
+        const save = game.S;
+        const {chapter, area, id, once} = target;
+        if (!save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
+        if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
+        if (!save.team?.length) throw Error('请先配置冒险队伍。');
+        const count = game.nextWild();
+        const state = {...save, adv: {...save.adv, chapter, zone: null, event: null, league: null,
+            tower: null, battle: null, pending: null}, road: null};
+        return game.sandbox(state, () => {
+            adventure.ensure();
+            state.adv.chapter = chapter;
+            adventure.buildChapter(chapter);
+            game.healTeam();
+            const adv = state.adv;
+            const nodes = adv.nodes.filter(n => n.type === 'wild');
+            const node = nodes.find(n => n.name === area && !n.phenom && !n.roamer && !n.megaRaid);
+            if (!node) throw Error('当前路线没有常规目标遭遇点，请稍后重试。');
+            const pool = adventure.zonePool(node, chapter, true, null, true);
+            if (!pool.some(row => row.id === id && row.on)) throw Error('当前遇敌池没有目标，请检查时段和天气。');
+            const chance = game.shinyRate('sinnoh') * game.buffMult('shiny');
+            const hits = [];
+            const end = count + 300000;
+            for (let k = Math.max(count, skip + 1); k < end && hits.length < 3; k++) {
+                if (game.fixedRoll('wild', k) >= chance) continue;
+                // Play the actual encounter on an isolated copy, including the chapter's mythical roll.
+                Object.assign(adv, {chapter, nodes: [node], node: 0, battle: null, pending: null});
+                state.wildN = k;
+                const events = adventure.step();
+                if (!adv.battle && events.some(e => e.type === 'heal')) {
+                    adv.nodes = [node];
+                    adv.node = 0;
+                    adventure.step();
+                }
+                const battle = adv.battle;
+                if (battle?.wk !== k) throw Error('无法核对野外遇敌序号，请回到普通冒险。');
+                if (battle.enemies.some(mon => mon.id === id && mon.shiny)) hits.push(k);
+            }
+            return {hits, count, end, first: nodes.indexOf(node)};
+        });
+    }
+
+    function mountTargetWild(view, automation) {
+        const areas = {442: 'Route 209', 479: 'Vieux Château', 47901: 'Route 227', 47902: 'Route 213',
+            47903: 'Route 217', 47904: 'Les Éoliennes', 47905: 'Jardin Trophée'};
+        const targets = SPECIAL_TARGETS.filter(t => areas[t.id]).map(t => ({...t, area: areas[t.id],
+            once: t.once || 'spiritomb', place: t.id === 442 ? '209号道路' : t.place}));
+        const box = element('details');
+        const select = element('select');
+        select.setAttribute('aria-label', '定向闪光目标');
+        for (const t of targets) select.add(new Option(t.name + ' · ' + t.place, String(t.id)));
+        const read = element('button', '定向预测');
+        const run = element('button', '自动获取');
+        const info = element('div', '', 'output');
+        const status = element('p', '', 'muted');
+        const controls = element('div', undefined, 'toolbar');
+        controls.append(select, read, run);
+        box.append(element('summary', '定向路闪'), controls, info, status,
+            element('p', '需先完成对应首次捕捉。按当前环境推算未来 30 万次野外判定。自动模式会换章、重开并使用游戏自动捕捉，请保持前台。', 'muted'));
+        view.append(box);
+        let job, source;
+        function finish(message) {
+            job?.controller.abort();
+            job?.worker?.terminate();
+            if (job?.url) URL.revokeObjectURL(job.url);
+            if (automation.owner === 'targetWild') automation.owner = null;
+            job = null;
+            select.disabled = read.disabled = false;
+            run.textContent = '自动获取';
+            status.textContent = message;
+        }
+        const caught = (save, id) => (save.fmt === 2 ? save.mz.m : save.mons).filter(mon =>
+            Array.isArray(mon) ? (mon[7]?.id ?? mon[1]) === id && mon[7]?.shiny : mon.id === id && mon.shiny).length;
+        const slot = (s, now) => [Math.floor(now / 3600000), ...['shiny','rare','dex'].map(k =>
+            s.buffs?.[k]?.until > now ? s.buffs[k].key : '')].join('|');
+        function scan(task, raw, save, now) {
+            task.pending = true;
+            task.slot = slot(save, now);
+            status.textContent = '正在核对当前遇敌池和闪光序号…';
+            task.worker.postMessage({raw, now, target: task.target, skip: task.skip});
+        }
+        async function start(auto) {
+            if (job) return finish('已停止。');
+            if (auto && automation.owner) return finish('请先停止其他自动任务。');
+            const target = targets[select.selectedIndex];
+            const task = job = {target, auto, controller: new AbortController(), pending: true, retry: 0};
+            select.disabled = read.disabled = true;
+            run.textContent = '停止';
+            if (auto) automation.owner = 'targetWild';
+            info.textContent = '';
+            status.textContent = '正在读取遇敌规则…';
+            try {
+                const {build, problem} = gameBuild();
+                if (problem || build !== 'f62bce8f30') throw Error(problem || '该构建尚未核对定向路闪。');
+                task.build = build;
+                if (!source) {
+                    const native = UNDERGROUND_TEAM_BUILDS.get(build);
+                    const res = await fetch('/bundle/app.' + build + '.js', {signal: task.controller.signal, credentials: 'omit'});
+                    if (!res.ok) throw Error('读取游戏程序失败。');
+                    const bytes = await res.arrayBuffer();
+                    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), x => x.toString(16).padStart(2,'0')).join('');
+                    if (hash !== native.hash) throw Error('游戏构建变化，请刷新。');
+                    const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
+                    source = `onmessage=({data})=>{try{postMessage((${targetWildPlan})(function(a,e,${native.timer},${native.interval},localStorage,document,location,Math){\n${engine}\n},data))}catch(e){postMessage({error:e.message})}}`;
+                }
+                if (job !== task) return;
+                const raw = localStorage.getItem(SAVE_KEY);
+                const save = JSON.parse(raw);
+                if (!save?.adv) throw Error('没有冒险存档。');
+                task.seed = encounterSeed(save);
+                task.initial = caught(save, target.id);
+                task.url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
+                task.worker = new Worker(task.url);
+                task.worker.onerror = () => { if (job === task) finish('定向模拟运行失败。'); };
+                task.worker.onmessage = ({data}) => {
+                    if (job !== task) return;
+                    if (data.error) return finish(data.error);
+                    info.textContent = target.name + ' · ' + target.place + ' · ' + (data.hits.length ?
+                        data.hits.map(k => '第 ' + (k - data.count + 1) + ' 次').join('、') : '未来 30 万次未命中');
+                    if (!auto || !data.hits.length) return finish('按读取时的条件估算，时段、天气及树果变化会影响结果。');
+                    task.plan = data;
+                    task.pending = false;
+                    tick();
+                };
+                scan(task, raw, save, undergroundNow());
+            } catch (e) { if (job === task) finish(e.message); }
+        }
+        function tick() {
+            if (!job?.auto || job.pending || document.hidden) return;
+            try {
+                const raw = localStorage.getItem(SAVE_KEY);
+                const save = JSON.parse(raw);
+                const adv = save.adv;
+                const {target, plan} = job;
+                if (encounterSeed(save) !== job.seed || gameBuild().build !== job.build) return finish('账号或版本变化，已停止。');
+                if (caught(save, target.id) > job.initial) return finish('已捕获闪光' + target.name + '，已停止。');
+                if (adv.zone || adv.event || adv.league || adv.tower || !save.team?.length || adv.capture?.on === false)
+                    return finish('已停止，请回到普通冒险并开启自动捕捉。');
+                const now = undergroundNow();
+                const battle = adv.battle;
+                if (battle?.enemies?.some(m => m.shiny) || adv.pending || document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')) {
+                    status.textContent = '等待捕捉或待处理事件结束，不切换章节。';
+                    return;
+                }
+                const count = save.wildN ?? save.stats?.battles ?? 0;
+                const hit = plan.hits[0];
+                if (slot(save, now) !== job.slot || count > hit) return scan(job, raw, save, now);
+                const remaining = hit - count;
+                const same = adv.chapter === target.chapter;
+                const nodes = same ? adv.nodes.slice(adv.node + (battle ? 1 : 0)).filter(n => n.type === 'wild') : [];
+                const aim = nodes[remaining];
+                const aligned = aim?.name === target.area && !aim.phenom && !aim.roamer && !aim.megaRaid;
+                status.textContent = (aligned ? '已对准目标' : '正在推进') + ' · 距目标还有 ' + (remaining + 1) + ' 次野外判定';
+                if (aligned || Date.now() < job.retry) return;
+                // An interrupted wild battle returns its index to the game.
+                const rewind = battle?.kind === 'wild' && battle.wk === count - 1 ? 1 : 0;
+                const distance = remaining + rewind;
+                if (same && distance < plan.first) {
+                    job.skip = hit;
+                    return scan(job, raw, save, now);
+                }
+                if (same && distance > plan.first + 1 && nodes.length > 1) return;
+                if (!goChapter(target, same)) return finish('无法进入目标章节，请检查地图和队伍。');
+                closeMap();
+                job.retry = Date.now() + 1200;
+            } catch (e) { finish(e.message); }
+        }
+        read.onclick = () => start(false);
+        run.onclick = () => start(true);
+        select.onchange = () => { info.textContent = status.textContent = ''; };
+        setInterval(tick, 350);
+    }
+
+    function mountEncounterForecast(view, automation) {
         const select = (options, name) => {
             const input = element('select');
             input.setAttribute('aria-label', name);
@@ -4795,7 +4975,9 @@
         wild.append(element('summary', '路闪预测'), wildControls, wildResult);
         slots.append(element('summary', '老虎机预测'), slotControls, slotResult);
         pusher.append(element('summary', '推币机预测'), pusherRead, pusherResult);
-        view.append(wild, slots, pusher);
+        view.append(wild);
+        mountTargetWild(view, automation);
+        view.append(slots, pusher);
 
         function render(output, predict, builds = ENCOUNTER_FORECAST_BUILDS) {
             output.replaceChildren();
@@ -4992,7 +5174,7 @@
         mountSpecial(specialView, automation);
         mountLeagueFarm(leagueView, automation);
         mountDexCompletion(dexView, automation, () => choices[3].click());
-        mountEncounterForecast(encounterView);
+        mountEncounterForecast(encounterView, automation);
         mountEliteSimulation(eliteView);
         mountElitePicker();
 
