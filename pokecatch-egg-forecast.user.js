@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.112
+// @version      1.2.113
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -3115,30 +3115,24 @@
         }
         function updateTaste(card, uid) {
             const taste = tastes.get(uid);
-            const state = typeof taste === 'object' ? 'known' : taste;
             const badge = card.querySelector(':scope > .pc-taste-badge');
-            if (!state) {
+            if (!taste) {
                 badge?.remove();
                 return;
             }
-            const key = state === 'known' ? JSON.stringify([taste.up, taste.h]) : state;
+            const key = JSON.stringify([taste.up, taste.h]);
             if (badge?.dataset.key === key) return;
             const marker = badge || element('span', '', 'pc-taste-badge');
-            marker.dataset.state = state;
+            marker.dataset.state = 'known';
             marker.dataset.key = key;
-            if (state === 'known') {
-                const labels = {atk: '攻击', def: '防御', spa: '特攻', spd: '特防', spe: '速度'};
-                const ups = stats.filter(k => taste.up[k] > 0).sort((a,b) => taste.up[b] - taste.up[a]);
-                // A raw taste level of 25 corresponds to the 20% cap.
-                const full = k => taste.up[k] >= 25;
-                const parts = ups.map(k => element('span', labels[k] + '+', full(k) ? 'full' : 'raising'));
-                parts.push(element('span', labels[taste.h] + '-', ups.every(full) ? 'full' : 'raising'));
-                marker.replaceChildren(...parts);
-                marker.title = '口味已解锁 · ' + marker.textContent;
-            } else {
-                marker.textContent = state === 'locked' ? '味锁' : '味?';
-                marker.title = state === 'locked' ? '口味功能未开放，需解锁合众地区' : '口味未解锁';
-            }
+            const labels = {atk: '攻击', def: '防御', spa: '特攻', spd: '特防', spe: '速度'};
+            const ups = stats.filter(k => taste.up[k] > 0).sort((a,b) => taste.up[b] - taste.up[a]);
+            // A raw taste level of 25 corresponds to the 20% cap.
+            const full = k => taste.up[k] >= 25;
+            const parts = ups.map(k => element('span', labels[k] + '+', full(k) ? 'full' : 'raising'));
+            parts.push(element('span', labels[taste.h] + '-', ups.every(full) ? 'full' : 'raising'));
+            marker.replaceChildren(...parts);
+            marker.title = '口味已解锁 · ' + marker.textContent;
             marker.setAttribute('aria-label', marker.title);
             if (!badge) card.append(marker);
         }
@@ -3170,7 +3164,7 @@
                 const packed = Array.isArray(mon);
                 const data = packed ? mon[7] : mon;
                 const uid = data?.uid ?? mon?.[0];
-                if (uid) tastes.set(uid, locked ? 'locked' : hasTaste(data?.taste) ? data.taste : 'unknown');
+                if (uid && !locked && hasTaste(data?.taste)) tastes.set(uid, data.taste);
             }
         }
 
@@ -3183,7 +3177,6 @@
                 background:#111520df; text-shadow:0 1px 1px #000; }
             .pc-taste-badge > .raising { color:#ff6969; }
             .pc-taste-badge > .full { color:#ffdf42; }
-            .pc-taste-badge[data-state="locked"] { color:#ebeef5; background:#343948ed; }
             @media (max-width:640px) { .pc-taste-badge { font-size:8px; } }
             .pc-under-badge { position:absolute; left:50%; top:1px; transform:translateX(-50%);
                 z-index:4; pointer-events:none; padding:1px 2px; color:#fff1be; background:#583a13ed;
