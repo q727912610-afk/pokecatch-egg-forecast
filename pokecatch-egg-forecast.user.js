@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.2.110
+// @version      1.2.111
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -3698,7 +3698,7 @@
         start.type = 'button';
         start.disabled = true;
         toolbar.append(method, todayLabel, wildTime, reread);
-        const queueTitle = element('p', '刷石队列 · 从下方选择路线加入', 'muted');
+        const queueTitle = element('p', '刷石队列 · 刷齐所选路线可掉落的普通和异色石后切换', 'muted');
         const queueList = element('ol', undefined, 'roamer-queue');
         const queueControls = element('div', undefined, 'toolbar');
         queueControls.append(start, stop);
@@ -3754,7 +3754,8 @@
             queueList.replaceChildren();
             queue.forEach((task, index) => {
                 const current = farm?.task === task;
-                const row = element('li', `${task.stone.name}进化石 · ${task.label}${current ? ' · 正在刷' : ''}`);
+                const variants = task.stone.missing.map(v => v === 's' ? '异色' : '普通').join('、');
+                const row = element('li', `${task.stone.name}进化石 · ${task.label} · 还缺${variants}${current ? ' · 正在刷' : ''}`);
                 const up = element('button', '上移');
                 up.type = 'button';
                 up.disabled = index === 0 || current || queue[index - 1] === farm?.task;
@@ -3776,7 +3777,9 @@
         function addToQueue(stone, route, [chapter, label, areas, when]) {
             const idx = queue.findIndex(task => task.stone.key === stone.key);
             if (idx >= 0 && queue[idx] === farm?.task) return;
-            const task = {stone, chapter, label, areas, when, kind: route.kind, waitUntil: 0};
+            // The normal Lucarionite is a story reward, not a raid drop.
+            const missing = route.kind === 'boss' && stone.key === 'lucarionite' ? ['s'] : [...stone.missing];
+            const task = {stone: {...stone, missing}, chapter, label, areas, when, kind: route.kind, waitUntil: 0};
             if (idx < 0) queue.push(task);
             else queue[idx] = task;
             renderQueue();
@@ -3794,7 +3797,8 @@
         function selectNext(save, now) {
             for (let i = queue.length - 1; i >= 0; i--) {
                 const {stone} = queue[i];
-                if (stone.missing.some(variant => hasMegaStone(save, stone.key, variant))) queue.splice(i, 1);
+                stone.missing = stone.missing.filter(variant => !hasMegaStone(save, stone.key, variant));
+                if (!stone.missing.length) queue.splice(i, 1);
             }
             if (!queue.length) {
                 finish('刷石队列已完成。');
@@ -3862,8 +3866,14 @@
             }
             const isBoss = kind === 'boss';
             const inBoss = isBoss && state.zone?.mch === stone.key;
-            const obtained = stone.missing.find(variant => hasMegaStone(save, stone.key, variant));
-            const obtainedMessage = obtained ? `已取得${obtained === 's' ? '异色' : '普通'}${stone.name}进化石。` : '';
+            const remaining = stone.missing.filter(variant => !hasMegaStone(save, stone.key, variant));
+            if (remaining.length && remaining.length < stone.missing.length) {
+                stone.missing = remaining;
+                renderQueue();
+                display();
+                farmStatus(remaining[0] === 's' ? '普通石已取得，继续刷异色石' : '异色石已取得，继续刷普通石');
+            }
+            const obtainedMessage = remaining.length ? '' : `${stone.name}进化石已刷齐（所选路线）。`;
             if ((obtainedMessage || farm.stopMessage) && !inBoss) {
                 completeFarm(obtainedMessage);
                 return;
