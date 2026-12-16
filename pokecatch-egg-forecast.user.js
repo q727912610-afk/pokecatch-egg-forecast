@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.8
+// @version      1.3.9
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -1825,6 +1825,57 @@
         return {completed, regions, tiers, totalRegions};
     }
 
+    function predictGeodeStones(save) {
+        const opened = save.under?.opened?.[4] ?? 0;
+        if (!isCounter(opened) || !Number.isSafeInteger(opened + GEODE_SCAN_LIMIT))
+            throw Error('无法读取至尊晶洞开启次数。');
+        const seed = encounterSeed(save);
+        // Keep the game's candidate order. Each species has one slot, even if both variants are missing.
+        const pool = Array.from(MEGA_GEODES, key => ({
+            key, variants: ['g', 's'].filter(v => !hasMegaStone(save, key, v))
+        })).filter(row => row.variants.length);
+        const drops = [];
+        for (let position = 1; pool.length && position <= GEODE_SCAN_LIMIT; position++) {
+            const roll = draw => hashRoll(seed + '|geode4|' + (opened + position - 1) + '|' + draw);
+            if (roll(20) >= 0.1) continue;
+            const index = Math.min(pool.length - 1, Math.floor(roll(21) * pool.length));
+            const {key, variants} = pool[index];
+            const variant = variants.splice(variants.length === 2 && roll(22) < 0.1 ? 1 : 0, 1)[0];
+            drops.push({position, key, variant});
+            if (!variants.length) pool.splice(index, 1);
+        }
+        return {drops, remaining: pool.map(row => row.key)};
+    }
+
+    function showGeodeStones(section, save, build, onlyKey) {
+        if (!SUPREME_GEODE_BUILDS.has(build) || !MEGA_REBALANCE_BUILDS.has(build)) return;
+        const heading = onlyKey ? '至尊晶洞预测' : '额外进化石预测';
+        if (!megaLeagueDone(save)) {
+            field(section, heading + '　', '需先通关卡洛斯联盟，通关后请重新读取。');
+            return;
+        }
+        try {
+            const stock = save.under?.geodes?.[4] ?? 0;
+            if (!isCounter(stock)) throw Error('无法读取至尊晶洞库存。');
+            const {drops, remaining} = predictGeodeStones(save);
+            const rows = drops.filter(row => !onlyKey || row.key === onlyKey);
+            const pending = onlyKey ? remaining.includes(onlyKey) : remaining.length > 0;
+            if (!rows.length && !pending) {
+                field(section, heading + '　', '普通和异色均已获得。');
+                return;
+            }
+            section.append(element('p', heading + ' · 从下一颗至尊晶洞开始计数', 'muted'));
+            for (const {position, key, variant} of rows) {
+                const gap = position > stock ? '还差 ' + (position - stock) + ' 颗' : '库存足够';
+                field(section, '第 ' + position + ' 颗　', (variant === 's' ? '异色' : '普通') +
+                    MEGA_STONES[key] + '进化石 · ' + gap);
+            }
+            if (pending) section.append(element('p', '未来 ' + GEODE_SCAN_LIMIT + ' 颗内仍有未集齐的进化石。', 'muted'));
+        } catch (error) {
+            field(section, heading + '　', error.message);
+        }
+    }
+
     function mountGeodeForecast(view) {
         const group = element('details');
         const refresh = element('button', '读取晶洞预测');
@@ -1847,7 +1898,8 @@
                 if (!GEODE_FORECAST_BUILDS.has(build)) throw Error('此游戏构建的晶洞规则尚未核对。');
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (raw === null) throw Error('找不到本机游戏存档。');
-                const {completed, regions, tiers, totalRegions} = forecastGeodes(JSON.parse(raw), build);
+                const save = JSON.parse(raw);
+                const {completed, regions, tiers, totalRegions} = forecastGeodes(save, build);
                 const names = regions.map(region => region.name).join('、');
                 field(output, '已完成地区　', `${completed.length} / ${totalRegions}` +
                     (completed.length ? ` · ${names}` : ` · 当前使用已解锁的${names}奖池`));
@@ -1856,6 +1908,7 @@
                     const section = element('section');
                     field(section, `${tier === 4 ? (SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEODE_NAME : OPAL_TIER + '晶洞') : GEODE_TIERS[tier] + '晶洞'}　`, `库存 ${stock} · 已开启 ${opened}`);
                     field(section, '下一颗　', describe(next, build));
+                    if (tier === 4) showGeodeStones(section, save, build);
                     if (tier >= 3) field(section, '升档　', '无升档');
                     else if (upgrades.length) field(section, '下次升档　', upgradeText(upgrades[0], stock, build));
                     else field(section, '下次升档　', `未来 ${GEODE_SCAN_LIMIT} 颗内未出现`);
@@ -4072,6 +4125,7 @@
                 for (const route of routes) {
                     const note = element('p', `${MEGA_METHODS[route.kind]} · ${route.text}`, 'muted');
                     card.append(note);
+                    if (route.kind === 'geode' && routesVerified) showGeodeStones(card, save, build, stone.key);
                     if (route.kind === 'boss' && routesVerified) {
                         const time = element('p', undefined, 'muted');
                         const progress = element('p', undefined, 'muted');
