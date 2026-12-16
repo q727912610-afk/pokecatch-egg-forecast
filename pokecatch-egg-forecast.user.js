@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.10
+// @version      1.3.11
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -345,6 +345,9 @@
         closeReward();
     }
 
+    // Several independent previews can run at once; a stopped job releases only its own hold.
+    const runningPreviews = new Set();
+
     function mountUpdateReentry(panel, automation) {
         const key = 'pokecatch-plugin.update-reentry';
         const timeout = 5 * 60000;
@@ -373,6 +376,7 @@
             let text = '前台挂机满30分钟自动刷新';
             if (toggle.checked) {
                 if (automation.owner) text += ' · 自动任务运行中，已暂停';
+                else if (runningPreviews.size) text += ' · 模拟计算中，已暂停';
                 else if (remaining) text += ` · 剩余 ${remaining} 分钟`;
                 else text += ' · 等待可刷新';
             }
@@ -381,7 +385,7 @@
         function tickRefresh() {
             const now = performance.now();
             if (lastTick !== null) elapsed += now - lastTick;
-            const playing = toggle.checked && !automation.owner && !document.hidden &&
+            const playing = toggle.checked && !automation.owner && !runningPreviews.size && !document.hidden &&
                 !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled') &&
                 document.querySelector('.screen.active, .sleep-fx');
             lastTick = playing ? now : null;
@@ -2423,7 +2427,7 @@
         };
     }
 
-    function eliteSimulation(engine, {raw, now, names, target}) {
+    function eliteSimulation(engine, {raw, now, names, target, selected}) {
         const runtime = {Clock: {now: () => now}, UI: {fmt: String}, dispatchEvent() {}, addEventListener() {}};
         const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
         engine(runtime, text => text, () => 0, () => 0, storage,
@@ -2452,7 +2456,7 @@
         const effectiveRanks = new Map();
         const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: tier, level: enemy.level}, league: null, event: null}};
         const candidates = game.sandbox(preview, () => save.mons
-            .filter(mon => mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
+            .filter(mon => mon.level === 100 && mon.shiny && mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
             .map(mon => {
                 const rank = game.rankOf(mon);
                 const effective = game.fightRank(mon);
@@ -2463,19 +2467,23 @@
                     statMult: (mon.statMult || 1) * config.UNDERGROUND.RANK_STAT ** effective};
                 return {uid: mon.uid, legend: game.isLegend(mon.id), ...adventure.counterParts(unit, enemy)};
             }));
-        if (!candidates.length) throw Error('当前没有能参加这场挑战的宝可梦。');
+        if (!candidates.length) throw Error('没有可参战的 100 级闪光宝可梦。请检查等级、闪光状态和队伍占用。');
         const score = row => row.value + row.dot + row.para;
         candidates.sort((left, right) => score(right) - score(left));
         const size = config.TEAM_SIZE;
         const ranked = candidates.map(row => row.uid);
         const teams = new Map();
+        const eligible = new Set(ranked);
         function addTeam(order) {
-            const team = game.eliteTeam([...new Set(order)]).slice(0, size);
+            const team = game.eliteTeam([...new Set(order)].filter(uid => eligible.has(uid))).slice(0, size);
             if (team.length) teams.set(JSON.stringify(team), team);
         }
-        const planned = game.zoneTeam(id);
-        const eligible = new Set(ranked);
-        addTeam((planned.length ? planned : save.team).filter(uid => eligible.has(uid)));
+        const planned = selected ?? game.zoneTeam(id);
+        const comparable = planned.length > 0 && planned.length <= size &&
+            planned.every(uid => eligible.has(uid)) && game.eliteTeam(planned).length === planned.length;
+        // Replace excluded members before testing. Never report a patched team as the original.
+        addTeam([...(planned.length ? planned : save.team), ...ranked]);
+        if (comparable) addTeam(planned);
         const counters = adventure.counterTeam(candidates, size, config.ELITE.LEGENDS);
         addTeam([...counters, ...ranked]);
         addTeam(ranked);
@@ -2649,10 +2657,33 @@
             alt.form = name(form);
             alternatives.push(alt);
         }
-        return {best, alternatives, megaCount: megas.size, numbers, tested: tested.length, label: current.label};
+        const sameOrder = team => team.length === planned.length && team.every((uid, i) => uid === planned[i]);
+        let previous;
+        if (comparable) {
+            const known = [best, ...alternatives].find(row => sameOrder(row.uids));
+            if (!known) self.postMessage({progress: '正在用相同的 80 场试打对比原阵容…'});
+            const row = known || evaluate(planned, 80, 400);
+            previous = {wins: row.wins, trials: row.trials};
+        }
+        const forms = {};
+        for (const row of [best, ...alternatives]) {
+            for (const uid of row.uids) forms[uid] = roster.get(uid).id;
+        }
+        return {best, alternatives, previous, hadTeam: !!planned.length, forms, available: candidates.length,
+            megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
-    function applyEliteTeam(picker, {best, numbers}) {
+    function applyEliteTeam(picker, {best, numbers, forms}) {
+        const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+        const members = save?.fmt === 2 ? save.mz?.m : save?.mons;
+        const verified = new Set();
+        for (const entry of members || []) {
+            const packed = Array.isArray(entry);
+            const meta = packed ? entry[7] : entry;
+            const uid = meta?.uid ?? entry[0];
+            if (meta?.shiny && (meta.level ?? entry[2]) === 100 && (meta.id ?? entry[1]) === forms[uid]) verified.add(uid);
+        }
+        if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
         const search = picker.querySelector('#evt-search');
         const grid = picker.querySelector('#evt-pc');
         const slots = () => [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
@@ -2763,10 +2794,21 @@
         variants.hidden = true;
         variants.style.maxWidth = '100%';
         variants.setAttribute('aria-label', '推荐队伍与 Mega 换位对比');
-        const rate = row => `胜率 ${+(100 * row.wins / row.trials).toFixed(2)}%（试打胜场 ${row.wins}/${row.trials}）`;
+        const rate = row => `胜率 ${+(100 * row.wins / row.trials).toFixed(2)}%（${row.wins}/${row.trials} 胜）`;
+        const result = element('div');
+        result.style.cssText = 'flex:1 0 100%;min-width:0;line-height:1.4;overflow-wrap:anywhere';
+        result.hidden = true;
+        function displayRate(data) {
+            const main = element('strong', '模拟' + rate(data.best));
+            main.style.cssText = 'font-size:1.12em;color:inherit';
+            result.replaceChildren(main);
+            if (data.previous) result.append(element('div', '模拟前阵容' + rate(data.previous)));
+            else if (data.hadTeam) result.append(element('div', '原阵容有不符合条件的成员，未参与对比。'));
+            result.hidden = false;
+        }
         function summary(data) {
             const row = data.best;
-            return rate(row) + ' · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
+            return '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
                 (row.wins ? '' : ' · 首领平均剩余 ' + (row.remaining * 100).toFixed(1) + '% 血量') +
                 ' · ' + row.team.join(' → ');
         }
@@ -2779,6 +2821,7 @@
             if (!recommendation) return;
             const data = recommendation.original;
             recommendation = {...recommendation, data: {...data, best: data.alternatives[+variants.value - 1] || data.best}};
+            displayRate(recommendation.data);
             output.textContent = summary(recommendation.data);
             output.scrollTop = 0;
         });
@@ -2789,14 +2832,15 @@
             run.hidden = false;
             run.className = 'btn small primary';
             output.style.cssText = 'flex:1 1 160px;line-height:1.4;overflow-wrap:anywhere;max-height:6em;overflow:auto';
-            view.append(run, apply, variants, output);
+            view.append(run, apply, variants, result, output);
             if (matches(inline, elitePreview) && fresh(elitePreview)) {
                 recommendation = elitePreview;
                 setVariants(recommendation.original);
                 variants.selectedIndex = recommendation.original.alternatives.indexOf(recommendation.data.best) + 1;
+                displayRate(recommendation.data);
                 output.textContent = '已载入推荐阵容 · ' + summary(recommendation.data);
-            } else output.textContent = '一键配队会模拟并上阵，不会开始挑战。';
-        } else view.append(read, select, run, apply, variants, output);
+            } else output.textContent = '仅选 100 级闪光。配队后不会自动开始挑战。';
+        } else view.append(read, select, run, apply, variants, result, output);
         function equip(preview) {
             const current = openElitePicker;
             if (!matches(preview, current) || !current.picker.matches('#evt-pick.open')) {
@@ -2833,6 +2877,7 @@
         let active;
         let cached;
         function finish() {
+            runningPreviews.delete(active);
             active.controller.abort();
             active.worker?.terminate();
             if (active.url) URL.revokeObjectURL(active.url);
@@ -2848,11 +2893,12 @@
                 targets = data.targets;
                 select.replaceChildren(...targets.map(row => new Option(row.label, String(row.id))));
                 select.hidden = !targets.length;
-                output.textContent = targets.length ? '按当前开放的固定和游走神兽下一阶试打。' : '当前没有开放且尚未打通的普通精英挑战。';
+                output.textContent = targets.length ? '仅用可参战的 100 级闪光宝可梦，按下一阶试打。' : '当前没有开放且尚未打通的普通精英挑战。';
                 return;
             }
             const {best, tested, label} = data;
             setVariants(data);
+            displayRate(data);
             if (inline) {
                 output.textContent = summary(data);
                 output.scrollTop = 0;
@@ -2860,7 +2906,7 @@
                 return;
             }
             output.replaceChildren(element('p', label));
-            output.append(element('p', rate(best) + ' · 已试 ' + data.megaCount + ' 种 Mega'));
+            output.append(element('p', '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega'));
             if (!best.wins) field(output, '未通关 · 首领平均剩余血量　', (best.remaining * 100).toFixed(1) + '%');
             const list = element('ol');
             list.append(...best.team.map(text => element('li', text)));
@@ -2870,8 +2916,9 @@
         async function start(target, autoEquip = false) {
             const job = {controller: new AbortController()};
             active = job;
+            runningPreviews.add(job);
             recommendation = null;
-            variants.hidden = true;
+            result.hidden = variants.hidden = true;
             read.disabled = select.disabled = true;
             run.hidden = false;
             run.textContent = '停止模拟';
@@ -2924,13 +2971,15 @@
                     } catch (error) { output.textContent = error.message; }
                     finish();
                 };
-                job.worker.postMessage({raw, now: undergroundNow(), names: cached.names, target});
+                const selected = inline ? [...inline.picker.querySelectorAll('#evt-team .slot.filled[data-uid]')]
+                    .map(node => node.dataset.uid) : undefined;
+                job.worker.postMessage({raw, now: undergroundNow(), names: cached.names, target, selected});
             } catch (error) { fail(error.message); }
         }
         read.addEventListener('click', () => start());
         select.addEventListener('change', () => {
             recommendation = null;
-            variants.hidden = apply.hidden = true;
+            result.hidden = variants.hidden = apply.hidden = true;
             output.replaceChildren();
         });
         run.addEventListener('click', () => {
@@ -2954,6 +3003,7 @@
 
         function finish(run) {
             if (running !== run) return;
+            runningPreviews.delete(run);
             run.controller.abort();
             run.worker?.terminate();
             for (const helper of run.helpers || []) helper.terminate();
@@ -2978,6 +3028,7 @@
             }
             const run = {controller: new AbortController()};
             running = run;
+            runningPreviews.add(run);
             button.textContent = '停止模拟';
             output.replaceChildren(element('p', '正在读取存档和战斗规则…', 'muted'));
             try {
@@ -4861,6 +4912,8 @@
                         !mult || !auto || document.querySelector('#modal-root.open, .cu-veil'))
                         return stop('已停止，请在游戏城打开老虎机并保持前台。');
                     if (auto.matches('.on,[aria-pressed="true"]')) return stop('请先关闭游戏自带的自动旋转。');
+                    if (pending && Date.now() - pending > 30000) return stop('等待本转结算超时，已停止。');
+                    if (pending && mult.disabled) return;
                     const save = JSON.parse(localStorage.getItem(SAVE_KEY));
                     if (gameBuild().build !== build || encounterSeed(save) !== input.seed) return stop('版本或账号变化，已停止。');
                     const bet = done < best.spins ? best.bet : 1;
@@ -4872,8 +4925,7 @@
                     const matches = delta => SLOT_MULTIPLIERS.every(b =>
                         Number(current[key(b)] ?? 0) === Number(counts[key(b)] ?? 0) + (b === bet ? delta : 0));
                     if (pending) {
-                        if (Date.now() - pending > 30000) return stop('等待本转结算超时，已停止。');
-                        if (mult.disabled || (matches(0) && paid === spent)) return;
+                        if (matches(0) && paid === spent) return;
                         if (!matches(1)) return stop('第 ' + (done + 1) + ' 转 · ×' + bet + ' 转数或其他倍率进度变化，已停止，请重新计算。');
                         if (paid - spent !== cost) return stop('第 ' + (done + 1) + ' 转 · 预计花费 ' + fmt(cost) + '，老虎机支出变化 ' + fmt(paid - spent) + '，已停止。');
                         spent = paid;
@@ -4904,6 +4956,7 @@
 
         let worker;
         function finish() {
+            runningPreviews.delete(button);
             worker?.terminate();
             worker = null;
             button.textContent = '按现有金币推荐倍率';
@@ -4938,6 +4991,7 @@
                 const url = URL.createObjectURL(new Blob([code], {type: 'text/javascript'}));
                 try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
                 const current = worker;
+                runningPreviews.add(button);
                 button.textContent = '停止计算';
                 output.textContent = '正在比较五线模式各倍率…';
                 worker.onerror = () => {
@@ -5091,6 +5145,7 @@
         view.append(box);
         let job, source;
         function finish(message) {
+            runningPreviews.delete(job);
             job?.controller.abort();
             job?.worker?.terminate();
             if (job?.url) URL.revokeObjectURL(job.url);
@@ -5118,6 +5173,7 @@
             select.disabled = read.disabled = true;
             run.textContent = '停止';
             if (auto) automation.owner = 'targetWild';
+            else runningPreviews.add(task);
             info.textContent = '';
             cardNote.textContent = last.textContent = '';
             status.textContent = '正在读取遇敌规则…';
@@ -5251,7 +5307,7 @@
         const slots = element('details');
         const pusher = element('details');
         const multiplier = select(SLOT_MULTIPLIERS.map(value => [value, `×${value}`]), '老虎机倍率');
-        const lines = select([1, 3, 5].map(value => [value, `${value} 条中奖线`]), '老虎机中奖线');
+        const lines = select([1, 3, 5].map(value => [value, `${value} 条中奖线${value === 5 ? '（当前）' : '（历史）'}`]), '老虎机中奖线');
         lines.value = '5';
 
         const wildResult = element('div', undefined, 'output');
@@ -5323,7 +5379,7 @@
                     if (jackpot !== null && offset >= 4) break;
                 }
                 field(slotResult, '下次三个 7　', jackpot === null ? `未来 ${ENCOUNTER_SCAN_LIMIT} 转内未找到` : `接下来第 ${jackpot} 转`);
-                slotResult.append(element('p', '选择和游戏里相同的倍率与中奖线。每种组合分别计数。', 'muted'));
+                slotResult.append(element('p', '当前游戏固定五线，选择对应倍率即可。其他线数仅供查看历史转数。', 'muted'));
             });
         }
 
