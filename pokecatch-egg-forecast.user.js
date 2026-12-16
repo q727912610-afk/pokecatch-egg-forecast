@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.7
+// @version      1.3.8
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -4789,7 +4789,8 @@
         }
         function execute(input, best, build, start) {
             if (timer || automation.owner) { report.textContent = '请先停止其他自动任务。'; return; }
-            let done = 0, pending = 0, balance = input.money;
+            let done = 0, pending = 0, budget = input.money;
+            let spent = input.spent;
             const total = best.spins + best.extra;
             const key = bet => bet + 'x3';
             const counts = {...input.counts};
@@ -4809,20 +4810,26 @@
                     const bet = done < best.spins ? best.bet : 1;
                     const cost = bet * 2500;
                     const current = save.casino?.n?.sq ?? {};
+                    // Adventure income can change the wallet while the reels are moving.
+                    const paid = Number(save.casino?.n?.spent ?? 0);
+                    if (!isCounter(paid) || !isCounter(save.money)) return stop('无法核对金币或老虎机支出，已停止。');
                     const matches = delta => SLOT_MULTIPLIERS.every(b =>
                         Number(current[key(b)] ?? 0) === Number(counts[key(b)] ?? 0) + (b === bet ? delta : 0));
                     if (pending) {
                         if (Date.now() - pending > 30000) return stop('等待本转结算超时，已停止。');
-                        if (mult.disabled || (matches(0) && save.money === balance)) return;
-                        if (!matches(1) || save.money !== balance - cost) return stop('转数或余额与计划不符，已停止，请重新计算。');
+                        if (mult.disabled || (matches(0) && paid === spent)) return;
+                        if (!matches(1)) return stop('第 ' + (done + 1) + ' 转 · ×' + bet + ' 转数或其他倍率进度变化，已停止，请重新计算。');
+                        if (paid - spent !== cost) return stop('第 ' + (done + 1) + ' 转 · 预计花费 ' + fmt(cost) + '，老虎机支出变化 ' + fmt(paid - spent) + '，已停止。');
+                        spent = paid;
                         counts[key(bet)] = current[key(bet)];
-                        balance -= cost;
+                        budget -= cost;
                         pending = 0;
                         done++;
-                        if (done === total) return stop('计划完成 · 已转 ' + fmt(done) + ' 次，剩余 ' + fmt(balance) + ' 金币。');
+                        if (done === total) return stop('计划完成 · 已转 ' + fmt(done) + ' 次，剩余 ' + fmt(save.money) + ' 金币。');
                         return;
                     }
-                    if (!matches(0) || save.money !== balance || balance < cost) return stop('余额或转数变化，请重新计算。');
+                    if (!matches(0) || paid !== spent) return stop('老虎机转数或支出变化，请重新计算。');
+                    if (budget < cost || save.money < budget - budget % 2500) return stop('金币不足以完成剩余计划，已停止，请重新计算。');
                     if (!isVisible(mult) || !isVisible(spin)) return stop('老虎机忙，请等当前转动结束再试。');
                     for (let i = 0; i < SLOT_MULTIPLIERS.length && mult.textContent.trim() !== '×' + bet; i++) mult.click();
                     if (mult.textContent.trim() !== '×' + bet || Number(machine.querySelector('.cs-betv')?.textContent.replace(/\D/g, '')) !== cost)
@@ -4862,7 +4869,9 @@
                 const money = Math.floor(save?.money);
                 if (!isCounter(money)) throw Error('无法读取当前金币。');
                 if (money < 2500) throw Error(`现有 ${fmt(money)} 金币，至少需要 2,500 金币才能转一次。`);
-                const input = {money, seed: encounterSeed(save), counts: save.casino?.n?.sq ?? {}};
+                const input = {money, seed: encounterSeed(save), counts: save.casino?.n?.sq ?? {},
+                    spent: Number(save.casino?.n?.spent ?? 0)};
+                if (!isCounter(input.spent)) throw Error('无法读取老虎机累计支出。');
                 const rules = {SLOT_STOPS, SLOT_LINES, SLOT_LINE_SETTINGS, SLOT_PAYOUTS, SLOT_MULTIPLIERS};
                 const code = `const {SLOT_STOPS,SLOT_LINES,SLOT_LINE_SETTINGS,SLOT_PAYOUTS,SLOT_MULTIPLIERS}=${JSON.stringify(rules)};
                     ${hashRoll}
@@ -4900,7 +4909,7 @@
                     const start = element('button', '执行推荐 · 花费 ' + fmt(money - money % 2500) + ' 金币');
                     start.type = 'button';
                     start.onclick = () => execute(input, best, build, start);
-                    output.append(start, report, more, element('p', '请先打开游戏城老虎机，关闭游戏自带自动旋转。当前固定五线，执行时余额用 ×1 补转，离开页面会停止。', 'muted'));
+                    output.append(start, report, more, element('p', '请先打开游戏城老虎机，关闭游戏自带自动旋转。固定五线，按原预算用 ×1 补转，挂机新增金币不追加投注。离开页面会停止。', 'muted'));
                 };
                 worker.postMessage(input);
             } catch (error) {
