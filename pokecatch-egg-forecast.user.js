@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.6
+// @version      1.3.7
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -4746,9 +4746,10 @@
     function slotBudget({seed, money, counts}, progress) {
         const units = Math.floor(money / 2500);
         const rows = [];
-        const total = 3 * SLOT_MULTIPLIERS.reduce((n, bet) => n + Math.floor(units / bet), 0);
+        const total = SLOT_MULTIPLIERS.reduce((n, bet) => n + Math.floor(units / bet), 0);
         let done = 0;
-        for (const lines of [1, 3, 5]) {
+        // The current game fixes the line selector at setting 3 (five lines).
+        for (const lines of [5]) {
             // All fallback spins start at this line setting's original ×1 counter.
             const prefix = [0];
             for (const bet of SLOT_MULTIPLIERS) {
@@ -4772,11 +4773,72 @@
         return rows.sort((a, b) => b.coins - a.coins || (a.spins + a.extra) - (b.spins + b.extra));
     }
 
-    function mountSlotBudget(slots) {
+    function mountSlotBudget(slots, automation) {
         const button = element('button', '按现有金币推荐倍率');
         button.type = 'button';
         const output = element('div', undefined, 'output');
         slots.append(button, output);
+        let timer;
+        const report = element('p', '', 'muted');
+        function stop(message) {
+            clearInterval(timer);
+            timer = null;
+            if (automation.owner === 'slotPlan') automation.owner = null;
+            button.textContent = '按现有金币推荐倍率';
+            report.textContent = message;
+        }
+        function execute(input, best, build, start) {
+            if (timer || automation.owner) { report.textContent = '请先停止其他自动任务。'; return; }
+            let done = 0, pending = 0, balance = input.money;
+            const total = best.spins + best.extra;
+            const key = bet => bet + 'x3';
+            const counts = {...input.counts};
+            function tick() {
+                try {
+                    const root = document.querySelector('#cs-root');
+                    const machine = root?.querySelector('.cs-slots');
+                    const spin = machine?.querySelector('.cs-start');
+                    const mult = machine?.querySelector('.cs-mult');
+                    const auto = machine?.querySelector('.cs-auto');
+                    if (document.hidden || !root?.querySelector('[data-cs-tab="slots"].on') || !spin?.getClientRects().length ||
+                        !mult || !auto || document.querySelector('#modal-root.open, .cu-veil'))
+                        return stop('已停止，请在游戏城打开老虎机并保持前台。');
+                    if (auto.matches('.on,[aria-pressed="true"]')) return stop('请先关闭游戏自带的自动旋转。');
+                    const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                    if (gameBuild().build !== build || encounterSeed(save) !== input.seed) return stop('版本或账号变化，已停止。');
+                    const bet = done < best.spins ? best.bet : 1;
+                    const cost = bet * 2500;
+                    const current = save.casino?.n?.sq ?? {};
+                    const matches = delta => SLOT_MULTIPLIERS.every(b =>
+                        Number(current[key(b)] ?? 0) === Number(counts[key(b)] ?? 0) + (b === bet ? delta : 0));
+                    if (pending) {
+                        if (Date.now() - pending > 30000) return stop('等待本转结算超时，已停止。');
+                        if (mult.disabled || (matches(0) && save.money === balance)) return;
+                        if (!matches(1) || save.money !== balance - cost) return stop('转数或余额与计划不符，已停止，请重新计算。');
+                        counts[key(bet)] = current[key(bet)];
+                        balance -= cost;
+                        pending = 0;
+                        done++;
+                        if (done === total) return stop('计划完成 · 已转 ' + fmt(done) + ' 次，剩余 ' + fmt(balance) + ' 金币。');
+                        return;
+                    }
+                    if (!matches(0) || save.money !== balance || balance < cost) return stop('余额或转数变化，请重新计算。');
+                    if (!isVisible(mult) || !isVisible(spin)) return stop('老虎机忙，请等当前转动结束再试。');
+                    for (let i = 0; i < SLOT_MULTIPLIERS.length && mult.textContent.trim() !== '×' + bet; i++) mult.click();
+                    if (mult.textContent.trim() !== '×' + bet || Number(machine.querySelector('.cs-betv')?.textContent.replace(/\D/g, '')) !== cost)
+                        return stop('倍率或单次费用不符，已停止。');
+                    start.remove();
+                    pending = Date.now();
+                    report.textContent = '执行中 · ×' + bet + ' · 第 ' + fmt(done + 1) + ' / ' + fmt(total) + ' 转';
+                    spin.click();
+                } catch (e) { stop('执行已停止 · ' + e.message); }
+            }
+            automation.owner = 'slotPlan';
+            button.textContent = '停止执行';
+            timer = setInterval(tick, 250);
+            tick();
+        }
+
         let worker;
         function finish() {
             worker?.terminate();
@@ -4786,6 +4848,8 @@
         const fmt = n => n.toLocaleString('zh-CN');
         const plan = row => `×${row.bet} 转 ${fmt(row.spins)} 次` + (row.extra ? `，再 ×1 转 ${row.extra} 次` : '');
         button.addEventListener('click', () => {
+            if (timer) return stop('已停止，已启动的本转仍会结算。');
+            report.textContent = '';
             if (worker) {
                 finish();
                 output.textContent = '已停止计算。';
@@ -4810,7 +4874,7 @@
                 try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
                 const current = worker;
                 button.textContent = '停止计算';
-                output.textContent = '正在比较各倍率和中奖线…';
+                output.textContent = '正在比较五线模式各倍率…';
                 worker.onerror = () => {
                     if (current !== worker) return;
                     finish();
@@ -4819,7 +4883,7 @@
                 worker.onmessage = ({data}) => {
                     if (current !== worker) return;
                     if (data.p != null) {
-                        output.textContent = '正在比较各倍率和中奖线 · ' + data.p + '%';
+                        output.textContent = '正在比较五线模式各倍率 · ' + data.p + '%';
                         return;
                     }
                     finish();
@@ -4833,7 +4897,10 @@
                     for (const row of data.rows) {
                         more.append(element('p', `${row.lines} 条线 · ${plan(row)} → ${fmt(row.coins)} 枚`));
                     }
-                    output.append(more, element('p', '按读取时的金币和转数计算。每档余额用同线数 ×1 补转，平局优先少转。金币或转数变化后请重新计算。', 'muted'));
+                    const start = element('button', '执行推荐 · 花费 ' + fmt(money - money % 2500) + ' 金币');
+                    start.type = 'button';
+                    start.onclick = () => execute(input, best, build, start);
+                    output.append(start, report, more, element('p', '请先打开游戏城老虎机，关闭游戏自带自动旋转。当前固定五线，执行时余额用 ×1 补转，离开页面会停止。', 'muted'));
                 };
                 worker.postMessage(input);
             } catch (error) {
@@ -4910,7 +4977,7 @@
             adventure.buildChapter(chapter);
             game.healTeam();
             const adv = state.adv;
-            const nodes = adv.nodes.filter(n => n.type === 'wild');
+            const nodes = adv.nodes.filter(n => n.type === 'wild' && !n.roamer && !n.megaRaid);
             const node = nodes.find(n => n.name === area && !n.phenom && !n.roamer && !n.megaRaid);
             if (!node) throw Error('当前路线没有常规目标遭遇点，请稍后重试。');
             const pool = adventure.zonePool(node, chapter, true, null, true);
@@ -4952,8 +5019,10 @@
         const status = element('p', '', 'muted');
         const controls = element('div', undefined, 'toolbar');
         controls.append(select, read, run);
-        box.append(element('summary', '定向路闪'), controls, info, status,
-            element('p', '需先完成对应首次捕捉。按当前环境推算未来 30 万次野外判定。自动模式会换章、重开并使用游戏自动捕捉，请保持前台。', 'muted'));
+        const last = element('p', '', 'muted');
+        const cardNote = element('p', '', 'muted');
+        box.append(element('summary', '定向路闪'), controls, info, status, last, cardNote,
+            element('p', '需先完成对应首次捕捉。按当前环境推算未来 30 万次野外判定。自动模式会换章、重开并使用游戏自动捕捉，自动点掉途中闪光捕获卡的「继续」。请保持前台。', 'muted'));
         view.append(box);
         let job, source;
         function finish(message) {
@@ -4985,6 +5054,7 @@
             run.textContent = '停止';
             if (auto) automation.owner = 'targetWild';
             info.textContent = '';
+            cardNote.textContent = last.textContent = '';
             status.textContent = '正在读取遇敌规则…';
             try {
                 const {build, problem} = gameBuild();
@@ -5025,6 +5095,11 @@
         function tick() {
             if (!job?.auto || job.pending || document.hidden) return;
             try {
+                // The game's regular autosave can lag several encounters behind live play.
+                if (Date.now() >= (job.syncAt || 0)) {
+                    document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
+                    job.syncAt = Date.now() + (job.near ? 650 : 5000);
+                }
                 const raw = localStorage.getItem(SAVE_KEY);
                 const save = JSON.parse(raw);
                 const adv = save.adv;
@@ -5035,24 +5110,51 @@
                     return finish('已停止，请回到普通冒险并开启自动捕捉。');
                 const now = undergroundNow();
                 const battle = adv.battle;
+                const hit = plan.hits[0];
+                const card = document.querySelector('#modal-root.open .modal.dexcard-modal:not(.pl-modal)');
+                const next = card?.querySelector('.modal-actions.solo > button.gold:only-child');
+                const title = card?.querySelector('.dexcard .dc-head h2');
+                if (title?.querySelector('.shiny-mk') && card.querySelector('.dc-hero.caught') &&
+                    !card.querySelector('.dc-x,.dc-nav') && isVisible(next) && /^(继续|繼續|Continuer|Continue)$/i.test(next.textContent.trim())) {
+                    const name = title.textContent.trim();
+                    cardNote.textContent = '最近捕获卡 · 闪光' + name + ' · 目标 ' + target.name;
+                    if (name !== target.name) next.click();
+                    else status.textContent = '目标闪光卡已弹出，等待确认入库。';
+                    return;
+                }
+                if (battle?.wk === hit && battle.enemies?.some(m => m.shiny && m.id === target.id)) {
+                    job.seen = hit;
+                    status.textContent = '已遇到闪光' + target.name + '，等待游戏捕捉。';
+                    return;
+                }
+                if (battle?.enemies?.some(m => m.shiny) && battle.wk !== hit) {
+                    status.textContent = '途中遇到其他闪光，等待捕捉 · 目标序号 ' + hit;
+                    return;
+                }
                 if (battle?.enemies?.some(m => m.shiny) || adv.pending || document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')) {
                     status.textContent = '等待捕捉或待处理事件结束，不切换章节。';
                     return;
                 }
                 const count = save.wildN ?? save.stats?.battles ?? 0;
-                const hit = plan.hits[0];
-                if (slot(save, now) !== job.slot || count > hit) return scan(job, raw, save, now);
+                if (slot(save, now) !== job.slot || count > hit) {
+                    last.textContent = count > hit ? '上次序号 ' + hit + (job.seen === hit ? ' 已遇到，未确认入库。' : ' 已经过，未确认命中。') : '时段或树果变化，已重新预测。';
+                    return scan(job, raw, save, now);
+                }
                 const remaining = hit - count;
+                if (!job.near && remaining < 50) { job.near = true; job.syncAt = 0; return; }
+                job.near = remaining < 50;
                 const same = adv.chapter === target.chapter;
-                const nodes = same ? adv.nodes.slice(adv.node + (battle ? 1 : 0)).filter(n => n.type === 'wild') : [];
+                const nodes = same ? adv.nodes.slice(adv.node + (battle ? 1 : 0))
+                    .filter(n => n.type === 'wild' && !n.roamer && !n.megaRaid) : [];
                 const aim = nodes[remaining];
                 const aligned = aim?.name === target.area && !aim.phenom && !aim.roamer && !aim.megaRaid;
-                status.textContent = (aligned ? '已对准目标' : '正在推进') + ' · 距目标还有 ' + (remaining + 1) + ' 次野外判定';
+                status.textContent = (aligned ? '路线已对齐，等待实际遭遇' : '正在推进') + ' · 距目标还有 ' + (remaining + 1) + ' 次野外判定';
                 if (aligned || Date.now() < job.retry) return;
                 // An interrupted wild battle returns its index to the game.
                 const rewind = battle?.kind === 'wild' && battle.wk === count - 1 ? 1 : 0;
                 const distance = remaining + rewind;
-                if (same && distance < plan.first) {
+                if (distance < plan.first) {
+                    last.textContent = '序号 ' + hit + ' 已来不及进入目标区域，改查下一次。';
                     job.skip = hit;
                     return scan(job, raw, save, now);
                 }
@@ -5064,7 +5166,7 @@
         }
         read.onclick = () => start(false);
         run.onclick = () => start(true);
-        select.onchange = () => { info.textContent = status.textContent = ''; };
+        select.onchange = () => { cardNote.textContent = last.textContent = info.textContent = status.textContent = ''; };
         setInterval(tick, 350);
     }
 
@@ -5100,7 +5202,7 @@
         slotControls.append(multiplier, lines, slotRead);
         wild.append(element('summary', '路闪预测'), wildControls, wildResult);
         slots.append(element('summary', '老虎机预测'));
-        mountSlotBudget(slots);
+        mountSlotBudget(slots, automation);
         slots.append(slotControls, slotResult);
         pusher.append(element('summary', '推币机预测'), pusherRead, pusherResult);
         view.append(wild);
