@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.18
+// @version      1.3.19
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2461,25 +2461,54 @@
         game.load();
         const save = game.S;
         if (!save.adv || !save.mons.length) throw Error('找不到本机冒险存档或宝可梦。');
+        if (target?.daily) {
+            // Daily raids allow two personal slots. Online allies are not part of this recommendation.
+            const boss = {id: target.id, level: config.RAID.LEVEL, shiny: true, boss: true};
+            if (!game.DEX[boss.id]) throw Error('无法确认今日首领，请重新进入团体战配队页。');
+            const mons = save.mons.filter(mon => mon.uid && mon.level === 100 && mon.shiny && game.DEX[mon.id]);
+            const options = mons.map(mon => ({uid: mon.uid, ...adventure.counterParts(mon, boss)}));
+            const pool = options.slice();
+            let uids = [];
+            while (pool.length) {
+                uids = adventure.counterTeam(pool, config.RAID.MINE);
+                const clash = uids.find((uid, i) => uids.slice(0, i).some(prev =>
+                    game.beingOf(game.getMon(uid)) === game.beingOf(game.getMon(prev)) ||
+                    game.teamApart(game.getMon(uid), game.getMon(prev))));
+                if (!clash) break;
+                pool.splice(pool.findIndex(row => row.uid === clash), 1);
+            }
+            if (uids.length < config.RAID.MINE) throw Error('需要两只可同时上阵的 100 级闪光宝可梦。');
+            const describe = uid => simulationName(runtime, names, game.getMon(uid).id);
+            return {daily: true, best: {uids, team: uids.map(describe)}, alternatives: [],
+                label: '每日异色团体战 · ' + simulationName(runtime, names, boss.id),
+                numbers: Object.fromEntries(save.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id])),
+                forms: Object.fromEntries(uids.map(uid => [uid, game.getMon(uid).id]))};
+        }
         if (!runtime.Underground.unlocked()) throw Error('尚未解锁地下通道和精英挑战。');
         const name = id => simulationName(runtime, names, id);
         const participated = runtime.Underground.today().used;
         const targets = [...zones.ZONES, ...zones.ROAM_ZONES]
-            .filter(zone => zones.eliteOpen(zone) && zones.eliteNext(zone.id))
-            .map(zone => {
+            .flatMap(zone => {
+                if (zone.mega || (!zone.chromaOf && !zones.eliteOpen(zone))) return [];
                 const foe = zones.eliteFoe(zone);
-                const tier = zones.eliteNext(zone.id);
-                return {id: zone.id, foe, tier, label: `${name(foe)} #${foe} · 第 ${tier} 阶`};
+                const next = zone.chromaOf ? 0 : zones.eliteNext(zone.id);
+                const chroma = next ? 0 : zones.chromaStage?.(zone.id, foe);
+                if (!next && chroma !== 1 && chroma !== 2) return [];
+                const label = chroma === 2 ? '异色团体战' : chroma === 1 ? '异色试炼' : '第 ' + next + ' 阶';
+                return [{id: zone.id, foe, tier: next || 6, chroma, linked: !!zone.chromaOf, label: name(foe) + ' #' + foe + ' · ' + label}];
             });
         if (!target) return {targets};
         const current = targets.find(row => row.id === target.id);
-        if (!current || (target.foe != null && current.foe !== target.foe) || current.tier !== target.tier) {
+        if (!current || (target.foe != null && current.foe !== target.foe) || current.tier !== target.tier ||
+            (target.chroma != null && current.chroma !== target.chroma)) {
             throw Error('开放时段、形态或进度已变化，请重新读取挑战。');
         }
-        const {id, foe, tier} = current;
-        const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, rank: tier, elite: tier};
+        const {id, foe, tier, chroma} = current;
+        // The UI opens both shiny stages with tier 6; combat uses rank 5 and distinct shiny rules.
+        const rankTier = chroma ? 5 : tier;
+        const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, rank: rankTier, elite: rankTier, shiny: !!chroma};
         const effectiveRanks = new Map();
-        const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: tier, level: enemy.level}, league: null, event: null}};
+        const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: rankTier, chroma, level: enemy.level}, league: null, event: null}};
         const candidates = game.sandbox(preview, () => save.mons
             .filter(mon => mon.level === 100 && mon.shiny && mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
             .map(mon => {
@@ -2555,7 +2584,8 @@
                             boss = state.adv.battle.enemies[0];
                             maxHp = boss.hp;
                         }
-                        if (events.some(event => event.type === 'eliteWin')) return {win: true, remaining: 0, step};
+                        if (events.some(event => event.type === 'eliteWin' ||
+                            (chroma === 2 && event.type === 'victory' && boss?.id === foe))) return {win: true, remaining: 0, step};
                         if (boss && !state.adv.battle) return {win: false, remaining: game.curHp(boss) / maxHp, step};
                     }
                     throw Error('战斗未能正常结束，无法比较阵容。');
@@ -2694,7 +2724,7 @@
         for (const row of [best, ...alternatives]) {
             for (const uid of row.uids) forms[uid] = roster.get(uid).id;
         }
-        return {best, alternatives, previous, hadTeam: !!planned.length, forms, available: candidates.length,
+        return {best, alternatives, previous, chroma, foe, linked: current.linked, hadTeam: !!planned.length, forms, available: candidates.length,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
@@ -2772,21 +2802,24 @@
     function mountElitePicker() {
         let dispose;
         document.addEventListener('click', event => {
-            const trigger = event.target.closest?.('[data-lz-team][data-lz-tier]');
-            if (!trigger || trigger.disabled || trigger.hasAttribute('data-lz-chroma')) return;
-            const id = Number(trigger.dataset.lzTeam);
-            const tier = Number(trigger.dataset.lzTier);
-            if (!id || ![1, 2, 3, 4, 5].includes(tier)) return;
+            const trigger = event.target.closest?.('[data-lz-team][data-lz-tier], [data-raid-edit], [data-raid-go]');
+            if (!trigger || trigger.disabled) return;
+            const daily = !trigger.hasAttribute('data-lz-team');
+            const tier = daily ? 0 : trigger.hasAttribute('data-lz-chroma') ? 6 : Number(trigger.dataset.lzTier);
+            if (!daily && ![1, 2, 3, 4, 5, 6].includes(tier)) return;
             if (document.querySelector('#evt-pick.open')) return;
             setTimeout(() => {
                 const picker = document.querySelector('#evt-pick.open');
                 const foot = picker?.querySelector('#evt-foot');
                 if (!foot || !picker.querySelector('#evt-team') || !ELITE_PICKER_BUILDS.has(gameBuild().build)) return;
+                const id = daily ? Number(picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id)
+                    : Number(trigger.dataset.lzTeam);
+                if (!id) return;
                 dispose?.();
                 const bar = element('div', undefined, 'evt-foot pc-elite-tools');
                 bar.style.flex = 'none';
                 foot.before(bar);
-                openElitePicker = {id, tier, picker};
+                openElitePicker = {id, tier, picker, daily};
                 const cancel = mountEliteSimulation(bar, openElitePicker);
                 const observer = new MutationObserver(() => {
                     if (!picker.classList.contains('open')) dispose?.();
@@ -2824,7 +2857,8 @@
         result.style.cssText = 'flex:1 0 100%;min-width:0;line-height:1.4;overflow-wrap:anywhere';
         result.hidden = true;
         function displayRate(data) {
-            const main = element('strong', '模拟' + rate(data.best));
+            if (data.daily) { result.hidden = true; return; }
+            const main = element('strong', (data.chroma === 2 ? '击败首领' : '模拟') + rate(data.best));
             main.style.cssText = 'font-size:1.12em;color:inherit';
             result.replaceChildren(main);
             if (data.previous) result.append(element('div', '模拟前阵容' + rate(data.previous)));
@@ -2833,11 +2867,13 @@
         }
         function summary(data) {
             const row = data.best;
+            if (data.daily) return data.label + ' · ' + row.team.join('、') + ' · 按首领克制推荐，不含线上队友。';
             return '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
                 (row.wins ? '' : ' · 首领平均剩余 ' + (row.remaining * 100).toFixed(1) + '% 血量') +
                 ' · ' + row.team.join(' → ');
         }
         function setVariants(data) {
+            if (data.daily) { variants.hidden = true; return; }
             variants.replaceChildren(new Option('推荐 · ' + rate(data.best), '0'),
                 ...data.alternatives.map((row, i) => new Option(row.form + ' · ' + rate(row), String(i + 1))));
             variants.hidden = !data.alternatives.length;
@@ -2851,23 +2887,41 @@
             output.scrollTop = 0;
         });
         const matches = (a, b) => a && b && a.id === b.id && a.tier === b.tier;
-        const fresh = preview => preview && Date.now() - preview.at < 5 * 60000;
+        const fresh = preview => {
+            if (!preview || Date.now() - preview.at >= 5 * 60000) return false;
+            if (preview.tier !== 6) return true;
+            try {
+                const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[preview.id];
+                const record = state?.cxf?.[preview.data.foe] ?? state?.cx;
+                return !record?.caught && (preview.data.chroma === 1 ? !record?.won : !!record?.won || preview.data.linked);
+            } catch { return false; }
+        };
+        const inlineTarget = inline && {id: inline.id, tier: inline.tier, daily: inline.daily};
+        const runLabel = inline?.daily ? '推荐队伍' : '模拟配队';
         let recommendation;
         if (inline) {
             run.hidden = false;
             run.className = 'btn small primary';
+            run.textContent = runLabel;
             output.style.cssText = 'flex:1 1 160px;line-height:1.4;overflow-wrap:anywhere;max-height:6em;overflow:auto';
             view.append(run, apply, variants, result, output);
-            if (matches(inline, elitePreview) && fresh(elitePreview)) {
+            if (!inline.daily && matches(inline, elitePreview) && fresh(elitePreview)) {
                 recommendation = elitePreview;
                 setVariants(recommendation.original);
                 variants.selectedIndex = recommendation.original.alternatives.indexOf(recommendation.data.best) + 1;
                 displayRate(recommendation.data);
                 output.textContent = '已载入推荐阵容 · ' + summary(recommendation.data);
-            } else output.textContent = '仅选 100 级闪光。配队后不会自动开始挑战。';
+            } else output.textContent = inline.daily ? '仅推荐自己的两只 100 级闪光，不会开始团体战。' :
+                '仅选 100 级闪光。配队后不会自动开始挑战。';
         } else view.append(read, select, run, apply, variants, result, output);
         function equip(preview) {
             const current = openElitePicker;
+            const shown = Number(current?.picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id);
+            if ((preview.tier === 6 && (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
+                (preview.data.daily && shown !== preview.id)) {
+                output.textContent = '首领或进度已变化，请重新打开配队页。';
+                return;
+            }
             if (!matches(preview, current) || !current.picker.matches('#evt-pick.open')) {
                 output.textContent = '请打开对应神兽和阶数的精英配队页。';
                 return;
@@ -2881,13 +2935,14 @@
         apply.addEventListener('click', () => {
             if (active) return;
             if (!fresh(recommendation)) {
-                if (inline) start({id: inline.id, tier: inline.tier}, true);
+                if (inline) start(inlineTarget, true);
                 else output.textContent = '推荐已过期，请重新模拟。';
                 return;
             }
             if (inline || matches(recommendation, openElitePicker)) return equip(recommendation);
             const {id, tier} = recommendation;
-            const trigger = document.querySelector(`[data-lz-team="${id}"][data-lz-tier="${tier}"]:not([data-lz-chroma]):not(:disabled)`);
+            const stage = tier === 6 ? '[data-lz-chroma]' : '[data-lz-tier="' + tier + '"]:not([data-lz-chroma])';
+            const trigger = document.querySelector(`[data-lz-team="${id}"]${stage}:not(:disabled)`);
             if (!trigger || !trigger.getClientRects().length || document.querySelector('#evt-pick.open')) {
                 elitePreview = recommendation;
                 output.textContent = rate(recommendation.data.best) + ' · ' + recommendation.data.label + ' · 请收起插件，进入该精英挑战，点队伍头像，再点「一键配队」。5 分钟内无需重复模拟。';
@@ -2910,7 +2965,7 @@
             read.disabled = select.disabled = false;
             apply.hidden = !inline && !recommendation;
             run.hidden = !inline && !targets.length;
-            run.textContent = '模拟配队';
+            run.textContent = runLabel;
         }
         function show(data) {
             if (data.error) throw Error(data.error);
@@ -2918,7 +2973,7 @@
                 targets = data.targets;
                 select.replaceChildren(...targets.map(row => new Option(row.label, String(row.id))));
                 select.hidden = !targets.length;
-                output.textContent = targets.length ? '仅用可参战的 100 级闪光宝可梦，按下一阶试打。' : '当前没有开放且尚未打通的普通精英挑战。';
+                output.textContent = targets.length ? '仅用 100 级闪光。异色团体战显示击败首领的胜率，不含捕获判定。' : '当前没有开放的精英挑战、异色试炼或异色团体战。';
                 return;
             }
             const {best, tested, label} = data;
@@ -2990,7 +3045,8 @@
                     try {
                         show(data);
                         if (data.best && target) {
-                            recommendation = elitePreview = {id: target.id, tier: target.tier, at: Date.now(), data, original: data};
+                            recommendation = {id: target.id, tier: target.tier, at: Date.now(), data, original: data};
+                            if (!data.daily) elitePreview = recommendation;
                             if (autoEquip) equip(recommendation);
                         }
                     } catch (error) { output.textContent = error.message; }
@@ -3011,7 +3067,7 @@
             if (active) {
                 finish();
                 output.textContent = '已停止模拟。';
-            } else start(inline ? {id: inline.id, tier: inline.tier} : targets[select.selectedIndex]);
+            } else start(inlineTarget || targets[select.selectedIndex]);
         });
         return () => { if (active) finish(); };
     }
