@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.20
+// @version      1.3.21
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2392,9 +2392,10 @@
                     return;
                 }
                 const starts = ug.starts();
+                const searches = new Map();
                 const results = [];
                 const describeTeam = team => team.map(mon => ({
-                    name: simulationName(a, names, mon.id) + (mon.nickname ? `（${mon.nickname}）` : ''),
+                    uid: mon.uid, name: simulationName(a, names, mon.id) + (mon.nickname ? `（${mon.nickname}）` : ''),
                     id: mon.id, level: mon.level, rank: game.rankOf(mon), shiny: Boolean(mon.shiny),
                 }));
                 for (const [index, {bay, theme}] of ready.entries()) {
@@ -2432,6 +2433,7 @@
                         for (const from of starts) candidates.push(await evaluate({team, from}, 0, 3));
                         progress(teamIndex + 1, teams.length);
                     }
+                    searches.set(bay, {theme, evaluate, measured: candidates});
                     candidates.sort(byDepth);
                     const finalists = [];
                     for (const candidate of candidates.slice(0, 4)) {
@@ -2447,7 +2449,37 @@
                 results.sort((left, right) => left.team && right.team ? byDepth(left, right) : Boolean(right.team) - Boolean(left.team));
                 const best = results[0]?.team ? results[0] : null;
                 if (!best) throw Error('当前存档没有找到可以同时上场的三人队。');
-                self.postMessage({type: 'result', best, results, unknown, available: available.length});
+                // Keep the deepest original recommendation. Only re-evaluate a theme if a prior
+                // team has taken one of its members. Reuse measurements for identical lineups.
+                const plan = [];
+                const reserved = new Set();
+                const limit = Math.min(ug.left(), Math.floor(available.length / 3), ready.length);
+                for (const original of results) {
+                    if (plan.length >= limit || !original.team) break;
+                    let pick = original;
+                    if (original.team.some(mon => reserved.has(mon.uid))) {
+                        const {theme, evaluate, measured} = searches.get(original.bay);
+                        const remaining = available.filter(mon => !reserved.has(mon.uid));
+                        const teams = candidateTeams(game, adventure, remaining, ug.guardsOf(theme.key),
+                            game.S.eventTeams?.['under:' + original.bay]);
+                        if (!teams.length) continue;
+                        // Preserve already screened alternatives, even outside the new shortlist.
+                        const options = measured.filter(row => row.team.every(mon => !reserved.has(mon.uid)));
+                        const seen = new Set(options.map(row => JSON.stringify(row.team.map(mon => mon.uid))));
+                        for (const team of teams.slice(0, 4)) {
+                            if (seen.has(JSON.stringify(team.map(mon => mon.uid)))) continue;
+                            for (const from of starts) options.push(await evaluate({team, from}, 0, 3));
+                        }
+                        const retest = [];
+                        for (const row of options.sort(byDepth).slice(0, 2)) retest.push(await evaluate(row, 3, 10));
+                        const estimate = await evaluate(retest.sort(byDepth)[0], 13, 24);
+                        pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
+                    }
+                    plan.push(pick);
+                    for (const mon of pick.team) reserved.add(mon.uid);
+                    if (plan.length < limit) self.postMessage({type: 'partial', plan});
+                }
+                self.postMessage({type: 'result', best, plan, results, unknown, attempts: ug.left(), available: available.length});
             } catch (error) {
                 self.postMessage({type: 'error', message: error.message});
             }
@@ -3080,7 +3112,7 @@
         button.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        output.append(element('p', '仅用 100 级宝可梦比较所有可用主题，推荐队伍和起始层。', 'muted'));
+        output.append(element('p', '一次规划多个主题，只用 100 级成员，各队不重复。第一队算好即可先派遣。', 'muted'));
         view.append(button, output);
         let running = null;
 
@@ -3100,8 +3132,91 @@
             const floor = value => value < item.from ? '未过起始层' : `${value} 层`;
             return `第 ${item.from} 层出发 · 中位 ${floor(item.median)} · 中间 50% 为 ${floor(item.low)} 至 ${floor(item.high)} · 最高 ${floor(item.peak)}`;
         };
-        const members = ({team}) => team.map(mon => `${mon.name} Lv.${mon.level}` +
-            (mon.rank ? ` 阶${mon.rank}` : '') + (mon.shiny ? ' ✦' : '')).join('、');
+        const cacheKey = 'pokecatch-plugin.underground-plan.v1';
+        const recommendations = element('div');
+        output.before(recommendations);
+        const dayKey = () => {
+            const {year, month, day} = parisDateParts(undergroundNow());
+            return year + '-' + month + '-' + day;
+        };
+        let savedPlan, lastRaw, lastDay;
+        function refreshPlan(force = false) {
+            if (!savedPlan || (!force && (view.hidden || document.hidden || !view.getClientRects().length))) return;
+            try {
+                const raw = localStorage.getItem(SAVE_KEY);
+                const day = dayKey();
+                if (!force && lastRaw === raw && lastDay === day) return;
+                lastRaw = raw;
+                lastDay = day;
+                const save = JSON.parse(raw);
+                if (day !== savedPlan.day || savedPlan.build !== gameBuild().build ||
+                    encounterSeed(save) !== savedPlan.owner) {
+                    recommendations.replaceChildren();
+                    savedPlan = null;
+                    return;
+                }
+                const under = save.under;
+                const slots = under?.slots || [];
+                const used = under?.day === day ? under.used : null;
+                const roster = new Map();
+                for (const entry of (save.fmt === 2 ? save.mz?.m : save.mons) || []) {
+                    const meta = Array.isArray(entry) ? entry[7] : entry;
+                    if ((meta?.level ?? entry[2]) === 100) roster.set(meta?.uid ?? entry[0], meta?.id ?? entry[1]);
+                }
+                const busy = new Set((save.candy?.run?.mons || []).map(mon => mon.src));
+                const attempts = undergroundAttempts(save, undergroundNow(), savedPlan.build);
+                let left = attempts?.remaining ?? savedPlan.plan.length;
+                const fragment = document.createDocumentFragment();
+                let ready = 0;
+                for (const row of savedPlan.plan) {
+                    const slot = slots.find(item => item.bay === row.bay);
+                    const label = describe(row);
+                    if (slot) {
+                        fragment.append(element('p', label + (slot.theme === row.theme ? ' · 已派遣' : ' · 槽位已占用'), 'muted'));
+                        continue;
+                    }
+                    if (left <= 0) {
+                        fragment.append(element('p', label + ' · 剩余次数不足', 'muted'));
+                        continue;
+                    }
+                    if (under?.next?.[row.bay] !== row.theme || row.team.some(mon =>
+                        used?.[mon.uid] || busy.has(mon.uid) || roster.get(mon.uid) !== mon.id)) {
+                        fragment.append(element('p', label + ' · 主题或队员已变，请重新模拟', 'notice'));
+                        continue;
+                    }
+                    left--;
+                    const group = element('section');
+                    field(group, ++ready === 1 ? '优先派这一队　' : '后续派遣　', label);
+                    group.append(element('p', depths(row)), element('p', members(row)),
+                        element('p', '到 150 层 ' + row.reached150 + '/' + row.trials + ' 次 · 到 200 层 ' +
+                            row.reached200 + '/' + row.trials + ' 次', 'muted'));
+                    fragment.append(group);
+                }
+                if (recommendations.textContent !== fragment.textContent) recommendations.replaceChildren(fragment);
+            } catch {
+                recommendations.textContent = '暂时无法核对存档，请稍后再试。';
+            }
+        }
+        function remember(run, plan) {
+            savedPlan = {...run.identity, plan};
+            refreshPlan(true);
+            if (savedPlan) {
+                try { sessionStorage.setItem(cacheKey, JSON.stringify(savedPlan)); } catch {}
+            }
+        }
+        try {
+            savedPlan = JSON.parse(sessionStorage.getItem(cacheKey));
+            if (savedPlan?.plan?.length) refreshPlan(true);
+            else savedPlan = null;
+        } catch { savedPlan = null; }
+        new MutationObserver(() => refreshPlan()).observe(view, {attributes: true, attributeFilter: ['hidden']});
+        document.addEventListener('visibilitychange', () => refreshPlan());
+        setInterval(() => refreshPlan(), 2000);
+
+        function members({team}) {
+            return team.map(mon => `${mon.name} Lv.${mon.level}` +
+                (mon.rank ? ` 阶${mon.rank}` : '') + (mon.shiny ? ' ✦' : '')).join('、');
+        }
 
         button.addEventListener('click', async () => {
             if (running) {
@@ -3121,6 +3236,7 @@
                 if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
+                run.identity = {owner: encounterSeed(JSON.parse(raw)), day: dayKey(), build};
                 const now = undergroundNow();
                 const {signal} = run.controller;
                 const [response, names] = await Promise.all([
@@ -3143,6 +3259,11 @@
                 };
                 run.worker.onmessage = ({data}) => {
                     if (running !== run) return;
+                    if (data.type === 'partial') {
+                        remember(run, data.plan);
+                        output.textContent = '以上队伍可先派遣，正在给后续主题分配剩余成员…';
+                        return;
+                    }
                     if (data.type === 'progress') {
                         const name = UNDERGROUND_THEME_NAMES[data.theme];
                         const teams = data.phase ? ` · ${data.phase} ${data.step}/${data.totalSteps}` :
@@ -3154,17 +3275,19 @@
                     if (data.type === 'error') output.append(element('p', data.message, 'notice'));
                     else {
                         const {best, results, unknown, available} = data;
-                        field(output, '优先派这一队　', describe(best));
-                        output.append(element('p', depths(best)), element('p', members(best)));
-                        output.append(element('p', `到 150 层 ${best.reached150}/${best.trials} 次 · 到 200 层 ${best.reached200}/${best.trials} 次`, 'muted'));
+                        remember(run, data.plan);
                         const comparison = element('details');
-                        comparison.append(element('summary', `查看 ${results.length} 个主题的结果`));
+                        comparison.append(element('summary', '查看各主题单独最优（可能共用成员）'));
                         for (const item of results) {
-                            field(comparison, `${describe(item)}　`, item.team ? depths(item) : '没有找到可上场的三人队');
+                            field(comparison, describe(item) + '　', item.team ? depths(item) : '没有找到可上场的三人队');
                             if (item.team) comparison.append(element('p', members(item), 'muted'));
                         }
                         output.append(comparison);
-                        output.append(element('p', `从 ${available} 只可派遣的 100 级宝可梦中筛选，按独立试跑 ${best.trials} 次的中位层数推荐。联网出发时由服务器提供随机种子，实际层数会波动。`, 'muted'));
+                        const count = data.plan.length;
+                        const reason = count >= results.length ? '' : count >= data.attempts ?
+                            ' · 已按今日剩余次数安排' : ' · 其余主题缺少可组合的成员';
+                        output.append(element('p', '共安排 ' + count + ' 队，队员不重复' + reason +
+                            '。每队独立验证 ' + best.trials + ' 次，实际层数会波动。', 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                     }
                     finish(run);
