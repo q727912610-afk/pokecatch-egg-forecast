@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.31
+// @version      1.3.32
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -1581,6 +1581,8 @@
         "reaper-cloth": "灵界之布",
         "razor-claw": "锐利之爪",
         "razor-fang": "锐利之牙",
+        "cheri-berry": "樱子果",
+        "bluk-berry": "墨莓果",
         "razz-berry": "蔓莓果",
         "pinap-berry": "凰梨果",
         "lansat-berry": "兰萨果",
@@ -1619,6 +1621,8 @@
         "reaper-cloth": "用于让特定宝可梦进化。",
         "razor-claw": "用于让特定宝可梦在夜间进化。",
         "razor-fang": "用于让特定宝可梦在夜间进化。",
+        "cheri-berry": "区域内只出现常见种类。",
+        "bluk-berry": "少见种类出现权重翻倍。",
         "razz-berry": "提高捕捉几率。",
         "golden-razz-berry": "进一步提高捕捉几率。",
         "pinap-berry": "提高经验收益。",
@@ -1645,6 +1649,7 @@
         "dragon": "龙之石板",
         "dark": "恶颜石板",
         "steel": "钢铁石板",
+        "fairy": "妖精石板",
     }));
 
     const UNDERGROUND_FOSSIL_NAMES = new Map(Object.entries({
@@ -1657,6 +1662,8 @@
         "410": "盾甲龙",
         "564": "原盖海龟",
         "566": "始祖小鸟",
+        "696": "宝宝暴龙",
+        "698": "冰雪龙",
     }));
 
     const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06']);
@@ -1954,7 +1961,7 @@
                     case 'money': label = '金币'; amount = n; break;
                     case 'shards': label = '碎片'; amount = n; break;
                     case 'item':
-                        label = UNDERGROUND_ITEM_NAMES.get(id) ?? ('未收录道具 · ' + id);
+                        label = UNDERGROUND_ITEM_NAMES.get(id) ?? globalThis.I18N_DATA?.['zh-Hans']?.items?.[id] ?? ('未收录道具 · ' + id);
                         if (UNDERGROUND_ITEM_DESCRIPTIONS.has(id)) {
                             descriptions.set(label, UNDERGROUND_ITEM_DESCRIPTIONS.get(id));
                         }
@@ -2331,18 +2338,83 @@
             return teams;
         }
 
-        function summarize(floors) {
+        // Average over the loot table for each cleared floor. A handful of sampled rare
+        // drops would otherwise dominate the much smaller battle simulation sample.
+        function geodeYield(a, game, ug) {
+            const config = a.CONFIG.UNDERGROUND;
+            const loot = config.LOOT;
+            const save = game.S;
+            const unlocked = region => a.STORY.regionUnlocked(region, save.adv);
+            const allowed = id => {
+                if (id.endsWith('-stone') && !/^(fire|water|thunder|leaf|moon)-/.test(id))
+                    return unlocked(id === 'sun-stone' ? 'johto' : 'sinnoh');
+                const evolutions = Object.values(a.EVOLUTIONS).flat().filter(row => row.item === id);
+                return !evolutions.length || evolutions.some(row => unlocked(game.regionOfDex(row.to)));
+            };
+            const fossils = Object.entries(loot.FOSSILS).some(([region, list]) => unlocked(region) &&
+                (!loot.FOSSIL_AFTER?.includes(region) || list.some(([id]) => game.famIds(id).some(key => save.dex[key]))));
+            const plates = a.CONFIG.WORLDBOSS?.UNLOCK && game.regionDone(a.CONFIG.WORLDBOSS.UNLOCK) &&
+                (save.wb?.live || save.seen?.[493] || save.dex?.[493]);
+            const pool = loot.ITEMS.filter(row => {
+                if (row.kind === 'item') return (row.of || [row.id]).some(allowed);
+                if (row.kind === 'fossil') return fossils;
+                if (row.kind === 'plate') return plates;
+                return row.tier !== 4 || a.Mega?.open?.();
+            });
+            const bands = loot.BANDS.map((start, index) => {
+                function odds(guard) {
+                    let sum = 0, total = 0, supreme = 0;
+                    for (const row of pool) {
+                        if (guard && !row.guard) continue;
+                        const weight = row.w[index] || 0;
+                        sum += weight;
+                        if (row.kind !== 'geode') continue;
+                        total += weight;
+                        if (row.tier === 4) supreme += weight;
+                    }
+                    const rolls = guard ? loot.GUARD_ROLLS : loot.WALL_ROLLS;
+                    return {total: total * rolls / (sum || 1), supreme: supreme * rolls / (sum || 1)};
+                }
+                return {start, end: (loot.BANDS[index + 1] ?? config.FLOORS + 1) - 1, wall: odds(false), boss: odds(true)};
+            });
+            const cache = new Map();
+            return (from, floor) => {
+                const key = from + ':' + floor;
+                if (cache.has(key)) return cache.get(key);
+                const multiplier = Math.min(2, Math.max(1, (ug.bonusOf?.(from) || 1) * (config.LOOT_MULT || 1)));
+                let total = 0, supreme = 0;
+                for (const band of bands) {
+                    const start = Math.max(from, band.start), end = Math.min(floor, band.end);
+                    if (start > end) continue;
+                    const walls = end - start + 1;
+                    const gap = config.GUARD_EVERY;
+                    const bosses = gap ? Math.floor(end / gap) - Math.floor((start - 1) / gap) : 0;
+                    total += walls * band.wall.total + bosses * band.boss.total;
+                    supreme += walls * band.wall.supreme + bosses * band.boss.supreme;
+                }
+                const result = {geodes: total * multiplier, supreme: supreme * multiplier};
+                cache.set(key, result);
+                return result;
+            };
+        }
+
+        function summarize(trials) {
+            const floors = trials.map(row => row.floor);
             const sorted = [...floors].sort((left, right) => left - right);
             const middle = (sorted.length - 1) / 2;
             return {
                 low: sorted[Math.floor(middle / 2)], high: sorted[Math.ceil(middle * 1.5)],
                 peak: sorted.at(-1), median: (sorted[Math.floor(middle)] + sorted[Math.ceil(middle)]) / 2,
+                supreme: average(trials.map(row => row.supreme)),
+                geodes: average(trials.map(row => row.geodes)),
+                duration: average(trials.map(row => row.duration)),
                 mean: average(sorted), reached150: sorted.filter(floor => floor >= 150).length,
                 reached200: sorted.filter(floor => floor >= 200).length, trials: sorted.length,
             };
         }
 
-        const byDepth = (left, right) => right.median - left.median || right.mean - left.mean || right.low - left.low;
+        const byYield = (left, right) => right.supreme - left.supreme || right.geodes - left.geodes ||
+            left.duration - right.duration || right.median - left.median || right.mean - left.mean || right.low - left.low;
 
         self.onmessage = async ({data: {raw, now, names, helper, ports = []}}) => {
             try {
@@ -2394,19 +2466,22 @@
                         return row.values.get(region);
                     };
                 }
+                const estimateYield = geodeYield(a, game, ug);
                 async function simulate(team, theme, from, trial) {
                     const seed = `preview:${game.S.under?.n ?? 0}:${trial}`;
                     const result = await ug.simulate(team, theme, from, seed);
                     if (result.steps > 200000 && !result.floors) throw Error('战斗模拟超出限制。');
-                    return result.floors >= from ? result.floors : 0;
+                    const floor = result.floors >= from ? result.floors : 0;
+                    const steps = Math.max(result.end ?? 0, result.at?.at(-1) ?? result.steps) + 1;
+                    return {floor, ...estimateYield(from, floor), duration: steps * a.CONFIG.UNDERGROUND.STEP_MS};
                 }
                 if (helper) {
                     const roster = new Map(available.map(mon => [mon.uid, mon]));
                     helper.onmessage = async ({data: {uids, key, from, trial}}) => {
                         try {
                             const theme = ready.find(row => row.theme.key === key).theme;
-                            const floor = await simulate(uids.map(uid => roster.get(uid)), theme, from, trial);
-                            helper.postMessage({floor});
+                            const trialResult = await simulate(uids.map(uid => roster.get(uid)), theme, from, trial);
+                            helper.postMessage({trialResult});
                         } catch (error) { helper.postMessage({error: error.message}); }
                     };
                     return;
@@ -2431,7 +2506,7 @@
                     // Each engine runs one battle at a time. Index results by seed,
                     // so timing cannot change sample order or team comparisons.
                     async function evaluate(candidate, start, count, helpers = ports) {
-                        const floors = new Array(count);
+                        const trials = new Array(count);
                         const {team, from} = candidate;
                         const uids = team.map(mon => mon.uid);
                         let next = 0;
@@ -2439,14 +2514,14 @@
                             while (next < count) {
                                 const i = next++;
                                 const trial = start + i;
-                                floors[i] = port ? await new Promise((resolve, reject) => {
-                                    port.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.floor);
+                                trials[i] = port ? await new Promise((resolve, reject) => {
+                                    port.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.trialResult);
                                     port.postMessage({uids, key: theme.key, from, trial});
                                 }) : await simulate(team, theme, from, trial);
                             }
                         }
                         await Promise.all([null, ...helpers].map(work));
-                        return {...candidate, ...summarize(floors)};
+                        return {...candidate, ...summarize(trials)};
                     }
                     const candidates = [];
                     for (const [teamIndex, team] of teams.entries()) {
@@ -2454,22 +2529,22 @@
                         progress(teamIndex + 1, teams.length);
                     }
                     searches.set(bay, {theme, evaluate, measured: candidates});
-                    candidates.sort(byDepth);
+                    candidates.sort(byYield);
                     const finalists = [];
                     for (const candidate of candidates.slice(0, 4)) {
                         progress(teams.length, teams.length, '复试', finalists.length + 1, 4);
                         // Keep close finalists on one engine so helper scheduling cannot change the winner.
                         finalists.push(await evaluate(candidate, 3, 10, []));
                     }
-                    const best = finalists.sort(byDepth)[0];
+                    const best = finalists.sort(byYield)[0];
                     progress(teams.length, teams.length, '独立验证', 1, 1);
                     const estimate = await evaluate(best, 13, 24);
                     results.push({...estimate, bay, theme: theme.key, team: describeTeam(best.team)});
                 }
-                results.sort((left, right) => left.team && right.team ? byDepth(left, right) : Boolean(right.team) - Boolean(left.team));
+                results.sort((left, right) => left.team && right.team ? byYield(left, right) : Boolean(right.team) - Boolean(left.team));
                 const best = results[0]?.team ? results[0] : null;
                 if (!best) throw Error('当前存档没有找到可以同时上场的三人队。');
-                // Keep the deepest original recommendation. Only re-evaluate a theme if a prior
+                // Keep the highest-yield original recommendation. Only re-evaluate a theme if a prior
                 // team has taken one of its members. Reuse measurements for identical lineups.
                 const plan = [];
                 const reserved = new Set();
@@ -2491,8 +2566,8 @@
                             for (const from of starts) options.push(await evaluate({team, from}, 0, 3));
                         }
                         const retest = [];
-                        for (const row of options.sort(byDepth).slice(0, 2)) retest.push(await evaluate(row, 3, 10));
-                        const estimate = await evaluate(retest.sort(byDepth)[0], 13, 24);
+                        for (const row of options.sort(byYield).slice(0, 2)) retest.push(await evaluate(row, 3, 10));
+                        const estimate = await evaluate(retest.sort(byYield)[0], 13, 24);
                         pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
                     }
                     plan.push(pick);
@@ -3139,7 +3214,7 @@
         button.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        output.append(element('p', '一次规划多个主题，只用 100 级成员，各队不重复。第一队算好即可先派遣。', 'muted'));
+        output.append(element('p', '按每趟预计至尊晶洞数、晶洞总数、用时依次择优。仅用 100 级成员，各队不重复。第一队算好即可先派遣。', 'muted'));
         view.append(button, output);
         let running = null;
 
@@ -3159,7 +3234,13 @@
             const floor = value => value < item.from ? '未过起始层' : `${value} 层`;
             return `第 ${item.from} 层出发 · 中位 ${floor(item.median)} · 中间 50% 为 ${floor(item.low)} 至 ${floor(item.high)} · 最高 ${floor(item.peak)}`;
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v1';
+        const yieldText = row => {
+            const minutes = Math.ceil(row.duration / 60000);
+            const time = minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分钟';
+            const count = value => value > 0 && value < .001 ? '<0.001' : String(+value.toFixed(3));
+            return '预计每趟至尊 ' + count(row.supreme) + ' 颗 · 晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time;
+        };
+        const cacheKey = 'pokecatch-plugin.underground-plan.v2';
         const recommendations = element('div');
         output.before(recommendations);
         const dayKey = () => {
@@ -3214,7 +3295,7 @@
                     left--;
                     const group = element('section');
                     field(group, ++ready === 1 ? '优先派这一队　' : '后续派遣　', label);
-                    group.append(element('p', depths(row)), element('p', members(row)),
+                    group.append(element('p', yieldText(row), 'egg-shiny'), element('p', depths(row)), element('p', members(row)),
                         element('p', '到 150 层 ' + row.reached150 + '/' + row.trials + ' 次 · 到 200 层 ' +
                             row.reached200 + '/' + row.trials + ' 次', 'muted'));
                     fragment.append(group);
@@ -3304,17 +3385,17 @@
                         const {best, results, unknown, available} = data;
                         remember(run, data.plan);
                         const comparison = element('details');
-                        comparison.append(element('summary', '查看各主题单独最优（可能共用成员）'));
+                        comparison.append(element('summary', '查看各主题单独收益（可能共用成员）'));
                         for (const item of results) {
                             field(comparison, describe(item) + '　', item.team ? depths(item) : '没有找到可上场的三人队');
-                            if (item.team) comparison.append(element('p', members(item), 'muted'));
+                            if (item.team) comparison.append(element('p', yieldText(item)), element('p', members(item), 'muted'));
                         }
                         output.append(comparison);
                         const count = data.plan.length;
                         const reason = count >= results.length ? '' : count >= data.attempts ?
                             ' · 已按今日剩余次数安排' : ' · 其余主题缺少可组合的成员';
                         output.append(element('p', '共安排 ' + count + ' 队，队员不重复' + reason +
-                            '。每队独立验证 ' + best.trials + ' 次，实际层数会波动。', 'muted'));
+                            '。每队独立验证 ' + best.trials + ' 次，已计起始层加成和跳层损失。至尊计入总数，均为平均预估，不含里程碑和重复石板兑换。', 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                     }
                     finish(run);
@@ -3386,7 +3467,7 @@
                 const {completed, floors, from, loot, end, recalled} = undergroundProgress(slot, now);
                 const reaching = completed < from ? '尚未完成起始层' : '第 ' + completed + ' 层';
                 const currentLabel = recalled != null ? '已召回 · ' : end <= now ? '已结束 · ' : '';
-                field(group, '主题　', String(slot.theme ?? '未知'));
+                field(group, '主题　', UNDERGROUND_THEME_NAMES[slot.theme] ?? String(slot.theme ?? '未知'));
                 field(group, '起始楼层　', String(from));
                 field(group, '当前进度　', currentLabel + reaching);
                 field(group, '预计最终楼层　', String(floors));
