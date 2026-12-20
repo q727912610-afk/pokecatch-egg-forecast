@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.32
+// @version      1.3.33
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -3575,7 +3575,7 @@
                 return;
             }
             if (badge) return;
-            const marker = element('span', '今日已参加', 'pc-under-badge');
+            const marker = element('span', '1', 'pc-under-badge');
             marker.title = '今天已参加过地下通道';
             marker.setAttribute('aria-label', marker.title);
             card.append(marker);
@@ -3610,10 +3610,13 @@
             .pc-taste-badge > .raising { color:#ff6969; }
             .pc-taste-badge > .full { color:#ffdf42; }
             @media (max-width:640px) { .pc-taste-badge { font-size:8px; } }
-            .pc-under-badge { position:absolute; left:50%; top:1px; transform:translateX(-50%);
-                z-index:4; pointer-events:none; padding:1px 2px; color:#fff1be; background:#583a13ed;
-                border-radius:3px; font:700 10px/1.2 system-ui,sans-serif; white-space:nowrap; }
-            @media (max-width:640px) { .pc-under-badge { font-size:8px; } }
+            .pc-under-badge { position:absolute; top:2px; right:2px; z-index:4; pointer-events:none;
+                display:grid; place-items:center; width:14px; height:14px; padding:0; border-radius:50%;
+                color:#352000; background:#ffda70; box-shadow:0 0 0 1px #261904;
+                font:800 11px/1 system-ui,sans-serif; }
+            @media (max-width:640px) { .pc-under-badge { width:12px; height:12px; font-size:10px; } }
+            :is(.slot, .ug-slot):has(> .pc-under-badge) > .pc-taste-badge { font-size:8px; }
+            :is(.slot, .ug-slot) > .pc-under-badge { top:1px; right:1px; width:11px; height:11px; font-size:9px; }
         `));
         function refresh() {
             if (document.hidden) return;
