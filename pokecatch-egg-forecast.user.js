@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.33
+// @version      1.3.34
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2340,7 +2340,9 @@
 
         // Average over the loot table for each cleared floor. A handful of sampled rare
         // drops would otherwise dominate the much smaller battle simulation sample.
-        function geodeYield(a, game, ug) {
+        const candyIds = ['exp-candy-s', 'exp-candy-m', 'exp-candy-xl', 'exp-candy-big'];
+        const rewardKeys = ['geodes', 'supreme', 'rareCandy', ...candyIds];
+        function expeditionYield(a, game, ug) {
             const config = a.CONFIG.UNDERGROUND;
             const loot = config.LOOT;
             const save = game.S;
@@ -2355,25 +2357,36 @@
                 (!loot.FOSSIL_AFTER?.includes(region) || list.some(([id]) => game.famIds(id).some(key => save.dex[key]))));
             const plates = a.CONFIG.WORLDBOSS?.UNLOCK && game.regionDone(a.CONFIG.WORLDBOSS.UNLOCK) &&
                 (save.wb?.live || save.seen?.[493] || save.dex?.[493]);
-            const pool = loot.ITEMS.filter(row => {
-                if (row.kind === 'item') return (row.of || [row.id]).some(allowed);
+            const pool = loot.ITEMS.map(row => row.kind === 'item'
+                ? {...row, choices: (row.of || [row.id]).filter(allowed)} : row).filter(row => {
+                if (row.kind === 'item') return row.choices.length;
                 if (row.kind === 'fossil') return fossils;
                 if (row.kind === 'plate') return plates;
                 return row.tier !== 4 || a.Mega?.open?.();
             });
+            const empty = () => Object.fromEntries(rewardKeys.map(key => [key, 0]));
             const bands = loot.BANDS.map((start, index) => {
                 function odds(guard) {
-                    let sum = 0, total = 0, supreme = 0;
+                    let sum = 0;
+                    const weights = empty();
                     for (const row of pool) {
                         if (guard && !row.guard) continue;
                         const weight = row.w[index] || 0;
                         sum += weight;
-                        if (row.kind !== 'geode') continue;
-                        total += weight;
-                        if (row.tier === 4) supreme += weight;
+                        if (row.kind === 'geode') {
+                            weights.geodes += weight;
+                            if (row.tier === 4) weights.supreme += weight;
+                        } else if (row.kind === 'item') {
+                            for (const id of row.choices) {
+                                const share = weight / row.choices.length;
+                                if (id === 'rare-candy') weights.rareCandy += share;
+                                else if (candyIds.includes(id)) weights[id] += share;
+                            }
+                        }
                     }
                     const rolls = guard ? loot.GUARD_ROLLS : loot.WALL_ROLLS;
-                    return {total: total * rolls / (sum || 1), supreme: supreme * rolls / (sum || 1)};
+                    for (const key of rewardKeys) weights[key] *= rolls / (sum || 1);
+                    return weights;
                 }
                 return {start, end: (loot.BANDS[index + 1] ?? config.FLOORS + 1) - 1, wall: odds(false), boss: odds(true)};
             });
@@ -2382,17 +2395,19 @@
                 const key = from + ':' + floor;
                 if (cache.has(key)) return cache.get(key);
                 const multiplier = Math.min(2, Math.max(1, (ug.bonusOf?.(from) || 1) * (config.LOOT_MULT || 1)));
-                let total = 0, supreme = 0;
+                const result = empty();
                 for (const band of bands) {
                     const start = Math.max(from, band.start), end = Math.min(floor, band.end);
                     if (start > end) continue;
                     const walls = end - start + 1;
                     const gap = config.GUARD_EVERY;
                     const bosses = gap ? Math.floor(end / gap) - Math.floor((start - 1) / gap) : 0;
-                    total += walls * band.wall.total + bosses * band.boss.total;
-                    supreme += walls * band.wall.supreme + bosses * band.boss.supreme;
+                    for (const name of rewardKeys) {
+                        result[name] += walls * band.wall[name] + bosses * band.boss[name];
+                    }
                 }
-                const result = {geodes: total * multiplier, supreme: supreme * multiplier};
+                for (const name of rewardKeys) result[name] *= multiplier;
+                result.candyXP = candyIds.reduce((xp, id) => xp + result[id] * a.CONFIG.EXP_CANDIES[id].xp, 0);
                 cache.set(key, result);
                 return result;
             };
@@ -2405,19 +2420,29 @@
             return {
                 low: sorted[Math.floor(middle / 2)], high: sorted[Math.ceil(middle * 1.5)],
                 peak: sorted.at(-1), median: (sorted[Math.floor(middle)] + sorted[Math.ceil(middle)]) / 2,
-                supreme: average(trials.map(row => row.supreme)),
-                geodes: average(trials.map(row => row.geodes)),
+                ...Object.fromEntries([...rewardKeys, 'candyXP'].map(key => [key, average(trials.map(row => row[key]))])),
                 duration: average(trials.map(row => row.duration)),
                 mean: average(sorted), reached150: sorted.filter(floor => floor >= 150).length,
                 reached200: sorted.filter(floor => floor >= 200).length, trials: sorted.length,
             };
         }
 
-        const byYield = (left, right) => right.supreme - left.supreme || right.geodes - left.geodes ||
-            left.duration - right.duration || right.median - left.median || right.mean - left.mean || right.low - left.low;
+        function compareYield(priority) {
+            const order = priority === 'rare' ? ['rareCandy', 'candyXP', 'supreme', 'geodes'] :
+                priority === 'xp' ? ['candyXP', 'rareCandy', 'supreme', 'geodes'] :
+                ['supreme', 'geodes', 'rareCandy', 'candyXP'];
+            return (left, right) => {
+                for (const key of order) {
+                    const diff = right[key] - left[key];
+                    if (Math.abs(diff) > 1e-9) return diff;
+                }
+                return left.duration - right.duration || right.median - left.median || right.mean - left.mean || right.low - left.low;
+            };
+        }
 
-        self.onmessage = async ({data: {raw, now, names, helper, ports = []}}) => {
+        self.onmessage = async ({data: {raw, now, names, helper, ports = [], priority}}) => {
             try {
+                const byYield = compareYield(priority);
                 const snapshot = JSON.parse(raw);
                 const collection = snapshot?.fmt === 2 ? snapshot.mz?.m : snapshot?.mons;
                 if (!snapshot?.adv || !Array.isArray(collection) || (snapshot.fmt !== undefined && snapshot.fmt !== 2)) {
@@ -2466,7 +2491,7 @@
                         return row.values.get(region);
                     };
                 }
-                const estimateYield = geodeYield(a, game, ug);
+                const estimateYield = expeditionYield(a, game, ug);
                 async function simulate(team, theme, from, trial) {
                     const seed = `preview:${game.S.under?.n ?? 0}:${trial}`;
                     const result = await ug.simulate(team, theme, from, seed);
@@ -3214,8 +3239,18 @@
         button.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        output.append(element('p', '按每趟预计至尊晶洞数、晶洞总数、用时依次择优。仅用 100 级成员，各队不重复。第一队算好即可先派遣。', 'muted'));
-        view.append(button, output);
+        const priority = element('select');
+        const choices = {geodes: '至尊晶洞优先', rare: '神奇糖果优先', xp: '经验糖果优先'};
+        for (const [value, title] of Object.entries(choices)) {
+            const option = element('option', title);
+            option.value = value;
+            priority.append(option);
+        }
+        priority.setAttribute('aria-label', '地下通道配队目标');
+        const hint = () => output.replaceChildren(element('p',
+            '按每趟收益推荐，经验糖果按总经验比较。仅用 100 级成员，各队不重复。第一队算好即可先派遣。', 'muted'));
+        hint();
+        view.append(priority, button, output);
         let running = null;
 
         function finish(run) {
@@ -3223,6 +3258,7 @@
             runningPreviews.delete(run);
             run.controller.abort();
             run.worker?.terminate();
+            priority.disabled = false;
             for (const helper of run.helpers || []) helper.terminate();
             if (run.url) URL.revokeObjectURL(run.url);
             running = null;
@@ -3234,13 +3270,25 @@
             const floor = value => value < item.from ? '未过起始层' : `${value} 层`;
             return `第 ${item.from} 层出发 · 中位 ${floor(item.median)} · 中间 50% 为 ${floor(item.low)} 至 ${floor(item.high)} · 最高 ${floor(item.peak)}`;
         };
-        const yieldText = row => {
+        const yieldDetails = row => {
             const minutes = Math.ceil(row.duration / 60000);
             const time = minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分钟';
             const count = value => value > 0 && value < .001 ? '<0.001' : String(+value.toFixed(3));
-            return '预计每趟至尊 ' + count(row.supreme) + ' 颗 · 晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time;
+            const amounts = ['exp-candy-s', 'exp-candy-m', 'exp-candy-xl', 'exp-candy-big'].map(id => row[id]);
+            const xp = Math.round(row.candyXP).toLocaleString('zh-CN');
+            const breakdown = element('details');
+            breakdown.append(element('summary', '神奇糖果 ' + count(row.rareCandy) + ' 颗 · 经验糖果 ' +
+                count(amounts.reduce((sum, n) => sum + n, 0)) + ' 颗（约 ' + xp + ' 经验）'),
+                element('p', ['S', 'M', 'XL', '特大'].map((size, i) => size + ' × ' + count(amounts[i])).join(' · '), 'muted'));
+            return [element('p', '预计每趟至尊 ' + count(row.supreme) + ' 颗 · 晶洞共 ' + count(row.geodes) +
+                ' 颗 · 约 ' + time, 'egg-shiny'), breakdown];
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v2';
+        const cacheKey = 'pokecatch-plugin.underground-plan.v3';
+        const priorityKey = 'pokecatch-plugin.underground-priority';
+        try {
+            const prior = localStorage.getItem(priorityKey);
+            if (Object.hasOwn(choices, prior)) priority.value = prior;
+        } catch {}
         const recommendations = element('div');
         output.before(recommendations);
         const dayKey = () => {
@@ -3295,7 +3343,7 @@
                     left--;
                     const group = element('section');
                     field(group, ++ready === 1 ? '优先派这一队　' : '后续派遣　', label);
-                    group.append(element('p', yieldText(row), 'egg-shiny'), element('p', depths(row)), element('p', members(row)),
+                    group.append(...yieldDetails(row), element('p', depths(row)), element('p', members(row)),
                         element('p', '到 150 层 ' + row.reached150 + '/' + row.trials + ' 次 · 到 200 层 ' +
                             row.reached200 + '/' + row.trials + ' 次', 'muted'));
                     fragment.append(group);
@@ -3314,9 +3362,16 @@
         }
         try {
             savedPlan = JSON.parse(sessionStorage.getItem(cacheKey));
-            if (savedPlan?.plan?.length) refreshPlan(true);
+            if (savedPlan?.plan?.length && savedPlan.priority === priority.value) refreshPlan(true);
             else savedPlan = null;
         } catch { savedPlan = null; }
+        priority.addEventListener('change', () => {
+            savedPlan = null;
+            recommendations.replaceChildren();
+            hint();
+            try { sessionStorage.removeItem(cacheKey); } catch {}
+            try { localStorage.setItem(priorityKey, priority.value); } catch {}
+        });
         new MutationObserver(() => refreshPlan()).observe(view, {attributes: true, attributeFilter: ['hidden']});
         document.addEventListener('visibilitychange', () => refreshPlan());
         setInterval(() => refreshPlan(), 2000);
@@ -3334,6 +3389,7 @@
             }
             const run = {controller: new AbortController()};
             running = run;
+            priority.disabled = true;
             runningPreviews.add(run);
             button.textContent = '停止模拟';
             output.replaceChildren(element('p', '正在读取存档和战斗规则…', 'muted'));
@@ -3344,7 +3400,7 @@
                 if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
-                run.identity = {owner: encounterSeed(JSON.parse(raw)), day: dayKey(), build};
+                run.identity = {owner: encounterSeed(JSON.parse(raw)), day: dayKey(), build, priority: priority.value};
                 const now = undergroundNow();
                 const {signal} = run.controller;
                 const [response, names] = await Promise.all([
@@ -3388,7 +3444,7 @@
                         comparison.append(element('summary', '查看各主题单独收益（可能共用成员）'));
                         for (const item of results) {
                             field(comparison, describe(item) + '　', item.team ? depths(item) : '没有找到可上场的三人队');
-                            if (item.team) comparison.append(element('p', yieldText(item)), element('p', members(item), 'muted'));
+                            if (item.team) comparison.append(...yieldDetails(item), element('p', members(item), 'muted'));
                         }
                         output.append(comparison);
                         const count = data.plan.length;
@@ -3421,7 +3477,7 @@
                         break;
                     }
                 }
-                run.worker.postMessage({raw, now, names, ports}, ports);
+                run.worker.postMessage({raw, now, names, ports, priority: run.identity.priority}, ports);
             } catch (error) {
                 if (running !== run) return;
                 output.replaceChildren(element('p', error.message, 'notice'));
