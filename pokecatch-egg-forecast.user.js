@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.36
+// @version      1.3.37
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2362,10 +2362,27 @@
         // drops would otherwise dominate the much smaller battle simulation sample.
         const candyIds = ['exp-candy-s', 'exp-candy-m', 'exp-candy-xl', 'exp-candy-big'];
         const tierKeys = ['common', 'uncommon', 'rare', 'legendary', 'supreme'];
-        const rewardKeys = ['geodes', ...tierKeys, 'rareCandy', ...candyIds];
+        const rewardKeys = ['geodes', ...tierKeys, 'shards', 'money', 'fossils', 'rareCandy', ...candyIds];
+
+        function geodeValues(config, ug) {
+            // Roll upgrades first, then fall back to the next lower non-empty gem pool.
+            const pools = ug.gemKinds();
+            const values = tierKeys.map((_, tier) => {
+                while (tier > 0 && !pools[tier]?.length) tier--;
+                return pools[tier]?.length ? config.GEM_PRICE[tier] : 0;
+            });
+            // Only the first three tiers can upgrade. Legendary never rolls into Supreme.
+            for (let tier = 2; tier >= 0; tier--) {
+                const chance = config.GEODE_UP[tier];
+                values[tier] += chance * (values[tier + 1] - values[tier]);
+            }
+            return values;
+        }
+
         function expeditionYield(a, game, ug) {
             const config = a.CONFIG.UNDERGROUND;
             const loot = config.LOOT;
+            const prices = geodeValues(config, ug);
             const save = game.S;
             const unlocked = region => a.STORY.regionUnlocked(region, save.adv);
             const allowed = id => {
@@ -2390,6 +2407,7 @@
                 function odds(guard) {
                     let sum = 0;
                     const weights = empty();
+                    const amount = guard ? loot.GUARD_MULT : 1;
                     for (const row of pool) {
                         if (guard && !row.guard) continue;
                         const weight = row.w[index] || 0;
@@ -2397,6 +2415,12 @@
                         if (row.kind === 'geode') {
                             weights.geodes += weight;
                             weights[tierKeys[row.tier]] += weight;
+                        } else if (row.kind === 'shards') {
+                            weights.shards += weight * loot.SHARDS[index] * amount;
+                        } else if (row.kind === 'money') {
+                            weights.money += weight * loot.MONEY[index] * amount;
+                        } else if (row.kind === 'fossil') {
+                            weights.fossils += weight;
                         } else if (row.kind === 'item') {
                             for (const id of row.choices) {
                                 const share = weight / row.choices.length;
@@ -2407,6 +2431,9 @@
                     }
                     const rolls = guard ? loot.GUARD_ROLLS : loot.WALL_ROLLS;
                     for (const key of rewardKeys) weights[key] *= rolls / (sum || 1);
+                    // Guaranteed rewards are independent of the random wall/guard rolls.
+                    if (guard) weights.shards += loot.GUARD_SHARDS[index];
+                    else weights.money += loot.FIGHT[index];
                     return weights;
                 }
                 return {start, end: (loot.BANDS[index + 1] ?? config.FLOORS + 1) - 1, wall: odds(false), boss: odds(true)};
@@ -2428,6 +2455,7 @@
                     }
                 }
                 for (const name of rewardKeys) result[name] *= multiplier;
+                result.geodeValue = tierKeys.reduce((sum, name, tier) => sum + result[name] * prices[tier], 0);
                 result.candyXP = candyIds.reduce((xp, id) => xp + result[id] * a.CONFIG.EXP_CANDIES[id].xp, 0);
                 cache.set(key, result);
                 return result;
@@ -2438,21 +2466,27 @@
             const floors = trials.map(row => row.floor);
             const sorted = [...floors].sort((left, right) => left - right);
             const middle = (sorted.length - 1) / 2;
+            const rewards = Object.fromEntries([...rewardKeys, 'candyXP', 'geodeValue'].map(key =>
+                [key, average(trials.map(row => row[key]))]));
+            const shardValue = rewards.shards + rewards.geodeValue;
+            const duration = average(trials.map(row => row.duration));
+            // Total value / total elapsed hours, not the mean of individual run rates.
+            const hourlyValue = duration > 0 ? shardValue * 3600000 / duration : 0;
             return {
                 low: sorted[Math.floor(middle / 2)], high: sorted[Math.ceil(middle * 1.5)],
                 peak: sorted.at(-1), median: (sorted[Math.floor(middle)] + sorted[Math.ceil(middle)]) / 2,
-                ...Object.fromEntries([...rewardKeys, 'candyXP'].map(key => [key, average(trials.map(row => row[key]))])),
-                duration: average(trials.map(row => row.duration)),
+                ...rewards, shardValue, hourlyValue, duration,
                 mean: average(sorted), reached150: sorted.filter(floor => floor >= 150).length,
                 reached200: sorted.filter(floor => floor >= 200).length, trials: sorted.length,
             };
         }
 
         function compareYield(priority) {
-            const order = priority === 'rare' ? ['rareCandy', 'candyXP', 'geodes', 'mean'] :
-                priority === 'xp' ? ['candyXP', 'rareCandy', 'geodes', 'mean'] :
-                priority === 'depth' ? ['mean', 'median', 'geodes', 'rareCandy', 'candyXP'] :
-                ['geodes', 'mean', 'rareCandy', 'candyXP'];
+            const order = priority === 'rare' ? ['rareCandy', 'candyXP', 'shardValue', 'mean'] :
+                priority === 'xp' ? ['candyXP', 'rareCandy', 'shardValue', 'mean'] :
+                priority === 'depth' ? ['mean', 'median', 'shardValue', 'rareCandy', 'candyXP'] :
+                priority === 'hourly' ? ['hourlyValue', 'shardValue', 'rareCandy', 'candyXP'] :
+                ['shardValue', 'hourlyValue', 'rareCandy', 'candyXP'];
             return (left, right) => {
                 for (const key of order) {
                     const diff = right[key] - left[key];
@@ -2540,14 +2574,35 @@
                         .flatMap(row => game.S.eventTeams?.['under:' + row.bay] || []));
                     return available.filter(mon => !locked.has(mon.uid));
                 };
+                // Share the shortlist between the two shard objectives. A different start can
+                // win on both metrics after the longer replay, even if it lost the initial screen.
+                const valueMode = priority === 'value' || priority === 'hourly';
+                const byTrip = compareYield('value'), byHour = compareYield('hourly');
                 function shortlist(rows, native, limit) {
-                    const sorted = rows.sort(byYield);
-                    const top = sorted.slice(0, limit);
+                    const sorted = rows.sort(valueMode ? byTrip : byYield);
+                    const top = new Set();
+                    if (valueMode) {
+                        const fastest = [...rows].sort(byHour);
+                        for (let i = 0; i < rows.length && top.size < limit; i++) {
+                            top.add(sorted[i]);
+                            if (top.size < limit) top.add(fastest[i]);
+                        }
+                    } else {
+                        for (const row of sorted.slice(0, limit)) top.add(row);
+                    }
                     const baseline = native && sorted.find(row => row.team === native);
-                    if (baseline && !top.includes(baseline)) top.push(baseline);
-                    return top;
+                    if (baseline) top.add(baseline);
+                    return [...top];
                 }
                 async function validate(finalists, nativeTeam, evaluate) {
+                    if (valueMode) {
+                        const trip = finalists.sort(byTrip)[0];
+                        const hour = finalists.sort(byHour)[0];
+                        const first = await evaluate(trip, 13, 24);
+                        if (trip === hour) return first;
+                        const second = await evaluate(hour, 13, 24);
+                        return byYield(second, first) < 0 ? second : first;
+                    }
                     const best = finalists.sort(byYield)[0];
                     const estimate = await evaluate(best, 13, 24);
                     if (priority !== 'depth' || !nativeTeam) return estimate;
@@ -3393,7 +3448,8 @@
         const priority = element('select');
         const dispatch = element('button', '模拟并派遣全部');
         dispatch.type = 'button';
-        const choices = {geodes: '晶洞总数优先', depth: '爬层优先', rare: '神奇糖果优先', xp: '经验糖果优先'};
+        const choices = {value: '综合收益优先', hourly: '每小时收益优先', depth: '爬层优先',
+            rare: '神奇糖果优先', xp: '经验糖果优先'};
         for (const [value, title] of Object.entries(choices)) {
             const option = element('option', title);
             option.value = value;
@@ -3401,9 +3457,13 @@
         }
         priority.setAttribute('aria-label', '地下通道配队目标');
         const hint = () => output.replaceChildren(element('p',
-            '五档晶洞每颗都算 1 颗。爬层按平均终点比较，经验糖果按总经验比较。仅选 100 级成员，各队不重复。', 'muted'));
+            '综合收益按每趟碎片等值比较，每小时收益再除以预计用时。爬层看平均终点，经验糖果看总经验。仅选 100 级成员，各队不重复。', 'muted'));
         hint();
-        view.append(priority, button, dispatch, element('p', '派遣全部会按推荐顺序逐队出发，消耗今日次数。只看推荐请点「模拟可出发主题」。', 'muted'), output);
+        const pricing = element('details');
+        pricing.append(element('summary', '碎片等值怎么算？'),
+            element('p', '每趟等值 = 直接掉落的碎片 + 晶洞折算价值。宝石从普通到至尊按 100、170、340、1,000、5,000 碎片估值。计入连续升档和当前奖池，传说不会升为至尊。', 'muted'),
+            element('p', '只有直接掉落的碎片能入账。至尊宝石用参考价，柜台暂不出售。糖果、金币、化石和超级石不折算。每小时等值按模拟总收益除以总耗时计算。', 'muted'));
+        view.append(priority, button, dispatch, element('p', '派遣全部会按推荐顺序逐队出发，消耗今日次数。只看推荐请点「模拟可出发主题」。', 'muted'), pricing, output);
         let running = null;
 
         function finish(run) {
@@ -3431,16 +3491,20 @@
             const time = minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分钟';
             const count = value => value > 0 && value < .001 ? '<0.001' : String(+value.toFixed(3));
             const amounts = ['exp-candy-s', 'exp-candy-m', 'exp-candy-xl', 'exp-candy-big'].map(id => row[id]);
-            const xp = Math.round(row.candyXP).toLocaleString('zh-CN');
+            const whole = n => Math.round(n).toLocaleString('zh-CN');
+            const xp = whole(row.candyXP);
             const breakdown = element('details');
             breakdown.append(element('summary', '神奇糖果 ' + count(row.rareCandy) + ' 颗 · 经验糖果 ' +
                 count(amounts.reduce((sum, n) => sum + n, 0)) + ' 颗（约 ' + xp + ' 经验）'),
-                element('p', ['S', 'M', 'XL', '特大'].map((size, i) => size + ' × ' + count(amounts[i])).join(' · '), 'muted'));
+                element('p', ['S', 'M', 'XL', '特大'].map((size, i) => size + ' × ' + count(amounts[i])).join(' · '), 'muted'),
+                element('p', '金币约 ' + whole(row.money) + ' · 化石约 ' + count(row.fossils) + ' 个', 'muted'));
             const tiers = [row.common, row.uncommon, row.rare, row.legendary, row.supreme];
-            return [element('p', '预计每趟晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time, 'egg-shiny'),
+            return [element('p', '碎片等值 · 每趟约 ' + whole(row.shardValue) + ' · 每小时约 ' + whole(row.hourlyValue), 'egg-shiny'),
+                element('p', '直接掉落 ' + count(row.shards) + ' 碎片 · 晶洞折合约 ' + whole(row.geodeValue) + ' 碎片', 'muted'),
+                element('p', '预计每趟晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time),
                 element('p', [...GEODE_TIERS, '至尊'].map((name, i) => name + ' ' + count(tiers[i])).join(' · ')), breakdown];
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v4';
+        const cacheKey = 'pokecatch-plugin.underground-plan.v5';
         const priorityKey = 'pokecatch-plugin.underground-priority';
         try {
             const prior = localStorage.getItem(priorityKey);
