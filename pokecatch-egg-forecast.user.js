@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.38
-// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
+// @version      1.3.39
+// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
 // @grant        none
@@ -6122,6 +6122,343 @@
         pusherRead.addEventListener('click', readPusher);
     }
 
+    // Only load the market and settlement code from a verified public bundle, in the worker.
+    const WORLD_TRADE_BUILDS = new Set(['34dfb8a4eb']);
+
+    function worldTradeWorkerSource(source, native) {
+        const section = (start, end, after = 0) => {
+            const i = source.indexOf(start, after);
+            const j = source.indexOf(end, i + start.length);
+            if (i < 0 || j < 0) throw Error('找不到世界交换规则，请更新插件。');
+            return source.slice(i, j);
+        };
+        const board = section('a.WORLD_POP={', ',a.MarketFx=function');
+        const post = source.indexOf('Le=()=>ya.WORLD_TRADE?.ON&&a.WorldTrade');
+        if (post < 0) throw Error('找不到交换结算规则。');
+        const roll = section('le=t=>{let n=2166136261;', 'const ia=()=>Array.isArray(P.S.worldOuts)', post);
+        const settle = section('const qa=(t,n=Date.now())=>{ea(t,n)', 'async function Ka(', post);
+        return `onmessage=({data})=>{try{
+            const report=(${worldTradeReport})(function(a,e,${native.timer},${native.interval},localStorage,document,location,Math){
+                const Nn=performance;
+                ${undergroundEngineSource(source)};
+                ${board};
+                const Le=()=>a.WorldTrade,${roll}
+                ${settle}
+                return qa;
+            },data);
+            postMessage({report});
+        }catch(error){postMessage({error:error.message})}};`;
+    }
+
+    function worldTradeReport(engine, {raw, now, minutes, names, translations = {}}) {
+        const original = JSON.parse(raw);
+        const id = original?.trainer?.id;
+        if (!id || (original.fmt == null ? !Array.isArray(original.mons) :
+            original.fmt !== 2 || !Array.isArray(original.mz?.m))) throw Error('请先进入游戏，等本机保存训练家资料后再试。');
+        const runtime = {Clock: {now: () => now}, dispatchEvent() {}, addEventListener() {}};
+        const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
+        const settle = engine(runtime, text => text, () => 0, () => 0, storage,
+            {documentElement: {lang: 'fr'}, querySelector: () => null}, {hostname: ''}, Math);
+        const {Game: game, WorldTrade: world, STORY, CONFIG, FORMS} = runtime;
+        game.load();
+        const save = game.S;
+        if (!CONFIG.WORLD_TRADE?.ON || save.trainer?.id !== id) throw Error('世界交换未开放或本机存档无法读取。');
+        const minute = 60000, hour = 60 * minute, end = now + minutes * minute;
+        const date = new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Paris'});
+        const today = date.format(now);
+        const caps = world.caps();
+        const used = save.worldReset1912 && save.worldDay?.d === today ? save.worldDay.ns : [];
+        const left = caps.map((cap, tier) => Math.max(0, cap - (used[tier] || 0)));
+        const available = left.slice();
+        const orders = [...(save.worldOuts || []), save.tradeOut].filter(t => t?.world && t.mon);
+        const bases = {};
+        for (const {id, base, form} of FORMS.LIST) {
+            bases[id] = base;
+            if (names[base] && !names[id]) names[id] = names[base] + '（' + (translations[form] || '#' + id) + '）';
+        }
+        const label = n => names[n] || game.DEX[n]?.name || '#' + n;
+        const own = orders.map(t => {
+            // Resolve a private copy through expiry, including the first tick and guaranteed acceptance.
+            const offer = {...t};
+            const shiny = !!t.mon.shiny;
+            const tier = world.tier(t.mon.id);
+            const reserved = shiny && (!t.day || t.day === today);
+            if (reserved) available[tier]--;
+            const target = t.want || (t.anyId && world.worldForm(t.anyId, t.id));
+            const known = !!t.id && Number.isFinite(t.expires) && !!game.DEX[target];
+            if (known) settle(offer, t.expires);
+            const accepted = known && !offer.no && !!offer.ready && offer.ready < t.expires;
+            return {give: label(t.mon.id), get: target ? label(target) : '神秘异色', shiny, tier, reserved,
+                known, accepted, at: accepted ? offer.ready : t.expires};
+        }).sort((a, b) => a.at - b.at);
+        let reset = Math.floor(now / hour) * hour;
+        do { reset += hour; } while (date.format(reset) === today);
+        const free = available.map(n => Math.max(0, n));
+        const unlock = free.map(n => n ? 0 : reset);
+        for (const row of own) {
+            if (!row.reserved || !row.known || row.at >= reset) continue;
+            const tier = row.tier;
+            if (row.accepted && left[tier] > 0) {
+                left[tier]--;
+                continue;
+            }
+            // A returned offer releases its reservation without spending the daily quota.
+            if (row.accepted) row.capped = true;
+            if (++available[tier] === 1) unlock[tier] = Math.max(now, row.at);
+        }
+        const hours = Array.from({length: 25}, (_, i) => {
+            const at = (Math.floor(now / hour) + i) * hour;
+            return {at, level: world.moodLevel(at)};
+        });
+        const view = save.link?.side || 'all';
+        const inView = n => !save.link || game.onSideWild(n, view);
+        const regs = [...new Set(STORY.REGIONS.filter(r => r.open && r.dex).map(r => game.regionOfDex(r.dex[0])))];
+        const excluded = n => game.DEX[n].legendary || game.DEX[n].mythical || game.DEX[n].unique || game.DEX[n].mega;
+        const quest = n => CONFIG.SOLO && CONFIG.ONLINE_TRADE.QUEST.includes(n) &&
+            !CONFIG.PENSION.ONE_ONLY?.includes(n) && save.dex[n]?.n !== 1;
+        const ok = n => !excluded(n) && (game.questTrade(n, false) || quest(n)) && inView(n);
+        const last = game.roadLastUid();
+        const allowed = m => !save.link || game.groupOf(m.reg) === view && inView(m.id);
+        const stock = save.mons.filter(m => allowed(m) && !game.tradeBlock(m, {last}));
+        for (const {mon: m} of game.pension().mons) {
+            if (!m.fav && !excluded(m.id) && game.questTrade(m.id, m.shiny) &&
+                (!m.shiny || game.shinyTradeOk(m.id)) && allowed(m)) stock.push(m);
+        }
+        const byId = new Map();
+        const pool = [[], [], []];
+        const key = (n, shiny) => n * 2 + Number(!!shiny);
+        for (const m of stock) {
+            const k = key(m.id, m.shiny);
+            if (byId.has(k)) continue;
+            const fee = Math.round(game.tradeFee(m) / 2);
+            const option = {id: m.id, fee, enough: game.walletMoney(game.groupOf(m.reg)) >= fee};
+            byId.set(k, option);
+            if (m.shiny) pool[world.tier(m.id)].push(option);
+        }
+        const wish = save.tradeWish || [];
+        const wishes = new Set(wish.map(w => key(w.id, w.shiny)));
+        const taken = new Set((save.worldTaken || []).map(t => t.id));
+        const options = {regs, view, ok, wish,
+            mine: [...new Set(stock.map(m => m.id))],
+            mineShiny: [...new Set(stock.filter(m => m.shiny).map(m => m.id))]};
+        const mystery = Object.keys(game.DEX).map(Number).filter(n => n < 10000 && FORMS.baseOf(n) === n &&
+            regs.includes(game.regionOfDex(n)) && !excluded(n) && game.questTrade(n, true) &&
+            game.normalCaught(n) && game.shinyTradeOk(n));
+        const rows = [];
+        const labels = {};
+        function add(t) {
+            const until = Date.parse(t.expires_at);
+            if (until <= now || taken.has(t.id)) return;
+            const get = t.give_id, give = t.want_id, shiny = !!t.give_shiny;
+            const tier = world.tier(t.rep ?? get);
+            const choices = give ? [byId.get(key(give, shiny))].filter(Boolean) :
+                pool[tier].filter(m => !t.have.includes(m.id) && (!t.min || world.score(m.id) >= t.min));
+            const offer = choices.find(m => m.enough) || choices[0];
+            const at = shiny ? Math.max(t.from, unlock[tier]) : t.from;
+            const reason = quest(get) ? '需完成任务' : shiny && get && !game.normalCaught(get) ? '需先捕获普通版' :
+                !offer ? '没有符合条件的交换对象' :
+                !get && !mystery.some(n => n !== give && game.tierIndex(n) === tier &&
+                    (!save.link || game.groupOf(game.regionOfDex(n)) === game.groupOf(t.reg))) ? '没有可换入的神秘异色' :
+                at >= until ? '今日该档次数已用完或已预留' : !offer.enough ? '金币不足' : '';
+            const missing = !!get && !(shiny ? game.shinyGot(get) : save.dex[get]);
+            const wanted = wishes.has(key(get, shiny)) || wishes.has(key(FORMS.baseOf(get), shiny));
+            const send = give || offer?.id;
+            if (get) labels[get] = label(get);
+            if (send) labels[send] = label(send);
+            rows.push({get, give, shiny, tier, from: t.from, until, at, reason, missing, wanted,
+                send, count: choices.length, fee: offer?.fee, owner: t.owner_name});
+        }
+        // Warm up the six-minute synchronous board windows up to the snapshot.
+        // From then on read every minute: offers may expire in as little as one minute.
+        const since = (Math.floor(now / minute) - CONFIG.WORLD_TRADE.LIFE_MAX) * minute;
+        let start = since;
+        while (start <= end) {
+            const time = start <= now ? Math.min(now, start + 6 * minute - 1) : Math.min(end, start + minute - 1);
+            for (const t of world.board({...options, now: time})) {
+                if (t.from >= start) add(t);
+            }
+            start = time + 1;
+        }
+        rows.sort((a, b) => a.from - b.from);
+        return {now, end, free, caps, own, hours, rows, labels, bases, view, reset};
+    }
+
+    function mountWorldTrade(view) {
+        const select = (label, items) => {
+            const input = element('select');
+            input.setAttribute('aria-label', label);
+            for (const [value, text] of items) {
+                const option = element('option', text);
+                option.value = value;
+                input.append(option);
+            }
+            return input;
+        };
+        const toolbar = element('div', undefined, 'toolbar');
+        const range = select('预测时长', [['60', '未来 1 小时'], ['180', '未来 3 小时'], ['360', '未来 6 小时']]);
+        const scan = element('button', '读取并预测');
+        scan.type = 'button';
+        toolbar.append(scan, range);
+        const status = element('p', '查看我的挂单、当前在架和即将出现的交换。只读本机存档，不会发起交换。', 'muted');
+        status.setAttribute('role', 'status');
+        const summary = element('div');
+        const filters = element('div', undefined, 'toolbar');
+        const type = select('交换类型', [['shiny', '异色'], ['normal', '普通'], ['all', '全部类型']]);
+        const when = select('挂牌时间', [['future', '即将出现'], ['current', '当前在架'], ['all', '全部时段']]);
+        const match = select('交换条件', [['can', '可交换'], ['new', '可换且图鉴缺少'], ['wish', '心愿单'], ['all', '全部条件']]);
+        const search = element('input', undefined, 'trade-input');
+        search.type = 'search';
+        search.placeholder = '想换入的宝可梦名称或编号';
+        search.setAttribute('aria-label', search.placeholder);
+        filters.append(type, when, match, search);
+        filters.hidden = true;
+        const count = element('p', undefined, 'muted');
+        const list = element('div');
+        const more = element('button', '显示更多');
+        more.type = 'button';
+        more.hidden = true;
+        view.append(toolbar, status, summary, filters, count, list, more);
+        let report, loaded, matches = [], shown = 0;
+        const tiers = ['常见', '少见', '稀有'];
+        const moods = ['冷清', '平稳', '活跃', '火爆'];
+        const pad = n => String(n).padStart(2, '0');
+        const clock = (time, short = false) => {
+            const d = new Date(time);
+            const day = d.toDateString() === new Date(report.now).toDateString() ? '' : '次日 ';
+            return day + pad(d.getHours()) + ':' + pad(d.getMinutes()) + (short ? '' : ':' + pad(d.getSeconds()));
+        };
+
+        function overview() {
+            const {own, hours, free, caps, view: side} = report;
+            const top = Math.max(...hours.slice(1).map(h => h.level));
+            const next = hours.slice(1).find(h => h.level === top);
+            const mood = element('details');
+            mood.append(element('summary', `市场${moods[hours[0].level]} · 未来 24 小时最旺 ${clock(next.at, true)}（${moods[top]}）`));
+            for (let i = 1; i < hours.length; i += 3) {
+                mood.append(element('p', hours.slice(i, i + 3).map(h => clock(h.at, true) + ' ' + moods[h.level]).join('　'), 'muted'));
+            }
+            summary.append(mood, element('p', '今日异色可用 · ' + tiers.map((t, i) => t + ' ' + free[i] + '/' + caps[i]).join('　')));
+            if (side !== 'all') summary.append(element('p', '按当前存档所在一侧预测。', 'muted'));
+            summary.append(element('strong', own.length ? '我的交换' : '我的交换 · 挂单后可预测成交或退回时间'));
+            for (const row of own) {
+                const title = (row.shiny ? '异色 ' : '普通 ') + row.give + ' → ' + row.get;
+                const result = !row.known ? '缺少结算信息' : clock(row.at) +
+                    (row.capped ? ' 预计因次数不足退回' : row.accepted ? ' 预计成交' : ' 预计到期退回');
+                summary.append(element('p', title + ' · ' + result, row.accepted && !row.capped ? '' : 'notice'));
+            }
+            summary.append(element('p', '异色次数已扣除当日挂单预留。以下各笔按同一份存档单独计算，成交、退回或修改心愿单后请重新预测。', 'muted'));
+        }
+
+        function page() {
+            const name = n => report.labels[n] || '#' + n;
+            const group = document.createDocumentFragment();
+            for (const row of matches.slice(shown, shown + 20)) {
+                const item = element('div', undefined, 'trade-entry');
+                const kind = row.shiny ? '异色' : '普通';
+                const get = row.get ? name(row.get) : '神秘异色';
+                const give = row.give ? name(row.give) : row.send ? name(row.send) +
+                    (row.count > 1 ? ' 等 ' + row.count + ' 种' : '') : '符合条件的同档异色';
+                const head = element('p');
+                head.append(element('b', kind + ' · ' + tiers[row.tier] + '　', row.shiny ? 'egg-shiny' : ''),
+                    element('strong', '换入 ' + get), ' · 交出 ' + give);
+                item.append(head, element('p', clock(row.from) + ' 上架 — ' + clock(row.until) + ' 下架'));
+                const info = [row.wanted && '心愿单', row.missing && '图鉴缺少', row.fee != null && '手续费 ' +
+                    row.fee.toLocaleString() + ' ₽', row.owner].filter(Boolean);
+                item.append(element('p', info.join(' · '), 'muted'));
+                if (!row.get) item.append(element('p', '确认交换时随机抽取，无法提前确定种类。', 'notice'));
+                if (row.reason) item.append(element('p', row.reason, 'notice'));
+                else if (row.at > row.from && row.at > Date.now()) item.append(element('p', clock(row.at) + (row.at === report.reset ? ' 次数重置后可换' : ' 挂单退回后可换'), 'notice'));
+                group.append(item);
+                shown++;
+            }
+            list.append(group);
+            more.hidden = shown >= matches.length;
+        }
+
+        function filter() {
+            if (!report) return;
+            const query = search.value.trim().toLowerCase().replace(/^#/, '');
+            const now = Math.max(report.now, Date.now());
+            let total = 0;
+            matches = report.rows.filter(row => {
+                if (row.until <= now || type.value !== 'all' && row.shiny !== (type.value === 'shiny')) return false;
+                if (when.value !== 'all' && (row.from > now) !== (when.value === 'future')) return false;
+                if (query && String(row.get) !== query && String(report.bases[row.get]) !== query &&
+                    !(report.labels[row.get] || '神秘异色').toLowerCase().includes(query)) return false;
+                total++;
+                if (match.value === 'wish') return row.wanted;
+                if (match.value === 'all') return true;
+                const deadline = when.value === 'current' ? now : report.end;
+                return !row.reason && row.at <= deadline && (match.value === 'can' || row.missing);
+            });
+            if (when.value === 'current') matches.sort((a, b) => a.until - b.until);
+            count.textContent = matches.length ? `符合条件 ${matches.length} 笔 · ` +
+                (when.value === 'current' ? '按下架时间排序' : '按上架时间排序') :
+                total ? `共有 ${total} 笔挂牌，切换「全部条件」查看详情。` : '没有匹配的挂牌，请调整筛选或重新预测。';
+            list.replaceChildren();
+            shown = 0;
+            page();
+        }
+        for (const input of [type, when, match]) input.addEventListener('change', filter);
+        search.addEventListener('input', filter);
+        more.addEventListener('click', page);
+        scan.addEventListener('click', async () => {
+            if (scan.disabled) return;
+            scan.disabled = range.disabled = true;
+            more.hidden = filters.hidden = true;
+            report = null;
+            matches = [];
+            summary.replaceChildren();
+            list.replaceChildren();
+            count.textContent = '';
+            status.textContent = '正在读取本机存档并推算挂牌…';
+            const controller = new AbortController();
+            let url, worker, timer;
+            try {
+                const {build, problem} = gameBuild();
+                const native = UNDERGROUND_TEAM_BUILDS.get(build);
+                if (problem || !native || !WORLD_TRADE_BUILDS.has(build)) throw Error('此版本的世界交换规则尚未核对。');
+                if (!localStorage.getItem(SAVE_KEY)) throw Error('找不到本机存档，请先进入游戏。');
+                timer = setTimeout(() => controller.abort(), 30000);
+                if (loaded?.build !== build) {
+                    const {signal} = controller;
+                    const [response, names] = await Promise.all([
+                        fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(native.names, signal),
+                    ]);
+                    if (!response.ok) throw Error('无法读取游戏程序，请检查网络。');
+                    const bytes = await response.arrayBuffer();
+                    const digest = await crypto.subtle.digest('SHA-256', bytes);
+                    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+                    if (hash !== native.hash) throw Error('游戏程序校验失败，请刷新游戏再试。');
+                    const source = worldTradeWorkerSource(new TextDecoder().decode(bytes), native);
+                    loaded = {build, names, blob: new Blob([source], {type: 'text/javascript'})};
+                }
+                clearTimeout(timer);
+                url = URL.createObjectURL(loaded.blob);
+                worker = new Worker(url);
+                report = await new Promise((resolve, reject) => {
+                    timer = setTimeout(() => reject(Error('预测超时，请缩短预测时长重试。')), 45000);
+                    worker.onerror = () => reject(Error('浏览器无法运行交换预测。'));
+                    worker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.report);
+                    worker.postMessage({raw: localStorage.getItem(SAVE_KEY), names: loaded.names, translations: window.I18N?.['zh-Hans'],
+                        now: Date.now(), minutes: Number(range.value)});
+                });
+                status.textContent = '本机时间 ' + clock(report.now) + ' 至 ' + clock(report.end) + ' · 仅预测，不会交换';
+                overview();
+                filters.hidden = false;
+                filter();
+            } catch (error) {
+                status.textContent = error.name === 'AbortError' ? '读取超时，请检查网络后重试。' : '预测失败 · ' + error.message;
+            } finally {
+                clearTimeout(timer);
+                controller.abort();
+                worker?.terminate();
+                if (url) URL.revokeObjectURL(url);
+                scan.disabled = range.disabled = false;
+            }
+        });
+    }
+
     function mount() {
         const host = element('div');
         host.id = 'pc-egg-forecast';
@@ -6172,6 +6509,11 @@
             .egg-item { border: 1px solid #41605d; border-radius: 5px; padding: 0 4px; }
             .egg-shiny { color: #ffdf88; font-weight: 700; }
             .series { overflow-wrap: anywhere; }
+            .trade-input { box-sizing: border-box; width: 100%; padding: 6px 8px; font: inherit;
+                background: #213a36; border: 1px solid #539087; border-radius: 6px; color: #e5f1ee; }
+            .trade-entry { border-top: 1px solid #41605d; padding: 6px 0; overflow-wrap: anywhere; }
+            .trade-entry p { margin: 1px 0; }
+            .trade-entry strong { color: #a9ecce; }
         `);
         const panel = element('section', undefined, 'panel');
         panel.id = 'forecast-panel';
@@ -6210,8 +6552,9 @@
         menu.setAttribute('aria-label', '插件功能');
         const encounterView = element('section');
         const eliteView = element('section');
-        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView, eliteView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与游戏城', '神兽精英配队'].map((label, index) => {
+        const tradeView = element('section');
+        const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView, eliteView, tradeView];
+        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与游戏城', '神兽精英配队', '世界交换预测'].map((label, index) => {
             const choice = element('button', label);
             choice.type = 'button';
             choice.setAttribute('aria-pressed', 'false');
@@ -6238,6 +6581,7 @@
         mountDexCompletion(dexView, automation, () => choices[3].click());
         mountEncounterForecast(encounterView, automation);
         mountEliteSimulation(eliteView);
+        mountWorldTrade(tradeView);
         mountElitePicker();
 
         mountLauncher(host, panel, launcher);
