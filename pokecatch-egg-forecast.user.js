@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.37
+// @version      1.3.38
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -3447,7 +3447,11 @@
         output.setAttribute('role', 'status');
         const priority = element('select');
         const dispatch = element('button', '模拟并派遣全部');
-        dispatch.type = 'button';
+        const sendRemaining = element('button');
+        dispatch.type = sendRemaining.type = 'button';
+        sendRemaining.hidden = true;
+        const status = element('p', '', 'notice');
+        status.hidden = true;
         const choices = {value: '综合收益优先', hourly: '每小时收益优先', depth: '爬层优先',
             rare: '神奇糖果优先', xp: '经验糖果优先'};
         for (const [value, title] of Object.entries(choices)) {
@@ -3463,8 +3467,18 @@
         pricing.append(element('summary', '碎片等值怎么算？'),
             element('p', '每趟等值 = 直接掉落的碎片 + 晶洞折算价值。宝石从普通到至尊按 100、170、340、1,000、5,000 碎片估值。计入连续升档和当前奖池，传说不会升为至尊。', 'muted'),
             element('p', '只有直接掉落的碎片能入账。至尊宝石用参考价，柜台暂不出售。糖果、金币、化石和超级石不折算。每小时等值按模拟总收益除以总耗时计算。', 'muted'));
-        view.append(priority, button, dispatch, element('p', '派遣全部会按推荐顺序逐队出发，消耗今日次数。只看推荐请点「模拟可出发主题」。', 'muted'), pricing, output);
+        view.append(priority, button, dispatch, sendRemaining, status,
+            element('p', '先模拟，再选「派遣这队」或「派遣剩余队伍」。每派出一队消耗 1 次，单独模拟不消耗次数。', 'muted'), pricing, output);
         let running = null;
+        let readyRows = [];
+
+        function updateActions() {
+            dispatch.hidden = readyRows.length > 0;
+            sendRemaining.hidden = !readyRows.length;
+            sendRemaining.disabled = !!running;
+            sendRemaining.textContent = '派遣剩余队伍（' + readyRows.length + '）';
+            for (const action of recommendations.querySelectorAll('button')) action.disabled = !!running;
+        }
 
         function finish(run) {
             if (running !== run) return;
@@ -3478,6 +3492,7 @@
             if (run.url) URL.revokeObjectURL(run.url);
             running = null;
             button.textContent = label;
+            updateActions();
         }
 
         const describe = item => `${UNDERGROUND_THEME_NAMES[item.theme]} · 槽位 ${item.bay + 1}`;
@@ -3525,6 +3540,7 @@
                 if (!force && lastRaw === raw && lastDay === day) return;
                 lastRaw = raw;
                 lastDay = day;
+                readyRows = [];
                 const save = JSON.parse(raw);
                 if (day !== savedPlan.day || savedPlan.build !== gameBuild().build ||
                     encounterSeed(save) !== savedPlan.owner) {
@@ -3544,7 +3560,6 @@
                 const attempts = undergroundAttempts(save, undergroundNow(), savedPlan.build);
                 let left = attempts?.remaining ?? savedPlan.plan.length;
                 const fragment = document.createDocumentFragment();
-                let ready = 0;
                 for (const row of savedPlan.plan) {
                     const slot = slots.find(item => item.bay === row.bay);
                     const label = describe(row);
@@ -3563,19 +3578,28 @@
                     }
                     left--;
                     const group = element('section');
-                    field(group, ++ready === 1 ? '优先派这一队　' : '后续派遣　', label);
+                    readyRows.push(row);
+                    field(group, readyRows.length === 1 ? '优先派这一队　' : '后续派遣　', label);
                     group.append(...yieldDetails(row), element('p', depths(row)), element('p', members(row)),
                         element('p', '到 150 层 ' + row.reached150 + '/' + row.trials + ' 次 · 到 200 层 ' +
                             row.reached200 + '/' + row.trials + ' 次', 'muted'));
+                    const sendOne = element('button', '派遣这队');
+                    sendOne.type = 'button';
+                    sendOne.setAttribute('aria-label', '派遣这队 · ' + label);
+                    sendOne.addEventListener('click', () => sendSaved([row]));
+                    group.append(sendOne);
                     fragment.append(group);
                 }
-                if (recommendations.textContent !== fragment.textContent) recommendations.replaceChildren(fragment);
+                if (force || recommendations.textContent !== fragment.textContent) recommendations.replaceChildren(fragment);
             } catch {
+                readyRows = [];
                 recommendations.textContent = '暂时无法核对存档，请稍后再试。';
+            } finally {
+                updateActions();
             }
         }
-        function remember(run, plan) {
-            savedPlan = {...run.identity, plan};
+        function remember(run, plan, numbers) {
+            savedPlan = {...run.identity, plan, numbers};
             refreshPlan(true);
             if (savedPlan) {
                 try { sessionStorage.setItem(cacheKey, JSON.stringify(savedPlan)); } catch {}
@@ -3588,7 +3612,10 @@
         } catch { savedPlan = null; }
         priority.addEventListener('change', () => {
             savedPlan = null;
+            readyRows = [];
+            status.hidden = true;
             recommendations.replaceChildren();
+            updateActions();
             hint();
             try { sessionStorage.removeItem(cacheKey); } catch {}
             try { localStorage.setItem(priorityKey, priority.value); } catch {}
@@ -3602,17 +3629,49 @@
                 (mon.rank ? ` 阶${mon.rank}` : '') + (mon.shiny ? ' ✦' : '')).join('、');
         }
 
+        // Plans saved by 1.3.37 and partial previews lack the picker's Pokédex numbers.
+        // These numbers only filter the grid. setPickerTeam still checks the exact UID.
+        function savedNumbers() {
+            const save = readSave();
+            const numbers = Object.create(null);
+            for (const entry of (save.fmt === 2 ? save.mz?.m : save.mons) || []) {
+                const meta = Array.isArray(entry) ? entry[7] : entry;
+                const id = meta?.id ?? entry[1];
+                const uid = meta?.uid ?? entry[0];
+                const mega = id >= 70000 && id < 80000 && id !== 72001 && KALOS_NO_EGGS.has(id);
+                numbers[uid] = id < 1000 ? id : id === 90025 || id === 90225 ? 25 :
+                    mega ? Math.floor((id - 70000) / 10) : Math.floor(id / 100);
+            }
+            return numbers;
+        }
+
+        function sendSaved(rows) {
+            if (running || !rows.length) return;
+            const current = savedPlan;
+            refreshPlan(true);
+            if (!savedPlan || savedPlan !== current || rows.some(row => !readyRows.includes(row))) {
+                status.hidden = false;
+                status.textContent = '可派遣队伍已变化，请核对最新列表。';
+                return;
+            }
+            start(true, {plan: rows, identity: current});
+        }
+
         dispatch.addEventListener('click', () => start(true));
+        sendRemaining.addEventListener('click', () => sendSaved(readyRows));
         button.addEventListener('click', () => start(false));
-        async function start(auto) {
+        async function start(auto, saved) {
             if (running) {
                 const message = running.sending ? '已停止后续派遣。已提交的队伍请在游戏内查看。' : '已停止模拟。';
                 finish(running);
-                output.replaceChildren(element('p', message, 'muted'));
+                status.hidden = false;
+                status.textContent = message;
+                output.replaceChildren();
                 return;
             }
             if (auto && automation.owner) {
-                output.textContent = '请先停止其他自动任务，再模拟并派遣。';
+                status.hidden = false;
+                status.textContent = '请先停止其他自动任务，再派遣。';
                 return;
             }
             const run = {controller: new AbortController(), auto};
@@ -3621,6 +3680,28 @@
             dispatch.disabled = true;
             priority.disabled = true;
             runningPreviews.add(run);
+            updateActions();
+            status.hidden = true;
+            if (saved) {
+                run.identity = saved.identity;
+                run.sending = true;
+                button.textContent = '停止后续派遣';
+                status.hidden = false;
+                status.textContent = '正在核对模拟结果…';
+                try {
+                    await openExpeditions(run);
+                    if (running !== run) return;
+                    await sendTeams(run, {plan: saved.plan, numbers: saved.identity.numbers || savedNumbers()}, status);
+                } catch (error) {
+                    if (running === run) status.textContent = '已停止派遣。' + error.message;
+                } finally {
+                    if (running === run) {
+                        refreshPlan(true);
+                        finish(run);
+                    }
+                }
+                return;
+            }
             button.textContent = '停止模拟';
             output.replaceChildren(element('p', '正在读取存档和战斗规则…', 'muted'));
             try {
@@ -3660,7 +3741,7 @@
                     if (data.type === 'partial') {
                         if (auto) return;
                         remember(run, data.plan);
-                        output.textContent = '以上队伍可先派遣，正在给后续主题分配剩余成员…';
+                        output.textContent = '正在给后续主题分配成员，模拟完成后可直接派遣。';
                         return;
                     }
                     if (data.type === 'progress') {
@@ -3674,7 +3755,7 @@
                     if (data.type === 'error') output.append(element('p', data.message, 'notice'));
                     else {
                         const {best, results, unknown, available} = data;
-                        remember(run, data.plan);
+                        remember(run, data.plan, data.numbers);
                         const comparison = element('details');
                         comparison.append(element('summary', '查看各主题单独收益（可能共用成员）'));
                         for (const item of results) {
@@ -3689,8 +3770,7 @@
                             '。每队验证 ' + best.trials + ' 次，已计起始层加成和跳层损失。至尊计入总数，均为平均预估，不含里程碑和重复石板兑换。', 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                         if (auto) {
-                            const status = element('p', '', 'notice');
-                            output.prepend(status);
+                            status.hidden = false;
                             run.sending = true;
                             button.textContent = '停止后续派遣';
                             try {
