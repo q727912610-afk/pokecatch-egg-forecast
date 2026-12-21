@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.35
+// @version      1.3.36
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取与地区图鉴补全
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2263,10 +2263,27 @@
         const average = values => values.reduce((sum, value) => sum + value, 0) / values.length;
 
         function candidateTeams(game, adventure, available, guards, saved) {
+            if (available.length < 3) return {teams: []};
             const options = available.map(mon => {
                 const scores = guards.map(id => adventure.counterParts(mon, {id, level: 100, boss: false}).value);
-                return {mon, scores};
+                return {mon, scores, raw: average(scores)};
             });
+            // Match the game's Underground Optimise order before normalizing guard scores.
+            const seen = new Set();
+            let ranked = [...options].sort((a, b) => b.raw - a.raw).filter(({mon}) => {
+                const key = game.beingOf(mon);
+                return !key || (!seen.has(key) && seen.add(key));
+            });
+            let nativeTeam;
+            for (let i = 0; i < 4 && ranked.length >= 3; i++) {
+                const ids = adventure.counterTeam(ranked.map(({mon, raw}) => ({
+                    uid: mon.uid, value: raw, dot: 0, para: 0, legend: game.isLegend(mon.id),
+                })), 3, Infinity);
+                const team = ids.map(id => game.getMon(id));
+                const conflict = team.find((mon, pos) => team.slice(0, pos).some(other => game.teamApart(mon, other)));
+                if (!conflict) { nativeTeam = team; break; }
+                ranked = ranked.filter(item => item.mon !== conflict);
+            }
             const scales = guards.map((_, index) => Math.max(1, ...options.map(item => item.scores[index])));
             for (const item of options) item.scores = item.scores.map((score, index) => score / scales[index]);
             options.sort((left, right) => average(right.scores) - average(left.scores));
@@ -2313,6 +2330,7 @@
                     teams.push(team);
                 }
             }
+            add(nativeTeam);
             add(triples[0]?.team);
             const megaChoices = new Set();
             for (const {team} of triples) {
@@ -2337,13 +2355,14 @@
                 compatible(manual[0], manual[1]) && compatible(manual[0], manual[2]) && compatible(manual[1], manual[2])) {
                 add(manual);
             }
-            return teams;
+            return {teams, nativeTeam};
         }
 
         // Average over the loot table for each cleared floor. A handful of sampled rare
         // drops would otherwise dominate the much smaller battle simulation sample.
         const candyIds = ['exp-candy-s', 'exp-candy-m', 'exp-candy-xl', 'exp-candy-big'];
-        const rewardKeys = ['geodes', 'supreme', 'rareCandy', ...candyIds];
+        const tierKeys = ['common', 'uncommon', 'rare', 'legendary', 'supreme'];
+        const rewardKeys = ['geodes', ...tierKeys, 'rareCandy', ...candyIds];
         function expeditionYield(a, game, ug) {
             const config = a.CONFIG.UNDERGROUND;
             const loot = config.LOOT;
@@ -2377,7 +2396,7 @@
                         sum += weight;
                         if (row.kind === 'geode') {
                             weights.geodes += weight;
-                            if (row.tier === 4) weights.supreme += weight;
+                            weights[tierKeys[row.tier]] += weight;
                         } else if (row.kind === 'item') {
                             for (const id of row.choices) {
                                 const share = weight / row.choices.length;
@@ -2430,9 +2449,10 @@
         }
 
         function compareYield(priority) {
-            const order = priority === 'rare' ? ['rareCandy', 'candyXP', 'supreme', 'geodes'] :
-                priority === 'xp' ? ['candyXP', 'rareCandy', 'supreme', 'geodes'] :
-                ['supreme', 'geodes', 'rareCandy', 'candyXP'];
+            const order = priority === 'rare' ? ['rareCandy', 'candyXP', 'geodes', 'mean'] :
+                priority === 'xp' ? ['candyXP', 'rareCandy', 'geodes', 'mean'] :
+                priority === 'depth' ? ['mean', 'median', 'geodes', 'rareCandy', 'candyXP'] :
+                ['geodes', 'mean', 'rareCandy', 'candyXP'];
             return (left, right) => {
                 for (const key of order) {
                     const diff = right[key] - left[key];
@@ -2514,6 +2534,30 @@
                     return;
                 }
                 const starts = ug.starts();
+                const rosterFor = bay => {
+                    // Other idle teams lock their selected members in the live picker.
+                    const locked = new Set(ready.filter(row => row.bay !== bay)
+                        .flatMap(row => game.S.eventTeams?.['under:' + row.bay] || []));
+                    return available.filter(mon => !locked.has(mon.uid));
+                };
+                function shortlist(rows, native, limit) {
+                    const sorted = rows.sort(byYield);
+                    const top = sorted.slice(0, limit);
+                    const baseline = native && sorted.find(row => row.team === native);
+                    if (baseline && !top.includes(baseline)) top.push(baseline);
+                    return top;
+                }
+                async function validate(finalists, nativeTeam, evaluate) {
+                    const best = finalists.sort(byYield)[0];
+                    const estimate = await evaluate(best, 13, 24);
+                    if (priority !== 'depth' || !nativeTeam) return estimate;
+                    const baseline = finalists.find(row => row.team === nativeTeam);
+                    if (!baseline) return estimate;
+                    // Compare both teams on the same 24 fresh trials and their own shortlisted starts.
+                    const native = best === baseline ? estimate : await evaluate(baseline, 13, 24);
+                    const selected = byYield(native, estimate) < 0 ? native : estimate;
+                    return {...selected, nativeMean: native.mean, nativeFrom: native.from};
+                }
                 const searches = new Map();
                 const results = [];
                 const describeTeam = team => team.map(mon => ({
@@ -2525,7 +2569,7 @@
                         type: 'progress', index, total: ready.length, theme: theme.key, tested, totalTeams, phase, step, totalSteps,
                     });
                     progress(0, 0);
-                    const teams = candidateTeams(game, adventure, available, ug.guardsOf(theme.key), game.S.eventTeams?.['under:' + bay]);
+                    const {teams, nativeTeam} = candidateTeams(game, adventure, rosterFor(bay), ug.guardsOf(theme.key), game.S.eventTeams?.['under:' + bay]);
                     if (!teams.length) {
                         results.push({bay, theme: theme.key});
                         continue;
@@ -2556,17 +2600,16 @@
                         progress(teamIndex + 1, teams.length);
                     }
                     searches.set(bay, {theme, evaluate, measured: candidates});
-                    candidates.sort(byYield);
                     const finalists = [];
-                    for (const candidate of candidates.slice(0, 4)) {
-                        progress(teams.length, teams.length, '复试', finalists.length + 1, 4);
+                    const selected = shortlist(candidates, nativeTeam, 4);
+                    for (const candidate of selected) {
+                        progress(teams.length, teams.length, '复试', finalists.length + 1, selected.length);
                         // Keep close finalists on one engine so helper scheduling cannot change the winner.
                         finalists.push(await evaluate(candidate, 3, 10, []));
                     }
-                    const best = finalists.sort(byYield)[0];
-                    progress(teams.length, teams.length, '独立验证', 1, 1);
-                    const estimate = await evaluate(best, 13, 24);
-                    results.push({...estimate, bay, theme: theme.key, team: describeTeam(best.team)});
+                    progress(teams.length, teams.length, '验证', 1, 1);
+                    const estimate = await validate(finalists, nativeTeam, evaluate);
+                    results.push({...estimate, bay, theme: theme.key, team: describeTeam(estimate.team)});
                 }
                 results.sort((left, right) => left.team && right.team ? byYield(left, right) : Boolean(right.team) - Boolean(left.team));
                 const best = results[0]?.team ? results[0] : null;
@@ -2581,27 +2624,31 @@
                     let pick = original;
                     if (original.team.some(mon => reserved.has(mon.uid))) {
                         const {theme, evaluate, measured} = searches.get(original.bay);
-                        const remaining = available.filter(mon => !reserved.has(mon.uid));
-                        const teams = candidateTeams(game, adventure, remaining, ug.guardsOf(theme.key),
+                        const remaining = rosterFor(original.bay).filter(mon => !reserved.has(mon.uid));
+                        if (remaining.length < 3) continue;
+                        const {teams, nativeTeam} = candidateTeams(game, adventure, remaining, ug.guardsOf(theme.key),
                             game.S.eventTeams?.['under:' + original.bay]);
                         if (!teams.length) continue;
                         // Preserve already screened alternatives, even outside the new shortlist.
                         const options = measured.filter(row => row.team.every(mon => !reserved.has(mon.uid)));
                         const seen = new Set(options.map(row => JSON.stringify(row.team.map(mon => mon.uid))));
+                        const baseline = nativeTeam && options.find(row =>
+                            row.team.every((mon, index) => mon.uid === nativeTeam[index].uid))?.team;
                         for (const team of teams.slice(0, 4)) {
                             if (seen.has(JSON.stringify(team.map(mon => mon.uid)))) continue;
                             for (const from of starts) options.push(await evaluate({team, from}, 0, 3));
                         }
                         const retest = [];
-                        for (const row of options.sort(byYield).slice(0, 2)) retest.push(await evaluate(row, 3, 10));
-                        const estimate = await evaluate(retest.sort(byYield)[0], 13, 24);
+                        for (const row of shortlist(options, baseline || nativeTeam, 2)) retest.push(await evaluate(row, 3, 10));
+                        const estimate = await validate(retest, baseline || nativeTeam, evaluate);
                         pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
                     }
                     plan.push(pick);
                     for (const mon of pick.team) reserved.add(mon.uid);
                     if (plan.length < limit) self.postMessage({type: 'partial', plan});
                 }
-                self.postMessage({type: 'result', best, plan, results, unknown, attempts: ug.left(), available: available.length});
+                const numbers = Object.fromEntries(game.S.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
+                self.postMessage({type: 'result', best, plan, results, unknown, numbers, attempts: ug.left(), available: available.length});
             } catch (error) {
                 self.postMessage({type: 'error', message: error.message});
             }
@@ -2897,13 +2944,16 @@
             if (meta?.shiny && (meta.level ?? entry[2]) === 100 && (meta.id ?? entry[1]) === forms[uid]) verified.add(uid);
         }
         if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
+        setPickerTeam(picker, best.uids, numbers);
+    }
+
+    function setPickerTeam(picker, desired, numbers) {
         const search = picker.querySelector('#evt-search');
         const grid = picker.querySelector('#evt-pc');
         const slots = () => [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
         const lineup = () => slots().map(slot => slot.dataset.uid);
         const original = lineup();
-        const desired = best.uids;
-        if (!search || !grid || !desired.length || !picker.matches('#evt-pick.open')) throw Error('请重新打开精英配队页。');
+        if (!search || !grid || !desired.length || !picker.matches('#evt-pick.open')) throw Error('请重新打开配队页。');
         if (picker.querySelector('#evt-shiny.on, #evt-active [data-clear]:not([data-clear="q"])')) {
             throw Error('请先清除仓库筛选，再点一键上阵。');
         }
@@ -3240,14 +3290,110 @@
         return () => { if (active) finish(); };
     }
 
-    function mountUndergroundTeams(view) {
+    function mountUndergroundTeams(view, automation = {owner: null}) {
+        const screen = () => document.querySelector('#screen-underground.active #ug-root');
+        const readSave = () => JSON.parse(localStorage.getItem(SAVE_KEY));
+        async function until(run, probe, timeout, message) {
+            const end = Date.now() + timeout;
+            while (running === run) {
+                const result = probe();
+                if (result) return result;
+                if (Date.now() >= end) throw Error(message);
+                await new Promise(resolve => setTimeout(resolve, 200));
+            }
+            throw Error('已停止。');
+        }
+
+        async function openExpeditions(run) {
+            if (document.querySelector('#evt-pick.open')) throw Error('请先关闭配队窗口。');
+            if (!screen()) {
+                const tab = document.querySelector('#side [data-screen="underground"]:not(.locked), #tabs [data-screen="underground"]:not(.locked)');
+                if (!tab) throw Error('请先打开游戏的地下通道页面。');
+                tab.click();
+            }
+            const root = await until(run, screen, 4000, '无法打开地下通道，请检查解锁条件。');
+            if (running !== run) return;
+            root.querySelector('[data-ug-tab="exp"]')?.click();
+            await until(run, () => screen()?.querySelector('[data-ug-bays]'), 4000, '探险槽位尚未加载。');
+        }
+
+        function checkDeparture(run, row) {
+            const save = readSave();
+            const under = save?.under;
+            if (!under || dayKey() !== run.identity.day || encounterSeed(save) !== run.identity.owner ||
+                gameBuild().build !== run.identity.build) throw Error('存档、日期或游戏版本已变化，请重新模拟。');
+            const attempts = undergroundAttempts(save, undergroundNow(), run.identity.build);
+            if (!attempts?.remaining) throw Error('今日次数不足或无法核对。');
+            if (under.slots?.some(slot => slot?.bay === row.bay) || under.next?.[row.bay] !== row.theme)
+                throw Error('槽位或主题已变化，请重新模拟。');
+            const team = new Map(row.team.map(mon => [mon.uid, mon.id]));
+            const used = under.day === run.identity.day && under.used;
+            if (team.size !== 3 || row.team.some(mon => used?.[mon.uid]) ||
+                save.candy?.run?.mons?.some(mon => team.has(mon.src))) throw Error('队员已被占用。');
+            for (const entry of (save.fmt === 2 ? save.mz?.m : save.mons) || []) {
+                const meta = Array.isArray(entry) ? entry[7] : entry;
+                const uid = meta?.uid ?? entry[0];
+                if ((meta?.level ?? entry[2]) === 100 && team.get(uid) === (meta?.id ?? entry[1])) team.delete(uid);
+            }
+            if (team.size) throw Error('队员、等级或形态已变化。');
+            const bay = screen()?.querySelector('.ug-bay.idle[data-bay="' + row.bay + '"]');
+            if (!bay?.querySelector('.ug-scene.t-' + row.theme)) throw Error('请保持地下通道探险页打开，核对主题后重试。');
+            return bay;
+        }
+
+        async function sendTeams(run, {plan, numbers}, status) {
+            for (const [i, row] of plan.entries()) {
+                if (running !== run) return;
+                if (document.querySelector('#evt-pick.open')) throw Error('配队窗口已被占用。');
+                const uids = row.team.map(mon => mon.uid);
+                const fromSelector = '[data-ug-from="' + row.bay + '"]';
+                const from = checkDeparture(run, row).querySelector(fromSelector);
+                if (from && Number(from.value) !== row.from) {
+                    if (![...from.options].some(option => Number(option.value) === row.from)) throw Error('起始楼层未解锁。');
+                    from.value = String(row.from);
+                    from.dispatchEvent(new Event('change', {bubbles: true}));
+                }
+                const slot = checkDeparture(run, row).querySelector('button[data-ug-slot="' + row.bay + '.0"]');
+                if (!slot || slot.disabled) throw Error('无法选择队伍。');
+                status.textContent = '派遣 ' + (i + 1) + '/' + plan.length + ' · ' + describe(row) + ' · 第 ' + row.from + ' 层出发';
+                slot.click();
+                const picker = document.querySelector('#evt-pick.open');
+                if (!picker?.querySelector('#evt-pick-head .ug-leg')) throw Error('无法确认地下通道配队窗口。');
+                try {
+                    setPickerTeam(picker, uids, numbers);
+                    const bay = checkDeparture(run, row);
+                    const selected = [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
+                    if (selected.length !== 3 || selected.some((node, j) => node.dataset.uid !== uids[j]) ||
+                        Number(bay.querySelector(fromSelector)?.value ?? 1) !== row.from) throw Error('队伍或出发楼层核对失败。');
+                    const go = picker.querySelector('#evt-go button.mp-go');
+                    if (!go || go.disabled || !picker.matches('#evt-pick.open')) throw Error(go?.title || '当前队伍无法出发。');
+                    go.click();
+                } catch (error) {
+                    picker.querySelector('[data-evt-close]')?.click();
+                    throw error;
+                }
+                await until(run, () => {
+                    const saved = readSave()?.under?.slots?.find(slot => slot?.bay === row.bay);
+                    if (!saved) return false;
+                    const actual = saved.team ?? saved.mons?.map(mon => mon.uid);
+                    if (saved.theme !== row.theme || (saved.from ?? 1) !== row.from || actual?.length !== 3 ||
+                        actual.some((uid, j) => uid !== uids[j])) throw Error('出发记录与计划不同，请核对游戏。');
+                    return true;
+                }, 30000, '未确认出发结果，请核对游戏。不会重复提交。');
+                refreshPlan(true);
+            }
+            status.textContent = '已派遣 ' + plan.length + ' 队。';
+        }
+
         const label = '模拟可出发主题';
         const button = element('button', label);
         button.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
         const priority = element('select');
-        const choices = {geodes: '至尊晶洞优先', rare: '神奇糖果优先', xp: '经验糖果优先'};
+        const dispatch = element('button', '模拟并派遣全部');
+        dispatch.type = 'button';
+        const choices = {geodes: '晶洞总数优先', depth: '爬层优先', rare: '神奇糖果优先', xp: '经验糖果优先'};
         for (const [value, title] of Object.entries(choices)) {
             const option = element('option', title);
             option.value = value;
@@ -3255,9 +3401,9 @@
         }
         priority.setAttribute('aria-label', '地下通道配队目标');
         const hint = () => output.replaceChildren(element('p',
-            '按每趟收益推荐，经验糖果按总经验比较。仅用 100 级成员，各队不重复。第一队算好即可先派遣。', 'muted'));
+            '五档晶洞每颗都算 1 颗。爬层按平均终点比较，经验糖果按总经验比较。仅选 100 级成员，各队不重复。', 'muted'));
         hint();
-        view.append(priority, button, output);
+        view.append(priority, button, dispatch, element('p', '派遣全部会按推荐顺序逐队出发，消耗今日次数。只看推荐请点「模拟可出发主题」。', 'muted'), output);
         let running = null;
 
         function finish(run) {
@@ -3266,6 +3412,8 @@
             run.controller.abort();
             run.worker?.terminate();
             priority.disabled = false;
+            dispatch.disabled = false;
+            if (run.auto && automation.owner === 'underground') automation.owner = null;
             for (const helper of run.helpers || []) helper.terminate();
             if (run.url) URL.revokeObjectURL(run.url);
             running = null;
@@ -3275,7 +3423,8 @@
         const describe = item => `${UNDERGROUND_THEME_NAMES[item.theme]} · 槽位 ${item.bay + 1}`;
         const depths = item => {
             const floor = value => value < item.from ? '未过起始层' : `${value} 层`;
-            return `第 ${item.from} 层出发 · 中位 ${floor(item.median)} · 中间 50% 为 ${floor(item.low)} 至 ${floor(item.high)} · 最高 ${floor(item.peak)}`;
+            return `第 ${item.from} 层出发 · 平均 ${item.mean.toFixed(1)} 层 · 中位 ${floor(item.median)} · 中间 50% 为 ${floor(item.low)} 至 ${floor(item.high)} · 最高 ${floor(item.peak)}` +
+                (item.nativeMean == null ? '' : `。游戏优化队（限 100 级）从第 ${item.nativeFrom} 层出发，平均 ${item.nativeMean.toFixed(1)} 层`);
         };
         const yieldDetails = row => {
             const minutes = Math.ceil(row.duration / 60000);
@@ -3287,10 +3436,11 @@
             breakdown.append(element('summary', '神奇糖果 ' + count(row.rareCandy) + ' 颗 · 经验糖果 ' +
                 count(amounts.reduce((sum, n) => sum + n, 0)) + ' 颗（约 ' + xp + ' 经验）'),
                 element('p', ['S', 'M', 'XL', '特大'].map((size, i) => size + ' × ' + count(amounts[i])).join(' · '), 'muted'));
-            return [element('p', '预计每趟至尊 ' + count(row.supreme) + ' 颗 · 晶洞共 ' + count(row.geodes) +
-                ' 颗 · 约 ' + time, 'egg-shiny'), breakdown];
+            const tiers = [row.common, row.uncommon, row.rare, row.legendary, row.supreme];
+            return [element('p', '预计每趟晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time, 'egg-shiny'),
+                element('p', [...GEODE_TIERS, '至尊'].map((name, i) => name + ' ' + count(tiers[i])).join(' · ')), breakdown];
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v3';
+        const cacheKey = 'pokecatch-plugin.underground-plan.v4';
         const priorityKey = 'pokecatch-plugin.underground-priority';
         try {
             const prior = localStorage.getItem(priorityKey);
@@ -3388,14 +3538,23 @@
                 (mon.rank ? ` 阶${mon.rank}` : '') + (mon.shiny ? ' ✦' : '')).join('、');
         }
 
-        button.addEventListener('click', async () => {
+        dispatch.addEventListener('click', () => start(true));
+        button.addEventListener('click', () => start(false));
+        async function start(auto) {
             if (running) {
+                const message = running.sending ? '已停止后续派遣。已提交的队伍请在游戏内查看。' : '已停止模拟。';
                 finish(running);
-                output.replaceChildren(element('p', '已停止模拟。', 'muted'));
+                output.replaceChildren(element('p', message, 'muted'));
                 return;
             }
-            const run = {controller: new AbortController()};
+            if (auto && automation.owner) {
+                output.textContent = '请先停止其他自动任务，再模拟并派遣。';
+                return;
+            }
+            const run = {controller: new AbortController(), auto};
+            if (auto) automation.owner = 'underground';
             running = run;
+            dispatch.disabled = true;
             priority.disabled = true;
             runningPreviews.add(run);
             button.textContent = '停止模拟';
@@ -3405,6 +3564,10 @@
                 if (problem) throw Error(problem);
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
+                if (auto) {
+                    await openExpeditions(run);
+                    if (running !== run) return;
+                }
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
                 run.identity = {owner: encounterSeed(JSON.parse(raw)), day: dayKey(), build, priority: priority.value};
@@ -3428,9 +3591,10 @@
                     output.replaceChildren(element('p', '浏览器未能运行配队模拟。', 'notice'));
                     finish(run);
                 };
-                run.worker.onmessage = ({data}) => {
+                run.worker.onmessage = async ({data}) => {
                     if (running !== run) return;
                     if (data.type === 'partial') {
+                        if (auto) return;
                         remember(run, data.plan);
                         output.textContent = '以上队伍可先派遣，正在给后续主题分配剩余成员…';
                         return;
@@ -3458,8 +3622,19 @@
                         const reason = count >= results.length ? '' : count >= data.attempts ?
                             ' · 已按今日剩余次数安排' : ' · 其余主题缺少可组合的成员';
                         output.append(element('p', '共安排 ' + count + ' 队，队员不重复' + reason +
-                            '。每队独立验证 ' + best.trials + ' 次，已计起始层加成和跳层损失。至尊计入总数，均为平均预估，不含里程碑和重复石板兑换。', 'muted'));
+                            '。每队验证 ' + best.trials + ' 次，已计起始层加成和跳层损失。至尊计入总数，均为平均预估，不含里程碑和重复石板兑换。', 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
+                        if (auto) {
+                            const status = element('p', '', 'notice');
+                            output.prepend(status);
+                            run.sending = true;
+                            button.textContent = '停止后续派遣';
+                            try {
+                                await sendTeams(run, data, status);
+                            } catch (error) {
+                                if (running === run) status.textContent = '已停止派遣。' + error.message;
+                            }
+                        }
                     }
                     finish(run);
                 };
@@ -3490,7 +3665,7 @@
                 output.replaceChildren(element('p', error.message, 'notice'));
                 finish(run);
             }
-        });
+        }
     }
 
     function undergroundNow() {
@@ -3511,13 +3686,13 @@
         return isCounter(used) ? {limit, remaining: Math.max(0, limit - used)} : null;
     }
 
-    function mountUnderground(view) {
+    function mountUnderground(view, automation) {
         const preview = element('details');
         const refresh = element('button', '读取队伍进度');
         refresh.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        mountUndergroundTeams(view);
+        mountUndergroundTeams(view, automation);
         preview.append(element('summary', '已出发队伍的进度与掉落'), refresh, output);
         view.append(preview);
         mountGeodeForecast(view);
@@ -5913,7 +6088,7 @@
         mountMegaRewardDismissal();
         mountUpdateReentry(panel, automation);
         mountRoamer(roamerView, automation);
-        mountUnderground(undergroundView);
+        mountUnderground(undergroundView, automation);
         mountSpecial(specialView, automation);
         mountLeagueFarm(leagueView, automation);
         mountDexCompletion(dexView, automation, () => choices[3].click());
