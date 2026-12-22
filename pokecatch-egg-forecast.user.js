@@ -3024,6 +3024,7 @@
         // Some builds unlock raids at rank V without a prior shiny trial win.
         const directRaid = chroma === 2 && !current.linked && !zones.cxOf?.(id, foe)?.won && zones.eliteBest(id) >= 5;
         return {best, alternatives, previous, chroma, foe, megaRaid: !!current.megaRaid,
+            catchRate: current.megaRaid && (mcap || chroma === 2) ? config.ELITE.CHROMA.CATCH : null,
             capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
@@ -3167,6 +3168,8 @@
             main.style.cssText = 'font-size:1.12em;color:inherit';
             result.replaceChildren(main);
             if (data.capture) result.append(' · 不含捕获判定');
+            if (data.catchRate != null) result.append(element('div',
+                '每球捕获率 ' + +(100 * data.catchRate).toFixed(2) + '% · 无法预测第几球会成功'));
             if (data.previous) result.append(element('div', '模拟前阵容' + rate(data.previous)));
             else if (data.hadTeam) result.append(element('div', '原阵容有不符合条件的成员，未参与对比。'));
             result.hidden = false;
@@ -3696,7 +3699,7 @@
                 const meta = Array.isArray(entry) ? entry[7] : entry;
                 const id = meta?.id ?? entry[1];
                 const uid = meta?.uid ?? entry[0];
-                const mega = id >= 70000 && id < 80000 && id !== 72001 && KALOS_NO_EGGS.has(id);
+                const mega = isMegaDexId(id);
                 numbers[uid] = id < 1000 ? id : id === 90025 || id === 90225 ? 25 :
                     mega ? Math.floor((id - 70000) / 10) : Math.floor(id / 100);
             }
@@ -3973,6 +3976,53 @@
         });
     }
 
+    const isMegaDexId = id => id >= 70000 && id < 80000 && id !== 72001 && KALOS_NO_EGGS.has(id);
+
+    // Like Game.shinyGot, a recorded form also counts for its base, but not for sibling forms.
+    function shinyFamilyDex(dex) {
+        const caught = new Set();
+        for (const [key, entry] of Object.entries(dex)) {
+            if (!(Array.isArray(entry) ? entry[3] : entry?.shiny)) continue;
+            const id = Number(key);
+            caught.add(id);
+            if (isMegaDexId(id)) caught.add(Math.floor((id - 70000) / 10));
+            else if (id >= 10000 && id < 80000 && !(id >= 20101 && id <= 20127)) caught.add(Math.floor(id / 100));
+        }
+        return caught;
+    }
+
+    function markShinyFamily(chain, caught) {
+        const missing = new Set();
+        // The game renders a hidden trade timer only on the shiny detail card.
+        const current = chain.querySelector('.evo.cur[data-evo]');
+        function follow(next) {
+            if (next?.classList.contains('evo-branches')) {
+                for (const branch of next.children) follow(branch.firstElementChild);
+                return;
+            }
+            if (!next?.classList.contains('arrow')) return;
+            const card = next.nextElementSibling;
+            if (!card?.matches('.evo[data-evo]')) return;
+            const id = Number(card.dataset.evo);
+            // "Same family" links are not evolutions. Mega paths share the same arrow styling.
+            if (!id || (next.classList.contains('no-evo') && !isMegaDexId(id))) return;
+            if (!caught.has(id)) missing.add(card);
+            follow(card.nextElementSibling);
+        }
+        if (caught && current && chain.closest('.mon-card')?.querySelector('.dc-twait')) {
+            follow(current.nextElementSibling);
+        }
+        for (const mark of chain.querySelectorAll('.pc-shiny-missing')) {
+            if (!missing.delete(mark.parentElement)) mark.remove();
+        }
+        for (const card of missing) {
+            const mark = element('i', '×', 'pc-shiny-missing');
+            mark.setAttribute('role', 'img');
+            mark.setAttribute('aria-label', '异色图鉴未收集');
+            card.append(mark);
+        }
+    }
+
     function mountPokemonBadges() {
         const selector = '.pc-cell[data-uid], #team-mini .slot[data-uid], #team-slots .slot[data-uid], #evt-team .slot[data-uid]';
         let underground, eventTeams;
@@ -4020,15 +4070,30 @@
             marker.setAttribute('aria-label', marker.title);
             card.append(marker);
         }
-        let lastRaw;
+        let lastRaw, dex, shinyDex, modalRoot;
+        const familySelector = '.mon-card .fam-sec .evo-chain';
+        function refreshFamily() {
+            const chains = document.querySelectorAll(familySelector);
+            if (!chains.length) return;
+            try {
+                readBadges();
+                if (dex && !shinyDex) shinyDex = shinyFamilyDex(dex);
+            } catch { shinyDex = null; }
+            for (const chain of chains) markShinyFamily(chain, shinyDex);
+        }
+        const familyObserver = new MutationObserver(records => {
+            if (records.some(record => [...record.addedNodes].some(node => node.nodeType === 1 &&
+                (node.matches('.mon-card, .fam-sec, .evo-chain') || node.querySelector(familySelector))))) refreshFamily();
+        });
 
         function readBadges() {
             const raw = localStorage.getItem(SAVE_KEY);
             if (raw === lastRaw) return;
             lastRaw = raw;
             tastes.clear();
-            underground = eventTeams = null;
+            underground = eventTeams = dex = shinyDex = null;
             const save = JSON.parse(raw);
+            if (isObject(save?.dex) && (save.fmt == null || save.fmt === 2)) dex = save.dex;
             const locked = save?.adv?.unlocked < 66; // First Unova chapter
             underground = save?.under;
             eventTeams = save?.eventTeams;
@@ -4050,6 +4115,11 @@
             .pc-taste-badge > .raising { color:#ff6969; }
             .pc-taste-badge > .full { color:#ffdf42; }
             @media (max-width:640px) { .pc-taste-badge { font-size:8px; } }
+            .mon-card .fam-sec .evo > .pc-shiny-missing { position:absolute; top:3px; right:3px;
+                display:grid; place-items:center; width:17px; height:17px; z-index:3; pointer-events:none;
+                font:900 18px/16px system-ui,sans-serif; border-radius:50%; color:#ff737b; background:#281921;
+                box-shadow:0 0 0 1px #ff737b88; }
+            .mon-card .fam-sec .evo.own > .pc-shiny-missing { right:24px; }
             .pc-under-badge { position:absolute; top:2px; right:2px; z-index:4; pointer-events:none;
                 display:grid; place-items:center; width:14px; height:14px; padding:0; border-radius:50%;
                 color:#352000; background:#ffda70; box-shadow:0 0 0 1px #261904;
@@ -4060,6 +4130,13 @@
         `));
         function refresh() {
             if (document.hidden) return;
+            const root = document.getElementById('modal-root');
+            if (root !== modalRoot) {
+                familyObserver.disconnect();
+                if (root) familyObserver.observe(root, {childList: true, subtree: true});
+                modalRoot = root;
+            }
+            refreshFamily();
             const cards = document.querySelectorAll(selector);
             const slots = document.querySelectorAll('.ug-slot.full[data-ug-slot]');
             if (!cards.length && !slots.length) return;
