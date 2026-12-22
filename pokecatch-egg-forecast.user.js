@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.39
+// @version      1.3.40
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -2227,7 +2227,7 @@
     function simulationName(runtime, names, id) {
         const forms = runtime.FORMS;
         if (forms.isMega(id)) {
-            const base = names[forms.baseOf(id)];
+            const base = names[forms.baseOf(id)] || runtime.Game.DEX[forms.baseOf(id)]?.name;
             const tag = forms.tagOf(id);
             if (base) return tag === 'P' ? '原始' + base : '超级' + base + (tag.slice(1) || '');
         }
@@ -2710,7 +2710,24 @@
         };
     }
 
-    function eliteSimulation(engine, {raw, now, names, target, selected}) {
+    const LEGEND_MEGA_BUILDS = new Set(['34dfb8a4eb']);
+
+    function currentMegaRaid(now) {
+        const {year, month, day} = parisDateParts(now);
+        const week = year + '-' + month + '-' + day;
+        if (new Date(week + 'T12:00:00Z').getUTCDay() !== 2) return null;
+        let file;
+        try { file = JSON.parse(localStorage.getItem('pokecatch.dayfile')); } catch {}
+        // Use today's published boss only. Previews for next Tuesday are also shown in the game.
+        const boss = file?.day === week && file.mega?.week === week && Number(file.mega.boss);
+        if (boss) return {week, boss};
+        const button = document.querySelector('[data-mr-team][data-mr-tier]');
+        const shown = Number(button?.dataset.mrTeam);
+        if (shown && button.getClientRects().length) return {week, boss: shown};
+        return null;
+    }
+
+    async function eliteSimulation(engine, {raw, now, names, target, selected, weekly}) {
         const runtime = {Clock: {now: () => now}, UI: {fmt: String}, dispatchEvent() {}, addEventListener() {}};
         const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
         engine(runtime, text => text, () => 0, () => 0, storage,
@@ -2755,7 +2772,28 @@
                 const label = chroma === 2 ? '异色团体战' : chroma === 1 ? '异色试炼' : '第 ' + next + ' 阶';
                 return [{id: zone.id, foe, tier: next || 6, chroma, linked: !!zone.chromaOf, label: name(foe) + ' #' + foe + ' · ' + label}];
             });
-        if (!target) return {targets};
+        const raid = runtime.MegaRaid;
+        let raidHint = '';
+        if (raid?.today() && raid.unlocked()) {
+            if (weekly && weekly.week === raid.weekKey() && raid.BOSSES.includes(weekly.boss)) {
+                // Serve the official daily record to the isolated game module without contacting the server.
+                runtime.DayFile = {on: () => true};
+                runtime.Cloud = {megaRaid: {week: async () => ({data: weekly})}};
+                try { await raid.loadWeek(); }
+                finally { delete runtime.Cloud; delete runtime.DayFile; }
+            }
+            const boss = raid.boss();
+            if (!boss) raidHint = '请打开游戏的传说超级团体战，等今日首领加载后再读取。';
+            else if (!raid.ready(boss)) raidHint = '传说超级团体战需要先拥有' + name(raid.zone(boss).base) + '。';
+            else if (raid.open(boss)) {
+                const tier = raid.nextStep(boss);
+                const stage = tier === 7 ? '普通捕获' : tier === 6 ? '异色捕获' : '精英 ' + ['I', 'II', 'III', 'IV', 'V'][tier - 1];
+                targets.unshift({id: boss, foe: boss, tier, megaRaid: true, chroma: tier === 6 ? 2 : 0,
+                    label: '传说超级团体战 · ' + name(boss) + ' · ' + stage});
+            } else raidHint = '今日传说超级团体战已完成。';
+        }
+        if (!target) return {targets, raidHint};
+        if (target.megaRaid && raidHint) throw Error(raidHint);
         const current = targets.find(row => row.id === target.id);
         if (!current || (target.foe != null && current.foe !== target.foe) || current.tier !== target.tier ||
             (target.chroma != null && current.chroma !== target.chroma)) {
@@ -2763,10 +2801,11 @@
         }
         const {id, foe, tier, chroma} = current;
         // The UI opens both shiny stages with tier 6; combat uses rank 5 and distinct shiny rules.
-        const rankTier = chroma ? 5 : tier;
+        const mcap = current.megaRaid && tier === 7;
+        const rankTier = mcap ? 1 : chroma ? 5 : tier;
         const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, rank: rankTier, elite: rankTier, shiny: !!chroma};
         const effectiveRanks = new Map();
-        const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: rankTier, chroma, level: enemy.level}, league: null, event: null}};
+        const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: rankTier, chroma, mcap, level: enemy.level}, league: null, event: null}};
         const candidates = game.sandbox(preview, () => save.mons
             .filter(mon => mon.level === 100 && mon.shiny && mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
             .map(mon => {
@@ -2805,7 +2844,7 @@
             addTeam([uid, ...counters, ...ranked]);
         }
         // Test alternatives that compete for the same restricted slot.
-        const tips = zones.eliteTips(id, foe);
+        const tips = current.megaRaid ? raid.tips(id) : zones.eliteTips(id, foe);
         const suggested = candidates.filter(row => tips.includes(game.getMon(row.uid).id));
         addTeam([...suggested.map(row => row.uid), ...ranked]);
         for (const {uid} of candidates.filter(row => row.legend).slice(0, 6)) addTeam([uid, ...ranked]);
@@ -2843,7 +2882,7 @@
                             maxHp = boss.hp;
                         }
                         if (events.some(event => event.type === 'eliteWin' ||
-                            (chroma === 2 && event.type === 'victory' && boss?.id === foe))) return {win: true, remaining: 0, step};
+                            ((mcap || chroma === 2) && event.type === 'victory' && boss?.id === foe))) return {win: true, remaining: 0, step};
                         if (boss && !state.adv.battle) return {win: false, remaining: game.curHp(boss) / maxHp, step};
                     }
                     throw Error('战斗未能正常结束，无法比较阵容。');
@@ -2984,7 +3023,8 @@
         }
         // Some builds unlock raids at rank V without a prior shiny trial win.
         const directRaid = chroma === 2 && !current.linked && !zones.cxOf?.(id, foe)?.won && zones.eliteBest(id) >= 5;
-        return {best, alternatives, previous, chroma, foe, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
+        return {best, alternatives, previous, chroma, foe, megaRaid: !!current.megaRaid,
+            capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
@@ -3065,24 +3105,26 @@
     function mountElitePicker() {
         let dispose;
         document.addEventListener('click', event => {
-            const trigger = event.target.closest?.('[data-lz-team][data-lz-tier], [data-raid-edit], [data-raid-go]');
+            const trigger = event.target.closest?.('[data-lz-team][data-lz-tier], [data-mr-team][data-mr-tier], [data-raid-edit], [data-raid-go]');
             if (!trigger || trigger.disabled) return;
-            const daily = !trigger.hasAttribute('data-lz-team');
-            const tier = daily ? 0 : trigger.hasAttribute('data-lz-chroma') ? 6 : Number(trigger.dataset.lzTier);
-            if (!daily && ![1, 2, 3, 4, 5, 6].includes(tier)) return;
+            const megaRaid = trigger.hasAttribute('data-mr-team');
+            if (megaRaid && !LEGEND_MEGA_BUILDS.has(gameBuild().build)) return;
+            const daily = !megaRaid && !trigger.hasAttribute('data-lz-team');
+            const tier = megaRaid ? Number(trigger.dataset.mrTier) : daily ? 0 : trigger.hasAttribute('data-lz-chroma') ? 6 : Number(trigger.dataset.lzTier);
+            if (!daily && !(megaRaid && tier === 7) && ![1, 2, 3, 4, 5, 6].includes(tier)) return;
             if (document.querySelector('#evt-pick.open')) return;
             setTimeout(() => {
                 const picker = document.querySelector('#evt-pick.open');
                 const foot = picker?.querySelector('#evt-foot');
                 if (!foot || !picker.querySelector('#evt-team') || !ELITE_PICKER_BUILDS.has(gameBuild().build)) return;
                 const id = daily ? Number(picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id)
-                    : Number(trigger.dataset.lzTeam);
+                    : Number(megaRaid ? trigger.dataset.mrTeam : trigger.dataset.lzTeam);
                 if (!id) return;
                 dispose?.();
                 const bar = element('div', undefined, 'evt-foot pc-elite-tools');
                 bar.style.flex = 'none';
                 foot.before(bar);
-                openElitePicker = {id, tier, picker, daily};
+                openElitePicker = {id, tier, picker, daily, megaRaid};
                 const cancel = mountEliteSimulation(bar, openElitePicker);
                 const observer = new MutationObserver(() => {
                     if (!picker.classList.contains('open')) dispose?.();
@@ -3121,9 +3163,10 @@
         result.hidden = true;
         function displayRate(data) {
             if (data.daily) { result.hidden = true; return; }
-            const main = element('strong', (data.chroma === 2 ? '击败首领' : '模拟') + rate(data.best));
+            const main = element('strong', (data.capture ? '击败首领' : '模拟') + rate(data.best));
             main.style.cssText = 'font-size:1.12em;color:inherit';
             result.replaceChildren(main);
+            if (data.capture) result.append(' · 不含捕获判定');
             if (data.previous) result.append(element('div', '模拟前阵容' + rate(data.previous)));
             else if (data.hadTeam) result.append(element('div', '原阵容有不符合条件的成员，未参与对比。'));
             result.hidden = false;
@@ -3152,6 +3195,15 @@
         const matches = (a, b) => a && b && a.id === b.id && a.tier === b.tier;
         const fresh = preview => {
             if (!preview || Date.now() - preview.at >= 5 * 60000) return false;
+            if (preview.data.megaRaid) {
+                if (currentMegaRaid(undergroundNow())?.boss !== preview.id) return false;
+                try {
+                    const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[preview.id];
+                    if (!state?.mc?.caught && state?.got?.[1] !== 'capture') return preview.tier === 7;
+                    const best = (state?.r ? state.r.t : state?.t) || 0;
+                    return !state?.cx?.caught && preview.tier === best + 1;
+                } catch { return false; }
+            }
             if (preview.tier !== 6) return true;
             try {
                 const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[preview.id];
@@ -3162,7 +3214,7 @@
                 return !!record?.won || preview.data.linked || (preview.data.directRaid && tier >= 5);
             } catch { return false; }
         };
-        const inlineTarget = inline && {id: inline.id, tier: inline.tier, daily: inline.daily};
+        const inlineTarget = inline && {id: inline.id, tier: inline.tier, daily: inline.daily, megaRaid: inline.megaRaid};
         const runLabel = inline?.daily ? '推荐队伍' : '模拟配队';
         let recommendation;
         if (inline) {
@@ -3183,7 +3235,7 @@
         function equip(preview) {
             const current = openElitePicker;
             const shown = Number(current?.picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id);
-            if ((preview.tier === 6 && (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
+            if (((preview.tier === 6 || preview.data.megaRaid) && (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
                 (preview.data.daily && shown !== preview.id)) {
                 output.textContent = '首领或进度已变化，请重新打开配队页。';
                 return;
@@ -3208,10 +3260,12 @@
             if (inline || matches(recommendation, openElitePicker)) return equip(recommendation);
             const {id, tier} = recommendation;
             const stage = tier === 6 ? '[data-lz-chroma]' : '[data-lz-tier="' + tier + '"]:not([data-lz-chroma])';
-            const trigger = document.querySelector(`[data-lz-team="${id}"]${stage}:not(:disabled)`);
+            const trigger = recommendation.data.megaRaid
+                ? document.querySelector(`[data-mr-team="${id}"][data-mr-tier="${tier}"]:not(:disabled)`)
+                : document.querySelector(`[data-lz-team="${id}"]${stage}:not(:disabled)`);
             if (!trigger || !trigger.getClientRects().length || document.querySelector('#evt-pick.open')) {
                 elitePreview = recommendation;
-                output.textContent = rate(recommendation.data.best) + ' · ' + recommendation.data.label + ' · 请收起插件，进入该精英挑战，点队伍头像，再点「一键配队」。5 分钟内无需重复模拟。';
+                output.textContent = rate(recommendation.data.best) + ' · ' + recommendation.data.label + ' · 请收起插件，进入对应挑战，点队伍头像，再点「一键配队」。5 分钟内无需重复模拟。';
                 return;
             }
             const preview = recommendation;
@@ -3239,7 +3293,7 @@
                 targets = data.targets;
                 select.replaceChildren(...targets.map(row => new Option(row.label, String(row.id))));
                 select.hidden = !targets.length;
-                output.textContent = targets.length ? '仅用 100 级闪光。异色团体战显示击败首领的胜率，不含捕获判定。' : '当前没有开放的精英挑战、异色试炼或异色团体战。';
+                output.textContent = (targets.length ? '仅用 100 级闪光。捕获阶段的胜率仅指击败首领。' : '当前没有可模拟的挑战。') + (data.raidHint || '');
                 return;
             }
             const {best, tested, label} = data;
@@ -3283,14 +3337,9 @@
                 if (!raw) throw Error('找不到本机游戏存档。');
                 if (!cached) {
                     const {signal} = job.controller;
-                    const [response, names] = await Promise.all([
-                        fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(native.names, signal),
+                    const [bytes, names] = await Promise.all([
+                        verifiedForecastBundle(build, native, output, signal), undergroundTeamNames(native.names, signal),
                     ]);
-                    if (!response.ok) throw Error('无法读取游戏战斗模块。');
-                    const bytes = await response.arrayBuffer();
-                    const digest = await crypto.subtle.digest('SHA-256', bytes);
-                    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-                    if (hash !== native.hash) throw Error('游戏构建已变化，请刷新游戏。');
                     if (active !== job) return;
                     const bundle = new TextDecoder().decode(bytes);
                     const tower = bundle.slice(bundle.indexOf('a.Tower=function'), bundle.indexOf(',a.CandyRun=function'));
@@ -3302,8 +3351,15 @@
                         throw Error('无法识别传说区域模块，请刷新游戏。');
                     }
                     const zones = bundle.slice(zoneStart, zoneEnd);
-                    const engine = `function(a,e,${native.timer},${native.interval},localStorage,document,location,Math){\n${undergroundEngineSource(bundle)};\n${tower};\nvoid ${zones};\n}`;
-                    const script = `${simulationName}\nonmessage=({data})=>{try{postMessage((${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
+                    let weekly = '';
+                    if (LEGEND_MEGA_BUILDS.has(build)) {
+                        const begin = bundle.indexOf('a.MegaRaid=function');
+                        const end = bundle.indexOf(',a.Noel=function', begin);
+                        if (begin < 0 || end <= begin) throw Error('无法识别传说超级团体战规则。');
+                        weekly = bundle.slice(begin, end);
+                    }
+                    const engine = `function(a,e,${native.timer},${native.interval},localStorage,document,location,Math){\n${undergroundEngineSource(bundle)};\n${tower};\nvoid ${zones};\n${weekly};\n}`;
+                    const script = `${simulationName}\nonmessage=async({data})=>{try{postMessage(await (${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
                     cached = {script, names};
                 }
                 job.url = URL.createObjectURL(new Blob([cached.script], {type: 'text/javascript'}));
@@ -3327,7 +3383,9 @@
                 };
                 const selected = inline ? [...inline.picker.querySelectorAll('#evt-team .slot.filled[data-uid]')]
                     .map(node => node.dataset.uid) : undefined;
-                job.worker.postMessage({raw, now: undergroundNow(), names: cached.names, target, selected});
+                const now = undergroundNow();
+                const weekly = LEGEND_MEGA_BUILDS.has(build) ? currentMegaRaid(now) : null;
+                job.worker.postMessage({raw, now, names: cached.names, target, selected, weekly});
             } catch (error) { fail(error.message); }
         }
         read.addEventListener('click', () => start());
@@ -6283,6 +6341,83 @@
         return {now, end, free, caps, own, hours, rows, labels, bases, view, reset};
     }
 
+    // Only the verified public game file is cached. A new build must pass its own hash check.
+    async function verifiedForecastBundle(build, native, status, signal) {
+        if (!globalThis.crypto?.subtle) throw Error('浏览器无法校验游戏程序，请用 HTTPS 打开游戏。');
+        const path = '/bundle/app.' + build + '.js';
+        const key = new URL('/.pc-forecast/engine', location.origin).href;
+        const cacheName = 'pc-forecast-engine-v1';
+        const valid = async bytes => {
+            const digest = await crypto.subtle.digest('SHA-256', bytes);
+            return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') === native.hash;
+        };
+        const cached = async () => {
+            try {
+                const response = await caches.match(key, {cacheName});
+                if (response) {
+                    const bytes = await response.arrayBuffer();
+                    if (await valid(bytes)) return bytes;
+                }
+            } catch { /* Private browsing may disable Cache Storage. */ }
+        };
+        const remember = async bytes => {
+            try {
+                const cache = await caches.open(cacheName);
+                await cache.put(key, new Response(bytes));
+            } catch { /* Storage is optional. */ }
+        };
+        let wait;
+        const saved = await Promise.race([cached(), new Promise(resolve => { wait = setTimeout(resolve, 1500); })]);
+        clearTimeout(wait);
+        if (saved) return saved;
+
+        // The game's loader can retry with ?r=… . Reuse that exact cache entry if it loaded.
+        const scripts = Array.from(document.scripts).filter(s => APP_BUNDLE.exec(s.src)?.[1] === build);
+        const local = new URL(path, location.origin);
+        for (const script of scripts) {
+            const src = new URL(script.src);
+            if (src.origin === location.origin) local.search = src.search;
+        }
+        const attempts = [
+            [local.href, '正在读取游戏程序…'],
+            ['https://pokecatch-online.pages.dev' + path, '主站读取失败，正在从备用地址加载…'],
+            [new URL(path, location.origin).href, '正在重新下载并校验游戏程序…'],
+        ];
+        const errors = [];
+        for (const [index, [url, message]] of attempts.entries()) {
+            if (signal?.aborted) throw Error('已停止模拟。');
+            status.textContent = message;
+            const controller = new AbortController();
+            const stop = () => controller.abort();
+            signal?.addEventListener('abort', stop, {once: true});
+            const timer = setTimeout(() => controller.abort(), index === 1 ? 14000 : 9000);
+            try {
+                const response = await fetch(url, {
+                    cache: index === 2 ? 'reload' : 'force-cache',
+                    credentials: index === 1 ? 'omit' : 'same-origin',
+                    referrerPolicy: 'no-referrer', signal: controller.signal,
+                });
+                if (!response.ok) {
+                    errors.push('HTTP ' + response.status);
+                    continue;
+                }
+                const bytes = await response.arrayBuffer();
+                if (!await valid(bytes)) {
+                    errors.push('版本校验不符');
+                    continue;
+                }
+                void remember(bytes);
+                return bytes;
+            } catch {
+                errors.push(controller.signal.aborted ? '超时' : '连接失败');
+            } finally {
+                signal?.removeEventListener('abort', stop);
+                clearTimeout(timer);
+            }
+        }
+        throw Error(`游戏程序 ${build} 加载失败（${errors.join('、')}）。请联网后点「读取并预测」重试。`);
+    }
+
     function mountWorldTrade(view) {
         const select = (label, items) => {
             const input = element('select');
@@ -6419,26 +6554,24 @@
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (problem || !native || !WORLD_TRADE_BUILDS.has(build)) throw Error('此版本的世界交换规则尚未核对。');
                 if (!localStorage.getItem(SAVE_KEY)) throw Error('找不到本机存档，请先进入游戏。');
-                timer = setTimeout(() => controller.abort(), 30000);
                 if (loaded?.build !== build) {
-                    const {signal} = controller;
-                    const [response, names] = await Promise.all([
-                        fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(native.names, signal),
-                    ]);
-                    if (!response.ok) throw Error('无法读取游戏程序，请检查网络。');
-                    const bytes = await response.arrayBuffer();
-                    const digest = await crypto.subtle.digest('SHA-256', bytes);
-                    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-                    if (hash !== native.hash) throw Error('游戏程序校验失败，请刷新游戏再试。');
+                    const bytes = await verifiedForecastBundle(build, native, status);
                     const source = worldTradeWorkerSource(new TextDecoder().decode(bytes), native);
-                    loaded = {build, names, blob: new Blob([source], {type: 'text/javascript'})};
+                    loaded = {build, blob: new Blob([source], {type: 'text/javascript'})};
                 }
-                clearTimeout(timer);
+                if (!loaded.names || !loaded.names[1]) {
+                    // A missing language resource must not prevent local simulation.
+                    timer = setTimeout(() => controller.abort(), 3000);
+                    loaded.names = await undergroundTeamNames(native.names, controller.signal);
+                    clearTimeout(timer);
+                }
+                status.textContent = '正在本机计算世界交换…';
                 url = URL.createObjectURL(loaded.blob);
                 worker = new Worker(url);
                 report = await new Promise((resolve, reject) => {
                     timer = setTimeout(() => reject(Error('预测超时，请缩短预测时长重试。')), 45000);
-                    worker.onerror = () => reject(Error('浏览器无法运行交换预测。'));
+                    worker.onerror = () => reject(Error('游戏程序已就绪，浏览器未能启动交换计算。请刷新游戏后重试。'));
+                    worker.onmessageerror = () => reject(Error('浏览器未能读取交换结果，请缩短预测时长重试。'));
                     worker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.report);
                     worker.postMessage({raw: localStorage.getItem(SAVE_KEY), names: loaded.names, translations: window.I18N?.['zh-Hans'],
                         now: Date.now(), minutes: Number(range.value)});
@@ -6448,7 +6581,7 @@
                 filters.hidden = false;
                 filter();
             } catch (error) {
-                status.textContent = error.name === 'AbortError' ? '读取超时，请检查网络后重试。' : '预测失败 · ' + error.message;
+                status.textContent = '预测失败 · ' + error.message;
             } finally {
                 clearTimeout(timer);
                 controller.abort();
