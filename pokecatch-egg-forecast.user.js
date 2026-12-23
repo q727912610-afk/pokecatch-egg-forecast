@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.51
+// @version      1.3.52
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.52', '精英挑战、每日异色团体战和地下通道配队前自动刷新好友，沿用游戏的 5 分钟冷却。刷新失败时提示名单状态。'],
         ['1.3.51', '修复云同步漏读好友和精英一键配队沿用旧名单。每日异色团体战可借最多 4 只。地下通道有新增可借成员时重新模拟，确认后再派遣。'],
         ['1.3.50', '地下通道和精英挑战加入好友借用，显示来源、可借资格和地下通道加成。各队不重复借用。修正焰白酋雷姆、暗黑酋雷姆等形态的中文名。'],
         ['1.3.49', '地下通道只保留收益优先和省时优先。按剩余趟数预排不重复的队伍，提示人手和时间缺口。打开面板收齐队伍后自动续算，派遣仍须手动确认。'],
@@ -2310,6 +2311,7 @@
                 const url = new URL(typeof input === 'string' ? input : input?.url || input?.href, location.href);
                 const method = url.pathname.match(/^\/rest\/v1\/rpc\/(friends_list|cloud_load|cloud_sync|cloud_sync_p|friend_request|friend_respond|friend_remove|friend_gift|friend_gift_open|friends_clear)$/)?.[1];
                 if (!method || (url.origin !== location.origin && url.origin !== 'https://qglircqqrtgdvxawisoz.supabase.co')) return result;
+                if (method === 'friends_list') listRequests++;
                 const order = ++serial;
                 const read = result.then(async response => {
                     if (!response?.ok || order < applied) return;
@@ -2336,6 +2338,9 @@
                     friendCards = cards;
                     friendOwner = owner;
                     friendRevision++;
+                    lastRefreshFailed = false;
+                    if (method === 'friends_list') lastListRead = Date.now();
+                    else if (method === 'cloud_load') lastListRead = 0;
                 }).catch(() => {});
                 pendingFriends = read;
                 read.then(() => { if (pendingFriends === read) pendingFriends = null; });
@@ -2373,6 +2378,84 @@
         finally { clearTimeout(timer); }
     }
 
+    // Use the game's own Refresh button. It owns both authentication and the
+    // five-minute cooldown. Never repeat requests or synthesize an RPC.
+    let refreshFriendsJob;
+    let lastListRead = 0;
+    let listRequests = 0;
+    let lastRefreshFailed = false;
+    function friendRefreshButton() {
+        return document.querySelector('#friends-root [data-fr-refresh]');
+    }
+
+    function prepareFriendsPage() {
+        const root = document.getElementById('friends-root');
+        if (!root || friendRefreshButton() || document.hidden) return false;
+        const tab = document.querySelector('#side [data-screen="friends"], #tabs [data-screen="friends"]');
+        const previous = document.querySelector('#side [data-screen].active, #tabs [data-screen].active');
+        const screen = previous && document.getElementById('screen-' + previous.dataset.screen);
+        if (!tab || tab === previous || !screen?.classList.contains('active') ||
+            tab.matches(':disabled,.locked,[hidden]') || previous.matches(':disabled,.locked')) return false;
+        const panel = screen.querySelector('#raid-root > .rh-pn[data-pn]');
+        const page = panel?.dataset.pn;
+        if ((page && page !== 'chroma' && page !== 'mega') ||
+            screen.querySelector('[data-ug-big]:not([hidden])')) return false;
+        const scroller = panel?.querySelector('.pg-info');
+        const offset = scroller?.scrollTop;
+        const focus = document.activeElement;
+        const x = window.scrollX, y = window.scrollY;
+        try {
+            tab.click();
+        } finally {
+            // Return synchronously, before waiting for the network. Only use the
+            // page tabs, never a challenge, battle, gift, or expedition control.
+            if (document.querySelector('#screen-friends.active')) {
+                previous.click();
+                if (page && !screen.querySelector('#raid-root > .rh-pn[data-pn="' + page + '"]')) {
+                    screen.querySelector('#raid-root [data-raid-page="' + page + '"], #raid-root [data-raid-drawer="' + page + '"]')?.click();
+                }
+                const restored = screen.querySelector('#raid-root > .rh-pn .pg-info');
+                if (restored && offset != null) restored.scrollTop = offset;
+                if (focus?.isConnected && focus !== document.body) focus.focus?.({preventScroll: true});
+                window.scrollTo({left: x, top: y, behavior: 'instant'});
+            }
+        }
+        return !!friendRefreshButton();
+    }
+
+    async function refreshFriends() {
+        if (pendingFriends) await settleFriendRead();
+        const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+        const owner = trainerKey(save);
+        if (!owner || (owner === friendOwner && lastListRead && Date.now() - lastListRead < 300000)) return;
+        const before = listRequests;
+        const revision = friendRevision;
+        const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+        if (!friendRefreshButton()) {
+            if (!prepareFriendsPage()) return;
+            // Entering the tab can already start a request on an old game session.
+            await pause(220);
+        }
+        if (before === listRequests && revision === friendRevision) {
+            const button = friendRefreshButton();
+            if (!button || button.disabled || trainerKey(JSON.parse(localStorage.getItem(SAVE_KEY))) !== owner) return;
+            button.click();
+        }
+        for (let tick = 0; tick < 100 && revision === friendRevision; tick++) {
+            await pause(60);
+            if (listRequests !== before && !pendingFriends) break;
+        }
+        lastRefreshFailed = revision === friendRevision;
+    }
+
+    function ensureFriends() {
+        if (!refreshFriendsJob) {
+            refreshFriendsJob = refreshFriends().catch(() => { lastRefreshFailed = true; })
+                .finally(() => { refreshFriendsJob = null; });
+        }
+        return refreshFriendsJob;
+    }
+
     function sameLoan(save, info, day) {
         if (!info || (save.fl?.day === day && save.fl.used?.[info.uid])) return false;
         const card = loanSnapshot(save)?.find(c => 'f:' + c.from + ':' + c.u === info.uid);
@@ -2385,9 +2468,11 @@
         container.replaceChildren();
         if (!info) return;
         if (!info.loaded) {
-            container.append(element('p', '暂未读取好友名单。可到游戏「好友」点刷新后再模拟。', 'muted'));
+            container.append(element('p', '暂未读取好友名单。' + (lastRefreshFailed ? '自动刷新未成功。' : '') +
+                '当前仅用自有成员，可稍后重试。', 'muted'));
             return;
         }
+        if (lastRefreshFailed) container.append(element('p', '好友刷新未成功，使用上次读取的名单。', 'muted'));
         const details = element('details');
         const {rows} = info;
         const usable = rows.filter(row => !row.reason).length;
@@ -3602,7 +3687,10 @@
         }
         apply.addEventListener('click', async () => {
             if (active) return;
-            if (pendingFriends) await settleFriendRead();
+            if (recommendation) {
+                output.textContent = '正在核对好友名单…';
+                await ensureFriends();
+            }
             if (active || !view.isConnected || (inline && openElitePicker !== inline)) return;
             if (!fresh(recommendation)) {
                 const target = inlineTarget || targets[select.selectedIndex];
@@ -3718,7 +3806,10 @@
                     const script = `${simulationName}\n${loanRoster}\nonmessage=async({data})=>{try{postMessage(await (${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
                     cached = {script, names};
                 }
-                if (pendingFriends) await settleFriendRead();
+                if (target) {
+                    output.textContent = '正在读取好友借用名单…';
+                    await ensureFriends();
+                }
                 if (active !== job) return;
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
@@ -4359,8 +4450,8 @@
         async function sendSaved(rows) {
             if (running || !rows.length) return;
             const current = savedPlan;
-            if (pendingFriends) await settleFriendRead();
-            if (running || !current || current !== savedPlan) return;
+            await ensureFriends();
+            if (running || !current || current !== savedPlan || view.hidden || document.hidden) return;
             refreshPlan(true);
             if (savedPlan === current && hasNewLoans(readSave(), current)) return previewNewLoans();
             if (!savedPlan || savedPlan !== current || rows.some(row => !readyRows.includes(row))) {
@@ -4428,7 +4519,8 @@
                 if (problem) throw Error(problem);
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
-                await settleFriendRead();
+                output.textContent = '正在读取好友借用名单…';
+                await ensureFriends();
                 if (running !== run) return;
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
