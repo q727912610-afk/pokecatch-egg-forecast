@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.46
+// @version      1.3.47
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -13,6 +13,14 @@
 
 (() => {
     'use strict';
+
+    // Keep the newest release first. The bundled version also works without a userscript manager.
+    const RELEASE_NOTES = [
+        ['1.3.47', '面板顶部显示当前版本，点「更新内容」可查看近期改动。修复对战塔、糖果工厂和部分团体战期间世界交换预测偶尔报错（team）的问题。'],
+        ['1.3.46', '适配游戏 6a18c941ea，更新世界交换预测读取成交与退回时间的方式。'],
+        ['1.3.45', '适配游戏 b82d7dc967，更新世界交换结算规则的读取方式，保留旧版支持。'],
+        ['1.3.44', '适配游戏 fc0cd17bac，更新世界交换预测。异色图鉴按游戏新规则统计未知图腾的不同形态。'],
+    ];
 
     const SAVE_KEY = 'gachamon-save-v1';
     const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea']);
@@ -6319,6 +6327,11 @@
             if (i < 0 || j < 0) throw Error('找不到世界交换规则，请更新插件。');
             return source.slice(i, j);
         };
+        // roadLastUid uses the active mode's real team, including borrowed allies.
+        const raids = section('a.RAID_SWAPS=', ',a.WorldBoss=function');
+        const towers = section('a.Tower=function', ',a.BlocBoss=function');
+        const loans = source.includes('a.FriendLend=function')
+            ? section('a.FriendLend=function', ',function(){const ') : '';
         const board = section('a.WORLD_POP={', ',a.MarketFx=function');
         const post = source.indexOf('.WORLD_TRADE?.ON&&a.WorldTrade');
         if (post < 0) throw Error('找不到交换结算规则。');
@@ -6343,6 +6356,9 @@
             const report=(${worldTradeReport})(function(a,e,${native.timer},${native.interval},localStorage,document,location,Math){
                 const ${clock}=performance;
                 ${undergroundEngineSource(source)};
+                ${raids};
+                ${towers};
+                ${loans};
                 ${board};
                 const ${trade}=()=>a.WorldTrade,${roll}
                 ${settle}
@@ -6736,6 +6752,21 @@
         });
     }
 
+    function releasePanel() {
+        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
+        const details = element('details', undefined, 'plugin-release');
+        const summary = element('summary');
+        summary.append(element('strong', 'PokéCatch 插件'), element('span', 'v' + version, 'plugin-version'),
+            element('span', '更新内容', 'release-toggle'));
+        details.append(summary);
+        for (const [number, note] of RELEASE_NOTES.slice(0, 5)) {
+            const line = element('p');
+            line.append(element('strong', 'v' + number), '　' + note);
+            details.append(line);
+        }
+        return details;
+    }
+
     function mount() {
         const host = element('div');
         host.id = 'pc-egg-forecast';
@@ -6760,6 +6791,18 @@
                 flex: none; min-height: 36px; color: #e5f1ee; background: #142523;
                 touch-action: none; user-select: none; -webkit-user-select: none; }
             [hidden] { display: none !important; }
+            details.plugin-release { margin: 0 0 10px; }
+            .plugin-release summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; list-style: none; }
+            .plugin-release summary::-webkit-details-marker { display: none; }
+            .plugin-release summary strong { color: #e5f1ee; font-size: 14px; }
+            .plugin-version { padding: 1px 7px; border-radius: 5px; color: #b6f5d6; background: #245043;
+                font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+            .release-toggle { margin-left: auto; padding: 3px 0; font-size: 12px; }
+            .release-toggle::after { content: ' ▾'; }
+            .plugin-release[open] .release-toggle::after { content: ' ▴'; }
+            .plugin-release p { margin: 0; padding: 7px 0; border-bottom: 1px solid #35504c;
+                font-size: 12px; line-height: 1.6; color: #c9dbd5; overflow-wrap: anywhere; }
+            .plugin-release p strong { color: #a9ecce; }
             .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
@@ -6846,7 +6889,7 @@
             menu.append(choice);
             return choice;
         });
-        panel.append(menu, ...views);
+        panel.append(releasePanel(), menu, ...views);
         root.append(style, panel, launcher);
         document.body.append(host);
         mountMegaRewardDismissal();
