@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.47
+// @version      1.3.48
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.48', '地下通道按当前洞窟分波推荐，显示每个坑的队伍、预计收益和用时。模拟不出发，可勾选本波或只派一队，收队后按新洞续排。'],
         ['1.3.47', '面板顶部显示当前版本，点「更新内容」可查看近期改动。修复对战塔、糖果工厂和部分团体战期间世界交换预测偶尔报错（team）的问题。'],
         ['1.3.46', '适配游戏 6a18c941ea，更新世界交换预测读取成交与退回时间的方式。'],
         ['1.3.45', '适配游戏 b82d7dc967，更新世界交换结算规则的读取方式，保留旧版支持。'],
@@ -2759,7 +2760,7 @@
                     if (plan.length < limit) self.postMessage({type: 'partial', plan});
                 }
                 const numbers = Object.fromEntries(game.S.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
-                self.postMessage({type: 'result', best, plan, results, unknown, numbers, attempts: ug.left(), available: available.length});
+                self.postMessage({type: 'result', best, plan, results, unknown, numbers, attempts: ug.left(), available: available.length, untilReset: ug.dayEnds?.(now) - now});
             } catch (error) {
                 self.postMessage({type: 'error', message: error.message});
             }
@@ -3462,6 +3463,22 @@
         return () => { if (active) finish(); };
     }
 
+    // Compare the non-overlapping teams with the typical return of a fresh pick.
+    // Only this screen is known. Reserve attempts for the next roll, never invent a future cave.
+    function undergroundWave(plan, results, priority, trips, untilReset) {
+        if (!plan.length) return [];
+        const metric = {value: 'shardValue', hourly: 'hourlyValue', rare: 'rareCandy', xp: 'candyXP', depth: 'mean'}[priority];
+        const eligible = results.filter(row => row.team);
+        const average = eligible.reduce((sum, row) => sum + row[metric], 0) / eligible.length;
+        const ranked = [...plan].sort((a, b) => b[metric] - a[metric]);
+        const longest = Math.max(...plan.map(row => row.duration));
+        // A last departure can finish after the reset. Allow time to collect between waves.
+        const later = Number.isFinite(untilReset) ? Math.floor(Math.max(0, untilReset) / (longest + 5 * 60000)) : Infinity;
+        const minimum = Math.max(1, trips - later * plan.length);
+        const count = Math.min(plan.length, Math.max(minimum, ranked.filter(row => row[metric] > average).length));
+        return ranked.slice(0, count).map(row => row.bay);
+    }
+
     function mountUndergroundTeams(view, automation = {owner: null}) {
         const screen = () => document.querySelector('#screen-underground.active #ug-root');
         const readSave = () => JSON.parse(localStorage.getItem(SAVE_KEY));
@@ -3554,19 +3571,18 @@
                 }, 30000, '未确认出发结果，请核对游戏。不会重复提交。');
                 refreshPlan(true);
             }
-            status.textContent = '已派遣 ' + plan.length + ' 队。';
+            status.textContent = '本次已派遣 ' + plan.length + ' 队。';
         }
 
-        const label = '模拟可出发主题';
+        const label = '模拟本波';
         const button = element('button', label);
         button.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
         const priority = element('select');
-        const dispatch = element('button', '模拟并派遣全部');
-        const sendRemaining = element('button');
-        dispatch.type = sendRemaining.type = 'button';
-        sendRemaining.hidden = true;
+        const sendWave = element('button');
+        sendWave.type = 'button';
+        sendWave.hidden = true;
         const status = element('p', '', 'notice');
         status.hidden = true;
         const choices = {value: '综合收益优先', hourly: '每小时收益优先', depth: '爬层优先',
@@ -3578,23 +3594,50 @@
         }
         priority.setAttribute('aria-label', '地下通道配队目标');
         const hint = () => output.replaceChildren(element('p',
-            '综合收益按每趟碎片等值比较，每小时收益再除以预计用时。爬层看平均终点，经验糖果看总经验。仅选 100 级成员，各队不重复。', 'muted'));
+            '按当前洞名模拟，只选今天可用的 100 级成员。模拟不扣次数，每派一队扣 1 次。', 'muted'));
         hint();
         const pricing = element('details');
-        pricing.append(element('summary', '碎片等值怎么算？'),
+        pricing.append(element('summary', '分波和碎片等值怎么算？'),
             element('p', '每趟等值 = 直接掉落的碎片 + 晶洞折算价值。宝石从普通到至尊按 100、170、340、1,000、5,000 碎片估值。计入连续升档和当前奖池，传说不会升为至尊。', 'muted'),
             element('p', '只有直接掉落的碎片能入账。至尊宝石用参考价，柜台暂不出售。糖果、金币、化石和超级石不折算。每小时等值按模拟总收益除以总耗时计算。', 'muted'));
-        view.append(priority, button, dispatch, sendRemaining, status,
-            element('p', '先模拟，再选「派遣这队」或「派遣剩余队伍」。每派出一队消耗 1 次，单独模拟不消耗次数。', 'muted'), pricing, output);
+        const toolbar = element('div', undefined, 'toolbar');
+        toolbar.append(priority, button);
+        const board = element('div', undefined, 'ug-board');
+        const wave = element('div', undefined, 'ug-wave');
+        const total = element('p');
+        const toggleAll = element('button', '选满本屏');
+        toggleAll.type = 'button';
+        const resetPicks = element('button', '恢复推荐');
+        resetPicks.type = 'button';
+        const tools = element('div', undefined, 'toolbar');
+        tools.append(sendWave, toggleAll, resetPicks);
+        wave.append(total, tools);
+        wave.hidden = true;
+        pricing.append(element('p', '分波时先按所选目标比较各洞单独配队的平均表现，再看队员不重复时各队能否达到这个水平。优先派超过平均表现的队，至少推荐一队。临近巴黎午夜时按本波最长用时和 5 分钟收队时间估算是否需要多派。', 'muted'));
+        view.append(toolbar, board, status, wave, output, pricing);
         let running = null;
         let readyRows = [];
+        const pickedRows = () => readyRows.filter(row => savedPlan?.picked.includes(row.bay));
+        const minutesText = ms => {
+            const min = Math.ceil(ms / 60000);
+            return min < 60 ? min + ' 分钟' : Math.floor(min / 60) + ' 小时 ' + min % 60 + ' 分钟';
+        };
+        const whole = n => Math.round(n).toLocaleString('zh-CN');
 
         function updateActions() {
-            dispatch.hidden = readyRows.length > 0;
-            sendRemaining.hidden = !readyRows.length;
-            sendRemaining.disabled = !!running;
-            sendRemaining.textContent = '派遣剩余队伍（' + readyRows.length + '）';
-            for (const action of recommendations.querySelectorAll('button')) action.disabled = !!running;
+            const rows = pickedRows();
+            wave.hidden = !readyRows.length;
+            sendWave.hidden = !readyRows.length;
+            sendWave.disabled = !!running || !rows.length;
+            sendWave.textContent = '派遣本波（' + rows.length + ' 队）';
+            toggleAll.disabled = !!running || rows.length === readyRows.length;
+            resetPicks.disabled = !!running;
+            const duration = Math.max(0, ...rows.map(row => row.duration));
+            const value = rows.reduce((sum, row) => sum + row.shardValue, 0);
+            const pits = rows.map(row => row.bay + 1).sort().join('、');
+            total.textContent = rows.length ? '本波派 ' + pits + ' 号坑 · 约 ' + whole(value) +
+                ' 碎片等值 · 最慢约 ' + minutesText(duration) : '本波未选队伍';
+            for (const action of recommendations.querySelectorAll('button, input')) action.disabled = !!running;
         }
 
         function finish(run) {
@@ -3603,13 +3646,12 @@
             run.controller.abort();
             run.worker?.terminate();
             priority.disabled = false;
-            dispatch.disabled = false;
-            if (run.auto && automation.owner === 'underground') automation.owner = null;
+            if (run.sending && automation.owner === 'underground') automation.owner = null;
             for (const helper of run.helpers || []) helper.terminate();
             if (run.url) URL.revokeObjectURL(run.url);
             running = null;
             button.textContent = label;
-            updateActions();
+            refreshPlan(true);
         }
 
         const describe = item => `${UNDERGROUND_THEME_NAMES[item.theme]} · 槽位 ${item.bay + 1}`;
@@ -3619,11 +3661,9 @@
                 (item.nativeMean == null ? '' : `。游戏优化队（限 100 级）从第 ${item.nativeFrom} 层出发，平均 ${item.nativeMean.toFixed(1)} 层`);
         };
         const yieldDetails = row => {
-            const minutes = Math.ceil(row.duration / 60000);
-            const time = minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分钟';
+            const time = minutesText(row.duration);
             const count = value => value > 0 && value < .001 ? '<0.001' : String(+value.toFixed(3));
             const amounts = ['exp-candy-s', 'exp-candy-m', 'exp-candy-xl', 'exp-candy-big'].map(id => row[id]);
-            const whole = n => Math.round(n).toLocaleString('zh-CN');
             const xp = whole(row.candyXP);
             const breakdown = element('details');
             breakdown.append(element('summary', '神奇糖果 ' + count(row.rareCandy) + ' 颗 · 经验糖果 ' +
@@ -3636,7 +3676,7 @@
                 element('p', '预计每趟晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time),
                 element('p', [...GEODE_TIERS, '至尊'].map((name, i) => name + ' ' + count(tiers[i])).join(' · ')), breakdown];
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v5';
+        const cacheKey = 'pokecatch-plugin.underground-plan.v6';
         const priorityKey = 'pokecatch-plugin.underground-priority';
         try {
             const prior = localStorage.getItem(priorityKey);
@@ -3648,84 +3688,181 @@
             const {year, month, day} = parisDateParts(undergroundNow());
             return year + '-' + month + '-' + day;
         };
-        let savedPlan, lastRaw, lastDay;
+        let savedPlan, lastRaw, lastDay, lastBuild;
+        function persistPlan() {
+            try {
+                if (savedPlan) sessionStorage.setItem(cacheKey, JSON.stringify(savedPlan));
+                else sessionStorage.removeItem(cacheKey);
+            } catch {}
+        }
+
+        function selectBays(bays) {
+            if (running || !savedPlan) return;
+            savedPlan.picked = [...bays];
+            persistPlan();
+            refreshPlan(true);
+        }
+
+        toggleAll.addEventListener('click', () => selectBays(readyRows.map(row => row.bay)));
+        resetPicks.addEventListener('click', () => selectBays(savedPlan.suggested));
+
+        function teamCard(row, first) {
+            const group = element('section', undefined, 'ug-card');
+            const head = element('div', undefined, 'ug-head');
+            const title = element('label');
+            const box = element('input');
+            box.type = 'checkbox';
+            box.checked = savedPlan.picked.includes(row.bay);
+            box.setAttribute('aria-label', '本波选择 ' + describe(row));
+            box.addEventListener('change', () => {
+                const selected = new Set(savedPlan.picked);
+                if (box.checked) selected.add(row.bay);
+                else selected.delete(row.bay);
+                selectBays(selected);
+            });
+            const tag = box.checked ? (first ? '优先派这一队' : '本波派遣') : '本波留空';
+            group.setAttribute('data-picked', String(box.checked));
+            title.append(box, element('strong', '坑 ' + (row.bay + 1) + ' · ' + UNDERGROUND_THEME_NAMES[row.theme]));
+            head.append(title, element('span', tag, box.checked ? 'egg-shiny' : 'muted'));
+            const more = element('details');
+            const from = row.from + ' → ' + row.mean.toFixed(1) + ' 层';
+            const metric = {value: whole(row.shardValue) + ' 碎片等值', hourly: whole(row.hourlyValue) + ' 等值/小时',
+                rare: row.rareCandy.toFixed(2) + ' 神奇糖果', xp: whole(row.candyXP) + ' 经验', depth: '最高 ' + row.peak + ' 层'};
+            more.append(element('summary', from + ' · ' + metric[priority.value]),
+                ...yieldDetails(row), element('p', depths(row)), element('p', '到 150 层 ' + row.reached150 + '/' + row.trials +
+                ' 次 · 到 200 层 ' + row.reached200 + '/' + row.trials + ' 次', 'muted'));
+            const sendOne = element('button', '只派这队');
+            sendOne.type = 'button';
+            sendOne.setAttribute('aria-label', '派遣这队 · ' + describe(row));
+            sendOne.addEventListener('click', () => sendSaved([row]));
+            const foot = element('div', undefined, 'ug-head');
+            foot.append(element('span', '约 ' + minutesText(row.duration), 'muted'), sendOne);
+            group.append(head, element('p', members(row)), more, foot);
+            return group;
+        }
+
         function refreshPlan(force = false) {
-            if (!savedPlan || (!force && (view.hidden || document.hidden || !view.getClientRects().length))) return;
+            if (!force && (view.hidden || document.hidden || !view.getClientRects().length)) return;
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 const day = dayKey();
-                if (!force && lastRaw === raw && lastDay === day) return;
+                const build = gameBuild().build;
+                if (!force && lastRaw === raw && lastDay === day && lastBuild === build) return;
                 lastRaw = raw;
                 lastDay = day;
+                lastBuild = build;
                 readyRows = [];
                 const save = JSON.parse(raw);
-                if (day !== savedPlan.day || savedPlan.build !== gameBuild().build ||
-                    encounterSeed(save) !== savedPlan.owner) {
-                    recommendations.replaceChildren();
+                if (savedPlan && (day !== savedPlan.day || savedPlan.build !== build ||
+                    !save?.trainer || encounterSeed(save) !== savedPlan.owner)) {
                     savedPlan = null;
+                    persistPlan();
+                    recommendations.replaceChildren();
+                    status.hidden = true;
+                    hint();
+                }
+                const under = save?.under;
+                const attempts = save && undergroundAttempts(save, undergroundNow(), build);
+                if (!under || !attempts || (under.slots != null && !Array.isArray(under.slots))) {
+                    board.replaceChildren();
+                    recommendations.replaceChildren();
                     return;
                 }
-                const under = save.under;
-                const slots = under?.slots || [];
-                const used = under?.day === day ? under.used : null;
+                const slots = under.slots || [];
+                const size = Math.max(slots.length, 1 + Math.min(3, under.extra || 0));
+                const occupied = new Map(), legacy = [];
+                for (const slot of slots) {
+                    if (Number.isInteger(slot.bay) && slot.bay >= 0 && slot.bay < size && !occupied.has(slot.bay)) occupied.set(slot.bay, slot);
+                    else legacy.push(slot);
+                }
+                const grid = element('div', undefined, 'ug-grid');
+                const shown = new Set(slots.map(slot => slot.theme));
+                const open = new Map();
+                let changed = false;
+                for (let bay = 0; bay < size; bay++) {
+                    if (!occupied.has(bay) && legacy.length) occupied.set(bay, legacy.shift());
+                    const slot = occupied.get(bay);
+                    const key = slot ? slot.theme : under.next?.[bay];
+                    const name = UNDERGROUND_THEME_NAMES[key];
+                    const known = name && !shown.has(key);
+                    if (!slot && known) {
+                        open.set(bay, key);
+                        shown.add(key);
+                    }
+                    const state = slot ? (slot.recalled != null || slot.end <= undergroundNow() ? '待领取' : '已派遣') :
+                        !known ? '待确认' : !attempts.remaining ? '次数已用完' : '空闲';
+                    const cell = element('div', undefined, slot || !known ? 'muted' : '');
+                    cell.append(element('strong', '坑 ' + (bay + 1) + ' · ' + (name || '未知')), element('span', state));
+                    grid.append(cell);
+                }
+                const heading = element('p', '今日剩余 ' + attempts.remaining + '/' + attempts.limit + ' 趟 · ' +
+                    (size - slots.length) + '/' + size + ' 坑空闲');
+                const desc = element('div');
+                desc.append(heading, grid);
+                const ends = slots.filter(slot => slot.recalled == null && Number.isFinite(slot.end)).map(slot => slot.end);
+                if (ends.length && Math.max(...ends) > undergroundNow()) {
+                    const latest = new Date(Math.max(...ends)).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false});
+                    desc.append(element('p', '在途队伍最晚约 ' + latest + ' 结束，领取后按新洞窟续排。', 'muted'));
+                }
+                if (open.size < size - slots.length) desc.append(element('p', '有洞名尚未确认，请打开游戏的地下通道探险页后再模拟。', 'muted'));
+                if (board.textContent !== desc.textContent) board.replaceChildren(desc);
+                if (!savedPlan) return;
+                const used = under.day === day && under.used;
                 const roster = new Map();
                 for (const entry of (save.fmt === 2 ? save.mz?.m : save.mons) || []) {
                     const meta = Array.isArray(entry) ? entry[7] : entry;
                     if ((meta?.level ?? entry[2]) === 100) roster.set(meta?.uid ?? entry[0], meta?.id ?? entry[1]);
                 }
                 const busy = new Set((save.candy?.run?.mons || []).map(mon => mon.src));
-                const attempts = undergroundAttempts(save, undergroundNow(), savedPlan.build);
-                let left = attempts?.remaining ?? savedPlan.plan.length;
                 const fragment = document.createDocumentFragment();
+                const planned = new Set(savedPlan.plan.map(row => row.bay));
                 for (const row of savedPlan.plan) {
-                    const slot = slots.find(item => item.bay === row.bay);
-                    const label = describe(row);
-                    if (slot) {
-                        fragment.append(element('p', label + (slot.theme === row.theme ? ' · 已派遣' : ' · 槽位已占用'), 'muted'));
-                        continue;
-                    }
-                    if (left <= 0) {
-                        fragment.append(element('p', label + ' · 剩余次数不足', 'muted'));
-                        continue;
-                    }
-                    if (under?.next?.[row.bay] !== row.theme || row.team.some(mon =>
+                    if (occupied.has(row.bay)) continue;
+                    if (open.get(row.bay) !== row.theme || row.team.some(mon =>
                         used?.[mon.uid] || busy.has(mon.uid) || roster.get(mon.uid) !== mon.id)) {
-                        fragment.append(element('p', label + ' · 主题或队员已变，请重新模拟', 'notice'));
+                        changed = true;
                         continue;
                     }
-                    left--;
-                    const group = element('section');
-                    readyRows.push(row);
-                    field(group, readyRows.length === 1 ? '优先派这一队　' : '后续派遣　', label);
-                    group.append(...yieldDetails(row), element('p', depths(row)), element('p', members(row)),
-                        element('p', '到 150 层 ' + row.reached150 + '/' + row.trials + ' 次 · 到 200 层 ' +
-                            row.reached200 + '/' + row.trials + ' 次', 'muted'));
-                    const sendOne = element('button', '派遣这队');
-                    sendOne.type = 'button';
-                    sendOne.setAttribute('aria-label', '派遣这队 · ' + label);
-                    sendOne.addEventListener('click', () => sendSaved([row]));
-                    group.append(sendOne);
-                    fragment.append(group);
+                    if (readyRows.length < attempts.remaining) readyRows.push(row);
                 }
+                const first = pickedRows()[0];
+                const newHoles = [...open.keys()].some(bay => !planned.has(bay) && savedPlan.occupied?.includes(bay));
+                if (attempts.remaining && (changed || newHoles)) {
+                    fragment.append(element('p', '主题或队员已变，点「模拟本波」按当前洞窟续排。', 'notice'));
+                } else if (!attempts.remaining) {
+                    fragment.append(element('p', '今日探险次数已用完。', 'muted'));
+                } else if (!first && slots.length && !readyRows.length) {
+                    fragment.append(element('p', '本波已派出，收队后再点「模拟本波」。', 'muted'));
+                } else if (!running && readyRows.length) {
+                    const next = Math.max(0, attempts.remaining - pickedRows().length);
+                    fragment.append(element('p', '按当前选择派出后还剩 ' + next + ' 趟。未勾选的坑位留空。', 'muted'));
+                    const active = new Set(save.road || []);
+                    if (pickedRows().some(row => row.team.some(mon => active.has(mon.uid)))) {
+                        fragment.append(element('p', '本波含正在战斗的队员，出发时请在游戏里确认是否让它离队。', 'notice'));
+                    }
+                }
+                for (const row of [...readyRows].sort((a, b) => a.bay - b.bay)) fragment.append(teamCard(row, row === first));
                 if (force || recommendations.textContent !== fragment.textContent) recommendations.replaceChildren(fragment);
             } catch {
                 readyRows = [];
+                board.replaceChildren();
                 recommendations.textContent = '暂时无法核对存档，请稍后再试。';
             } finally {
                 updateActions();
             }
         }
-        function remember(run, plan, numbers) {
-            savedPlan = {...run.identity, plan, numbers};
+        function remember(run, plan, numbers, data) {
+            const trips = data ? Math.min(data.attempts, Math.floor(data.available / 3)) : plan.length;
+            const suggested = data ? undergroundWave(plan, data.results, run.identity.priority, trips,
+                data.untilReset ?? Infinity) : plan.slice(0, 1).map(row => row.bay);
+            savedPlan = {...run.identity, plan, numbers, suggested, picked: suggested};
             refreshPlan(true);
-            if (savedPlan) {
-                try { sessionStorage.setItem(cacheKey, JSON.stringify(savedPlan)); } catch {}
-            }
+            if (data) persistPlan();
         }
         try {
             savedPlan = JSON.parse(sessionStorage.getItem(cacheKey));
-            if (savedPlan?.plan?.length && savedPlan.priority === priority.value) refreshPlan(true);
-            else savedPlan = null;
+            if (!savedPlan?.plan?.length || savedPlan.priority !== priority.value) savedPlan = null;
+            refreshPlan(true);
         } catch { savedPlan = null; }
         priority.addEventListener('change', () => {
             savedPlan = null;
@@ -3771,13 +3908,12 @@
                 status.textContent = '可派遣队伍已变化，请核对最新列表。';
                 return;
             }
-            start(true, {plan: rows, identity: current});
+            start({plan: rows, identity: current});
         }
 
-        dispatch.addEventListener('click', () => start(true));
-        sendRemaining.addEventListener('click', () => sendSaved(readyRows));
-        button.addEventListener('click', () => start(false));
-        async function start(auto, saved) {
+        sendWave.addEventListener('click', () => sendSaved(pickedRows()));
+        button.addEventListener('click', () => start());
+        async function start(saved) {
             if (running) {
                 const message = running.sending ? '已停止后续派遣。已提交的队伍请在游戏内查看。' : '已停止模拟。';
                 finish(running);
@@ -3786,22 +3922,20 @@
                 output.replaceChildren();
                 return;
             }
-            if (auto && automation.owner) {
+            if (saved && automation.owner) {
                 status.hidden = false;
                 status.textContent = '请先停止其他自动任务，再派遣。';
                 return;
             }
-            const run = {controller: new AbortController(), auto};
-            if (auto) automation.owner = 'underground';
+            const run = {controller: new AbortController(), sending: !!saved};
+            if (saved) automation.owner = 'underground';
             running = run;
-            dispatch.disabled = true;
             priority.disabled = true;
             runningPreviews.add(run);
             updateActions();
             status.hidden = true;
             if (saved) {
                 run.identity = saved.identity;
-                run.sending = true;
                 button.textContent = '停止后续派遣';
                 status.hidden = false;
                 status.textContent = '正在核对模拟结果…';
@@ -3819,6 +3953,10 @@
                 }
                 return;
             }
+            savedPlan = null;
+            readyRows = [];
+            recommendations.replaceChildren();
+            refreshPlan(true);
             button.textContent = '停止模拟';
             output.replaceChildren(element('p', '正在读取存档和战斗规则…', 'muted'));
             try {
@@ -3826,13 +3964,11 @@
                 if (problem) throw Error(problem);
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
-                if (auto) {
-                    await openExpeditions(run);
-                    if (running !== run) return;
-                }
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
-                run.identity = {owner: encounterSeed(JSON.parse(raw)), day: dayKey(), build, priority: priority.value};
+                const initial = JSON.parse(raw);
+                run.identity = {owner: encounterSeed(initial), day: dayKey(), build, priority: priority.value,
+                    occupied: initial.under?.slots?.map(slot => slot.bay) || []};
                 const now = undergroundNow();
                 const {signal} = run.controller;
                 const [response, names] = await Promise.all([
@@ -3856,7 +3992,6 @@
                 run.worker.onmessage = async ({data}) => {
                     if (running !== run) return;
                     if (data.type === 'partial') {
-                        if (auto) return;
                         remember(run, data.plan);
                         output.textContent = '正在给后续主题分配成员，模拟完成后可直接派遣。';
                         return;
@@ -3872,7 +4007,7 @@
                     if (data.type === 'error') output.append(element('p', data.message, 'notice'));
                     else {
                         const {best, results, unknown, available} = data;
-                        remember(run, data.plan, data.numbers);
+                        remember(run, data.plan, data.numbers, data);
                         const comparison = element('details');
                         comparison.append(element('summary', '查看各主题单独收益（可能共用成员）'));
                         for (const item of results) {
@@ -3883,19 +4018,9 @@
                         const count = data.plan.length;
                         const reason = count >= results.length ? '' : count >= data.attempts ?
                             ' · 已按今日剩余次数安排' : ' · 其余主题缺少可组合的成员';
-                        output.append(element('p', '共安排 ' + count + ' 队，队员不重复' + reason +
+                        output.append(element('p', '本屏共配出 ' + count + ' 队，队员不重复' + reason +
                             '。每队验证 ' + best.trials + ' 次，已计起始层加成和跳层损失。至尊计入总数，均为平均预估，不含里程碑和重复石板兑换。', 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
-                        if (auto) {
-                            status.hidden = false;
-                            run.sending = true;
-                            button.textContent = '停止后续派遣';
-                            try {
-                                await sendTeams(run, data, status);
-                            } catch (error) {
-                                if (running === run) status.textContent = '已停止派遣。' + error.message;
-                            }
-                        }
                     }
                     finish(run);
                 };
@@ -6806,6 +6931,18 @@
             .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
+            .ug-board { margin: 8px 0; }
+            .ug-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+            .ug-grid > div, .ug-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+            .ug-grid > div { background: #203835; padding: 5px 7px; border-radius: 5px; font-size: 12px; }
+            .ug-grid span { color: #b4cbc3; }
+            .ug-card { margin: 7px 0; padding: 8px 10px; border: 1px solid #3f5b55; border-radius: 8px; overflow-wrap: anywhere; }
+            .ug-card[data-picked=true] { border-color: #71cba7; background: #1b322e; }
+            .ug-card label { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; }
+            .ug-card input { width: 17px; height: 17px; margin: 0; accent-color: #a9ecce; }
+            .ug-wave button:disabled, .ug-card button:disabled { cursor: default; opacity: .55; }
+            .ug-wave button + button, .ug-head button { color: #a9ecce; background: transparent; }
+            .ug-wave button { padding: 5px 6px; }
             .mega-stone { padding: 5px 0; border-bottom: 1px solid #41605d; }
             .mega-stone .toolbar { margin-bottom: 7px; }
             .mega-stone button:disabled { cursor: default; opacity: .5; }
