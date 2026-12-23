@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.50
+// @version      1.3.51
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.51', '修复云同步漏读好友和精英一键配队沿用旧名单。每日异色团体战可借最多 4 只。地下通道有新增可借成员时重新模拟，确认后再派遣。'],
         ['1.3.50', '地下通道和精英挑战加入好友借用，显示来源、可借资格和地下通道加成。各队不重复借用。修正焰白酋雷姆、暗黑酋雷姆等形态的中文名。'],
         ['1.3.49', '地下通道只保留收益优先和省时优先。按剩余趟数预排不重复的队伍，提示人手和时间缺口。打开面板收齐队伍后自动续算，派遣仍须手动确认。'],
         ['1.3.48', '地下通道按当前洞窟分波推荐，显示每个坑的队伍、预计收益和用时。模拟不出发，可勾选本波或只派一队，收队后按新洞续排。'],
@@ -2295,6 +2296,7 @@
     let friendCards = null;
     let friendOwner = '';
     let friendRevision = 0;
+    let pendingFriends;
     const friendUID = uid => typeof uid === 'string' && uid.startsWith('f:');
     const trainerKey = save => save?.trainer?.id != null ? save.trainer.since + ':' + save.trainer.id : '';
     function observeFriends() {
@@ -2306,13 +2308,15 @@
             try {
                 const input = args[0];
                 const url = new URL(typeof input === 'string' ? input : input?.url || input?.href, location.href);
-                const method = url.pathname.match(/^\/rest\/v1\/rpc\/(friends_list|cloud_load|friend_request|friend_respond|friend_remove|friend_gift|friend_gift_open|friends_clear)$/)?.[1];
+                const method = url.pathname.match(/^\/rest\/v1\/rpc\/(friends_list|cloud_load|cloud_sync|cloud_sync_p|friend_request|friend_respond|friend_remove|friend_gift|friend_gift_open|friends_clear)$/)?.[1];
                 if (!method || (url.origin !== location.origin && url.origin !== 'https://qglircqqrtgdvxawisoz.supabase.co')) return result;
                 const order = ++serial;
-                result.then(async response => {
+                const read = result.then(async response => {
                     if (!response?.ok || order < applied) return;
                     const data = await response.clone().json();
-                    const list = method === 'friends_clear' ? [] : method === 'cloud_load' ? data?.friends :
+                    const sync = method === 'cloud_sync' || method === 'cloud_sync_p';
+                    if (sync && (!data?.head || data.full === true)) return;
+                    const list = sync ? data.flist : method === 'friends_clear' ? [] : method === 'cloud_load' ? data?.friends :
                         Array.isArray(data) ? data : data?.list;
                     if (!Array.isArray(list) || order < applied) return;
                     const cards = [];
@@ -2322,17 +2326,19 @@
                             if (!mon?.u || !Number.isInteger(mon.id)) continue;
                             const {u, id, shiny, level, rank, taste} = mon;
                             cards.push({from: f.uid, name: String(f.name || '好友').split('#')[0], since: f.since,
-                                pts: +f.pts || 0, incoming: f.fpIn?.[1] === f.since ? +f.fpIn[0] || 0 : 0,
+                                pts: +f.pts || 0, incoming: Array.isArray(f.fpIn) && f.fpIn[1] === f.since ? +f.fpIn[0] || 0 : 0,
                                 u, id, shiny: !!shiny, level, rank, taste});
                         }
                     }
-                    const owner = method === 'cloud_load' ? trainerKey(data.save?.data ?? data.save) :
-                        trainerKey(JSON.parse(localStorage.getItem(SAVE_KEY)));
+                    const cloudOwner = (sync || method === 'cloud_load') && trainerKey(data.save?.data ?? data.save);
+                    const owner = cloudOwner || (method === 'cloud_load' ? '' : trainerKey(JSON.parse(localStorage.getItem(SAVE_KEY))));
                     applied = order;
                     friendCards = cards;
                     friendOwner = owner;
                     friendRevision++;
                 }).catch(() => {});
+                pendingFriends = read;
+                read.then(() => { if (pendingFriends === read) pendingFriends = null; });
             } catch { /* The game must always receive the original response. */ }
             return result;
         };
@@ -2343,6 +2349,28 @@
         if (!owner || !friendCards) return null;
         if (!friendOwner) friendOwner = owner;
         return owner === friendOwner ? friendCards : null;
+    }
+
+    // A five-minute recommendation can be stale as soon as a loan is listed or used.
+    function eliteLoanKey(save, now, cards) {
+        const {year, month, day} = parisDateParts(now);
+        const today = [year, month, day].join('-');
+        const used = save.fl?.day === today && save.fl.used;
+        const sent = save.under?.day === today && save.under.used;
+        const away = new Set((save.under?.slots || []).flatMap(s => s?.team || s?.mons?.map(m => m.uid) || []));
+        const offers = cards?.map(c => {
+            const uid = 'f:' + c.from + ':' + c.u;
+            return [c, !!(used?.[uid] || sent?.[uid] || away.has(uid)), save.fl?.fp?.[c.from]];
+        });
+        return JSON.stringify([trainerKey(save), today, save.adv?.unlocked, save.adv?.badges, offers]);
+    }
+
+    async function settleFriendRead() {
+        if (!pendingFriends) return;
+        let timer;
+        const timeout = new Promise(resolve => { timer = setTimeout(resolve, 1800); });
+        try { await Promise.race([pendingFriends, timeout]); }
+        finally { clearTimeout(timer); }
     }
 
     function sameLoan(save, info, day) {
@@ -2365,7 +2393,8 @@
         const usable = rows.filter(row => !row.reason).length;
         details.append(element('summary', '好友借用 · 可用 ' + usable + '/' + rows.length +
             ' 只 · 今日已用 ' + rows.filter(row => row.used).length + ' 只'));
-        details.append(element('p', underground ? '每队最多借 1 只。出发即用掉当天资格。友谊加成只计金币、碎片和道具，晶洞不加成。' :
+        details.append(element('p', info.dailyLimit ? '每日异色团体战最多借 ' + info.dailyLimit + ' 只 100 级闪光，开始战斗才消耗当天借用资格。' :
+            underground ? '每队最多借 1 只。出发即用掉当天资格。友谊加成只计金币、碎片和道具，晶洞不加成。' :
             '每队最多借 1 只 100 级闪光。友谊掉落加成仅适用于地下通道。', 'muted'));
         for (const row of rows) details.append(element('p', row.name + ' · ' + row.source + ' · ' +
             (row.reason || '今日可借 1 次') + ' · 地下通道 +' + Math.round(100 * row.bonus) + '%', row.reason ? 'muted' : ''));
@@ -2378,7 +2407,7 @@
         const save = game.S;
         const under = !zone;
         const rows = [], mons = [], byUid = new Map();
-        const info = {loaded: Array.isArray(cards), rows};
+        const info = {loaded: Array.isArray(cards), rows, dailyLimit: zone?.daily ? config.RAID.LENT : 0};
         if (!info.loaded || !config.FRIENDS?.LOOT || !ug.dayKey) return {info, mons};
         const today = ug.dayKey(now);
         const party = new Set((save.under?.slots || []).flatMap(s => s.team || s.mons?.map(m => m.uid) || []));
@@ -2398,14 +2427,15 @@
             const bonus = config.FRIENDS.LOOT[level - 1] || 0;
             const mon = {id, uid, level: Math.max(1, Math.min(config.MAX_LEVEL, card.level | 0)), xp: 0,
                 shiny: !!card.shiny, lent: {from, name: source, u}, friendBonus: bonus};
+            if (zone?.daily && level) mon.statMult = config.FRIENDS.BONUS?.[level - 1] || 1;
             if (card.rank >= 1 && card.rank <= 5) mon.rank = card.rank | 0;
             if (card.taste && runtime.TASTES?.valid(card.taste)) mon.taste = card.taste;
             const spent = !!used?.[uid] || !!(save.under?.day === today && save.under.used?.[uid]);
             const reason = spent ? '今日已用' : party.has(uid) ? '正在探险' : !here ? '使用地区联盟未通关' :
                 !region || !game.regionDone(region) ? '所属地区联盟未通关' :
                 mon.level !== 100 ? '未满 100 级' : !under && !mon.shiny ? '非闪光' :
-                game.can(mon, under ? 'region' : 'zone', under ? 'sinnoh' : zone.id) ? '地区限制' : '';
-            const row = {uid, id, source, since, used: spent, bonus, reason, name: simulationName(runtime, names, id),
+                !zone?.daily && game.can(mon, under ? 'region' : 'zone', under ? 'sinnoh' : zone.id) ? '地区限制' : '';
+            const row = {uid, id, source, since, points: total, used: spent, bonus, reason, name: simulationName(runtime, names, id),
                 level: mon.level, shiny: mon.shiny, rank: mon.rank || 0, taste: JSON.stringify(card.taste ?? null)};
             rows.push(row);
             byUid.set(uid, mon);
@@ -2994,24 +3024,26 @@
         const save = game.S;
         if (!save.adv || !save.mons.length) throw Error('找不到本机冒险存档或宝可梦。');
         if (target?.daily) {
-            // Daily raids allow two personal slots. Online allies are not part of this recommendation.
             const boss = {id: target.id, level: config.RAID.LEVEL, shiny: true, boss: true};
             if (!game.DEX[boss.id]) throw Error('无法确认今日首领，请重新进入团体战配队页。');
-            const mons = save.mons.filter(mon => mon.uid && mon.level === 100 && mon.shiny && game.DEX[mon.id]);
-            const options = mons.map(mon => ({uid: mon.uid, ...adventure.counterParts(mon, boss)}));
-            const pool = options.slice();
-            let uids = [];
-            while (pool.length) {
-                uids = adventure.counterTeam(pool, config.RAID.MINE);
-                const clash = uids.find((uid, i) => uids.slice(0, i).some(prev =>
-                    game.beingOf(game.getMon(uid)) === game.beingOf(game.getMon(prev)) ||
-                    game.teamApart(game.getMon(uid), game.getMon(prev))));
-                if (!clash) break;
-                pool.splice(pool.findIndex(row => row.uid === clash), 1);
-            }
-            if (uids.length < config.RAID.MINE) throw Error('需要两只可同时上阵的 100 级闪光宝可梦。');
-            const describe = uid => simulationName(runtime, names, game.getMon(uid).id);
-            return {daily: true, best: {uids, team: uids.map(describe)}, alternatives: [],
+            const ownCount = config.RAID.MINE;
+            const limit = target.region ? config.RAID.LENT || 0 : 0;
+            const loans = loanRoster(runtime, limit ? friends : null, names, now, {daily: true, region: target.region});
+            const own = save.mons.filter(mon => mon.uid && mon.level === 100 && mon.shiny && game.DEX[mon.id]);
+            const options = [...own, ...loans.mons].map(mon => ({uid: mon.uid, mon, legend: game.isLegend(mon.id),
+                ...adventure.counterParts(mon, boss)}));
+            // Fill the personal slots first. Use the native team scorer for both groups,
+            // enforcing the shared Mega, duplicate, incompatible-pair and legendary limits.
+            const uids = adventure.counterTeam(options, ownCount + limit, config.RAID.LEGENDS, (team, next) =>
+                !!next.mon.lent === (team.length >= ownCount) && team.every(({mon}) =>
+                    game.beingOf(mon) !== game.beingOf(next.mon) && !game.teamApart(mon, next.mon)));
+            if (uids.length < ownCount) throw Error('需要两只可同时上阵的自有 100 级闪光宝可梦。');
+            const describe = uid => {
+                const mon = game.getMon(uid);
+                return simulationName(runtime, names, mon.id) + (mon.lent ? '（借自 ' + mon.lent.name + '）' : '');
+            };
+            return {daily: true, region: target.region, loans: limit ? loans.info : null, loanLimit: limit, ownCount,
+                best: {uids, team: uids.map(describe)}, alternatives: [],
                 label: '每日异色团体战 · ' + simulationName(runtime, names, boss.id),
                 numbers: Object.fromEntries(save.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id])),
                 forms: Object.fromEntries(uids.map(uid => [uid, game.getMon(uid).id]))};
@@ -3107,7 +3139,7 @@
         if (borrowed.size) {
             const own = ranked.filter(uid => !borrowed.has(uid));
             if (own.length) addTeam(own);
-            for (const uid of ranked.filter(uid => borrowed.has(uid)).slice(0, 8)) addTeam([uid, ...own]);
+            for (const uid of ranked) if (borrowed.has(uid)) addTeam([uid, ...own]);
         }
         const pool = eliteOrder(ranked).slice(0, size * 3);
         for (const uid of pool) {
@@ -3301,7 +3333,7 @@
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
-    function applyEliteTeam(picker, {best, numbers, forms, loans}) {
+    function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount}) {
         const save = JSON.parse(localStorage.getItem(SAVE_KEY));
         const members = save?.fmt === 2 ? save.mz?.m : save?.mons;
         const verified = new Set();
@@ -3312,12 +3344,16 @@
             if (meta?.shiny && (meta.level ?? entry[2]) === 100 && (meta.id ?? entry[1]) === forms[uid]) verified.add(uid);
         }
         const borrowed = best.uids.filter(friendUID);
-        if (borrowed.length) {
-            const {year, month, day} = parisDateParts(undergroundNow());
-            const offer = loans?.rows.find(row => row.uid === borrowed[0]);
-            if (borrowed.length !== 1 || !offer || offer.reason || !sameLoan(save, offer, [year, month, day].join('-')))
+        if (borrowed.length > (daily ? loanLimit : 1) || new Set(borrowed).size !== borrowed.length ||
+            (daily && best.uids.length - borrowed.length !== ownCount)) throw Error('队伍借用数量不符，请重新模拟。');
+        if (!loans?.loaded && picker.querySelector('#evt-team .slot.filled[data-uid^="f:"]'))
+            throw Error('尚未读取好友名单，保留原阵容。请在游戏好友页刷新。');
+        const {year, month, day} = parisDateParts(undergroundNow());
+        for (const uid of borrowed) {
+            const offer = loans?.rows.find(row => row.uid === uid);
+            if (!offer || offer.id !== forms[uid] || offer.reason || !sameLoan(save, offer, [year, month, day].join('-')))
                 throw Error('好友借用资格已变化，请重新模拟。');
-            verified.add(offer.uid);
+            verified.add(uid);
         }
         if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
         setPickerTeam(picker, best.uids, numbers);
@@ -3400,7 +3436,7 @@
     function mountElitePicker() {
         let dispose;
         document.addEventListener('click', event => {
-            const trigger = event.target.closest?.('[data-lz-team][data-lz-tier], [data-mr-team][data-mr-tier], [data-raid-edit], [data-raid-go]');
+            const trigger = event.target.closest?.('[data-lz-team][data-lz-tier], [data-mr-team][data-mr-tier], [data-raid-edit], [data-raid-lend], [data-raid-go]');
             if (!trigger || trigger.disabled) return;
             const megaRaid = trigger.hasAttribute('data-mr-team');
             if (megaRaid && !LEGEND_MEGA_BUILDS.has(gameBuild().build)) return;
@@ -3419,7 +3455,8 @@
                 const bar = element('div', undefined, 'evt-foot pc-elite-tools');
                 bar.style.flex = 'none';
                 foot.before(bar);
-                openElitePicker = {id, tier, picker, daily, megaRaid};
+                const region = daily ? trigger.dataset.raidEdit || trigger.dataset.raidLend || trigger.dataset.raidGo : undefined;
+                openElitePicker = {id, tier, picker, daily, megaRaid, region};
                 const cancel = mountEliteSimulation(bar, openElitePicker);
                 const observer = new MutationObserver(() => {
                     if (!picker.classList.contains('open')) dispose?.();
@@ -3472,8 +3509,11 @@
         }
         function summary(data) {
             const row = data.best;
-            if (data.daily) return data.label + ' · ' + row.team.join('、') + ' · 按首领克制推荐，不含线上队友。';
-            return '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
+            const count = row.uids.filter(friendUID).length;
+            const loanText = !data.loans ? '' : !data.loans.loaded ? '好友名单未读取 · ' :
+                '好友可用 ' + data.loans.rows.filter(r => !r.reason).length + ' 只 · 入选 ' + count + ' 只 · ';
+            if (data.daily) return data.label + ' · ' + loanText + row.team.join('、') + ' · 按首领克制推荐。';
+            return loanText + '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
                 (row.wins ? '' : ' · 首领平均剩余 ' + (row.remaining * 100).toFixed(1) + '% 血量') +
                 ' · ' + row.team.join(' → ');
         }
@@ -3491,9 +3531,15 @@
             output.textContent = summary(recommendation.data);
             output.scrollTop = 0;
         });
-        const matches = (a, b) => a && b && a.id === b.id && a.tier === b.tier;
+        const matches = (a, b) => a && b && a.id === b.id && a.tier === b.tier && a.region === b.region;
+        function currentLoans(preview) {
+            try {
+                const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                return preview.loanKey === eliteLoanKey(save, undergroundNow(), loanSnapshot(save));
+            } catch { return false; }
+        }
         const fresh = preview => {
-            if (!preview || Date.now() - preview.at >= 5 * 60000) return false;
+            if (!preview || Date.now() - preview.at >= 5 * 60000 || !currentLoans(preview)) return false;
             if (preview.data.megaRaid) {
                 if (currentMegaRaid(undergroundNow())?.boss !== preview.id) return false;
                 try {
@@ -3513,7 +3559,7 @@
                 return !!record?.won || preview.data.linked || (preview.data.directRaid && tier >= 5);
             } catch { return false; }
         };
-        const inlineTarget = inline && {id: inline.id, tier: inline.tier, daily: inline.daily, megaRaid: inline.megaRaid};
+        const inlineTarget = inline && {id: inline.id, tier: inline.tier, daily: inline.daily, megaRaid: inline.megaRaid, region: inline.region};
         const runLabel = inline?.daily ? '推荐队伍' : '模拟配队';
         let recommendation;
         if (inline) {
@@ -3529,11 +3575,15 @@
                 displayRate(recommendation.data);
                 showLoans(loanBox, recommendation.data.loans);
                 output.textContent = '已载入推荐阵容 · ' + summary(recommendation.data);
-            } else output.textContent = inline.daily ? '仅推荐自己的两只 100 级闪光，不会开始团体战。' :
+            } else output.textContent = inline.daily ? '自有 2 只，最多借 4 只，限 100 级闪光。不会自动开战。' :
                 '仅选 100 级闪光。配队后不会自动开始挑战。';
         } else view.append(read, select, run, apply, variants, result, loanBox, output);
         function equip(preview) {
             const current = openElitePicker;
+            if (!currentLoans(preview)) {
+                output.textContent = '好友名单或资格已变化，请再点一键配队。';
+                return;
+            }
             const shown = Number(current?.picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id);
             if (((preview.tier === 6 || preview.data.megaRaid) && (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
                 (preview.data.daily && shown !== preview.id)) {
@@ -3550,13 +3600,19 @@
                 output.scrollTop = 0;
             } catch (error) { output.textContent = error.message; }
         }
-        apply.addEventListener('click', () => {
+        apply.addEventListener('click', async () => {
             if (active) return;
+            if (pendingFriends) await settleFriendRead();
+            if (active || !view.isConnected || (inline && openElitePicker !== inline)) return;
             if (!fresh(recommendation)) {
-                if (inline) start(inlineTarget, true);
+                const target = inlineTarget || targets[select.selectedIndex];
+                if (target) start(target, true);
                 else output.textContent = '推荐已过期，请重新模拟。';
                 return;
             }
+            useRecommendation();
+        });
+        function useRecommendation() {
             if (inline || matches(recommendation, openElitePicker)) return equip(recommendation);
             const {id, tier} = recommendation;
             const stage = tier === 6 ? '[data-lz-chroma]' : '[data-lz-tier="' + tier + '"]:not([data-lz-chroma])';
@@ -3572,7 +3628,7 @@
             elitePreview = preview;
             trigger.click();
             setTimeout(() => { if (preview === recommendation) equip(preview); }, 0);
-        });
+        }
         let targets = [];
         let active;
         let cached;
@@ -3614,11 +3670,12 @@
             output.append(element('p', best.wins ? '推荐出场顺序' : '最接近通关的出场顺序'), list,
                 element('p', `共初筛 ${tested} 套，按决选胜场优先推荐，另用 80 场验证。模拟结果仅供参考。`, 'muted'));
         }
-        async function start(target, autoEquip = false) {
+        async function start(target, autoEquip = false, retried = false) {
             const job = {controller: new AbortController()};
             active = job;
             runningPreviews.add(job);
             recommendation = null;
+            loanBox.replaceChildren();
             result.hidden = variants.hidden = true;
             read.disabled = select.disabled = true;
             run.hidden = false;
@@ -3634,8 +3691,6 @@
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
-                const raw = localStorage.getItem(SAVE_KEY);
-                if (!raw) throw Error('找不到本机游戏存档。');
                 if (!cached) {
                     const {signal} = job.controller;
                     const [bytes, names] = await Promise.all([
@@ -3663,6 +3718,14 @@
                     const script = `${simulationName}\n${loanRoster}\nonmessage=async({data})=>{try{postMessage(await (${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
                     cached = {script, names};
                 }
+                if (pendingFriends) await settleFriendRead();
+                if (active !== job) return;
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (!raw) throw Error('找不到本机游戏存档。');
+                const save = JSON.parse(raw);
+                const friends = loanSnapshot(save);
+                const now = undergroundNow();
+                const loanKey = eliteLoanKey(save, now, friends);
                 job.url = URL.createObjectURL(new Blob([cached.script], {type: 'text/javascript'}));
                 job.worker = new Worker(job.url);
                 job.worker.onerror = () => fail('浏览器无法运行精英模拟。');
@@ -3675,18 +3738,23 @@
                     try {
                         show(data);
                         if (data.best && target) {
-                            recommendation = {id: target.id, tier: target.tier, at: Date.now(), data, original: data};
+                            recommendation = {id: target.id, tier: target.tier, region: target.region, loanKey, at: Date.now(), data, original: data};
+                            if (!currentLoans(recommendation)) {
+                                finish();
+                                if (!retried) return start(target, autoEquip, true);
+                                output.textContent = '好友名单连续变化，请重新模拟。';
+                                return;
+                            }
                             if (!data.daily) elitePreview = recommendation;
-                            if (autoEquip) equip(recommendation);
+                            if (autoEquip) useRecommendation();
                         }
                     } catch (error) { output.textContent = error.message; }
                     finish();
                 };
                 const selected = inline ? [...inline.picker.querySelectorAll('#evt-team .slot.filled[data-uid]')]
                     .map(node => node.dataset.uid) : undefined;
-                const now = undergroundNow();
                 const weekly = LEGEND_MEGA_BUILDS.has(build) ? currentMegaRaid(now) : null;
-                job.worker.postMessage({raw, now, names: cached.names, target, selected, weekly, friends: loanSnapshot(JSON.parse(raw))});
+                job.worker.postMessage({raw, now, names: cached.names, target, selected, weekly, friends});
             } catch (error) { fail(error.message); }
         }
         read.addEventListener('click', () => start());
@@ -4055,14 +4123,38 @@
             fragment.append(details);
         }
 
+        // Ignore cards that disappeared or have just been sent. Existing team checks
+        // handle those individually, so sending one team never cancels the next one.
+        function offerKeys(save, cards, day) {
+            const used = save.fl?.day === day && save.fl.used;
+            const sent = save.under?.day === day && save.under.used;
+            const keys = [];
+            for (const c of cards || []) {
+                const uid = 'f:' + c.from + ':' + c.u;
+                if (c.level !== 100 || used?.[uid] || sent?.[uid]) continue;
+                const local = save.fl?.fp?.[c.from];
+                const points = c.pts + (c.since ? c.incoming + (local?.[1] === c.since ? +local[0] || 0 : 0) : 0);
+                keys.push(JSON.stringify([uid, c.since, c.id, c.shiny, c.rank, c.taste, points]));
+            }
+            return keys;
+        }
+        function hasNewLoans(save, plan) {
+            const previous = new Set(plan.offerKeys || []);
+            return offerKeys(save, loanSnapshot(save), plan.day).some(key => !previous.has(key));
+        }
+        function previewNewLoans() {
+            start();
+            status.hidden = false;
+            status.textContent = '好友名单已更新，正在重新模拟。请核对新方案后再派遣。';
+        }
         let replanTimer;
-        function trackReturns(slots, open, attempts) {
+        function trackReturns(slots, open, attempts, newLoans) {
             if (!savedPlan?.target) return;
             if (slots.length && !savedPlan.waiting) {
                 savedPlan.waiting = true;
                 persistPlan();
             }
-            if (!savedPlan.waiting || slots.length || !open.size || !attempts.remaining || running || replanTimer ||
+            if ((!newLoans && (!savedPlan.waiting || slots.length)) || !open.size || !attempts.remaining || running || replanTimer ||
                 view.hidden || document.hidden || !view.getClientRects().length) return;
             const previous = savedPlan;
             replanTimer = setTimeout(() => {
@@ -4070,10 +4162,11 @@
                 if (running || savedPlan !== previous || view.hidden || document.hidden || !view.getClientRects().length) return;
                 try {
                     const save = readSave();
-                    if (save.under?.slots?.length || encounterSeed(save) !== previous.owner ||
-                        gameBuild().build !== previous.build || dayKey() !== previous.day) return;
-                    // Start a preview only. Never submit another wave without a new click.
-                    start();
+                    if (encounterSeed(save) !== previous.owner || gameBuild().build !== previous.build ||
+                        dayKey() !== previous.day) return;
+                    // A changed roster may replace the squad. Only calculate a new preview.
+                    if (hasNewLoans(save, previous)) previewNewLoans();
+                    else if (previous.waiting && !save.under?.slots?.length) start();
                 } catch { /* Wait for the next valid save. */ }
             }, 1200);
         }
@@ -4157,7 +4250,8 @@
                 }
                 const busy = new Set((save.candy?.run?.mons || []).map(mon => mon.src));
                 const fragment = document.createDocumentFragment();
-                trackReturns(slots, open, attempts);
+                const newLoans = hasNewLoans(save, savedPlan);
+                trackReturns(slots, open, attempts, newLoans);
                 const available = mon => !used?.[mon.uid] && !busy.has(mon.uid) &&
                     (mon.loan ? sameLoan(save, mon.loan, day) : roster.get(mon.uid) === mon.id);
                 if (savedPlan.loans) {
@@ -4183,7 +4277,9 @@
                 dayPlan(available, attempts, occupied, size, fragment, changed || newHoles);
                 savedPlan.picked ??= [];
                 const first = pickedRows()[0];
-                if (attempts.remaining && (changed || newHoles)) {
+                if (newLoans && attempts.remaining && open.size) {
+                    fragment.append(element('p', '好友名单已更新，将重新模拟，确认后再派遣。', 'notice'));
+                } else if (attempts.remaining && (changed || newHoles)) {
                     fragment.append(element('p', replanTimer ? '已收齐队伍，即将按新洞窟续算。' : '主题或队员已变，点「模拟本波」按当前洞窟续排。', 'notice'));
                 } else if (!attempts.remaining) {
                     fragment.append(element('p', '今日探险次数已用完。', 'muted'));
@@ -4260,10 +4356,13 @@
             return numbers;
         }
 
-        function sendSaved(rows) {
+        async function sendSaved(rows) {
             if (running || !rows.length) return;
             const current = savedPlan;
+            if (pendingFriends) await settleFriendRead();
+            if (running || !current || current !== savedPlan) return;
             refreshPlan(true);
+            if (savedPlan === current && hasNewLoans(readSave(), current)) return previewNewLoans();
             if (!savedPlan || savedPlan !== current || rows.some(row => !readyRows.includes(row))) {
                 status.hidden = false;
                 status.textContent = '可派遣队伍已变化，请核对最新列表。';
@@ -4329,11 +4428,14 @@
                 if (problem) throw Error(problem);
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
+                await settleFriendRead();
+                if (running !== run) return;
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
                 const initial = JSON.parse(raw);
                 const friends = loanSnapshot(initial);
-                run.identity = {owner: encounterSeed(initial), day: dayKey(), build, priority: priority.value,
+                const day = dayKey();
+                run.identity = {owner: encounterSeed(initial), day, build, priority: priority.value, offerKeys: offerKeys(initial, friends, day),
                     occupied: initial.under?.slots?.map(slot => slot.bay) || []};
                 const now = undergroundNow();
                 const {signal} = run.controller;
@@ -4375,6 +4477,7 @@
                     else {
                         const {best, results, unknown, available} = data;
                         remember(run, data.plan, data.numbers, data);
+                        if (!status.hidden) status.textContent = '已按最新好友名单重新模拟。请核对队伍后再派遣。';
                         const comparison = element('details');
                         comparison.append(element('summary', '查看各主题单独收益（可能共用成员）'));
                         for (const item of results) {
