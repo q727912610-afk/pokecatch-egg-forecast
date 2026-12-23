@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.48
+// @version      1.3.49
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-idle
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.49', '地下通道只保留收益优先和省时优先。按剩余趟数预排不重复的队伍，提示人手和时间缺口。打开面板收齐队伍后自动续算，派遣仍须手动确认。'],
         ['1.3.48', '地下通道按当前洞窟分波推荐，显示每个坑的队伍、预计收益和用时。模拟不出发，可勾选本波或只派一队，收队后按新洞续排。'],
         ['1.3.47', '面板顶部显示当前版本，点「更新内容」可查看近期改动。修复对战塔、糖果工厂和部分团体战期间世界交换预测偶尔报错（team）的问题。'],
         ['1.3.46', '适配游戏 6a18c941ea，更新世界交换预测读取成交与退回时间的方式。'],
@@ -2323,7 +2324,9 @@
             if (available.length < 3) return {teams: []};
             const options = available.map(mon => {
                 const scores = guards.map(id => adventure.counterParts(mon, {id, level: 100, boss: false}).value);
-                return {mon, scores, raw: average(scores)};
+                const raw = average(scores);
+                strength.set(mon.uid, Math.max(raw, strength.get(mon.uid) || 0));
+                return {mon, scores, raw};
             });
             // Match the game's Underground Optimise order before normalizing guard scores.
             const seen = new Set();
@@ -2538,19 +2541,46 @@
             };
         }
 
-        function compareYield(priority) {
-            const order = priority === 'rare' ? ['rareCandy', 'candyXP', 'shardValue', 'mean'] :
-                priority === 'xp' ? ['candyXP', 'rareCandy', 'shardValue', 'mean'] :
-                priority === 'depth' ? ['mean', 'median', 'shardValue', 'rareCandy', 'candyXP'] :
-                priority === 'hourly' ? ['hourlyValue', 'shardValue', 'rareCandy', 'candyXP'] :
-                ['shardValue', 'hourlyValue', 'rareCandy', 'candyXP'];
-            return (left, right) => {
-                for (const key of order) {
-                    const diff = right[key] - left[key];
-                    if (Math.abs(diff) > 1e-9) return diff;
+        // Keep interchangeable copies in the same bucket (including all Mega forms).
+        // A bucket with >= k members can supply at most one member to each of k teams.
+        const strength = new Map();
+        function reserveTeams(game, mons, limit) {
+            if (limit <= 0) return [];
+            const groups = new Map();
+            const score = mon => strength.get(mon.uid) || 0;
+            for (const mon of mons) {
+                const group = game.beingOf(mon);
+                if (!groups.has(group)) groups.set(group, []);
+                groups.get(group).push(mon);
+            }
+            const pools = [...groups.values()];
+            for (const pool of pools) pool.sort((a, b) => score(b) - score(a));
+            for (let count = Math.min(limit, Math.floor(mons.length / 3)); count > 0; count--) {
+                if (pools.reduce((sum, pool) => sum + Math.min(pool.length, count), 0) < count * 3) continue;
+                const left = pools.map(pool => pool.slice(0, count));
+                const teams = [];
+                for (let k = count; k > 0; k--) {
+                    const team = [];
+                    const choices = left.filter(pool => pool.length).sort((a, b) =>
+                        Number(b.length >= k) - Number(a.length >= k) || score(b[0]) - score(a[0]));
+                    for (const pool of choices) {
+                        const i = pool.findIndex(mon => team.every(other => !game.teamApart(other, mon)));
+                        if (i < 0) continue;
+                        team.push(pool.splice(i, 1)[0]);
+                        if (team.length === 3) break;
+                    }
+                    if (team.length < 3) break;
+                    teams.push(team);
                 }
-                return left.duration - right.duration || right.median - left.median || right.mean - left.mean || right.low - left.low;
-            };
+                if (teams.length === count) return teams;
+            }
+            return [];
+        }
+
+        function compareYield(priority) {
+            return (left, right) => priority === 'time'
+                ? right.hourlyValue - left.hourlyValue || left.duration - right.duration || right.shardValue - left.shardValue
+                : right.shardValue - left.shardValue || right.hourlyValue - left.hourlyValue || right.mean - left.mean;
         }
 
         self.onmessage = async ({data: {raw, now, names, helper, ports = [], priority}}) => {
@@ -2633,42 +2663,26 @@
                 };
                 // Share the shortlist between the two shard objectives. A different start can
                 // win on both metrics after the longer replay, even if it lost the initial screen.
-                const valueMode = priority === 'value' || priority === 'hourly';
-                const byTrip = compareYield('value'), byHour = compareYield('hourly');
+                const byTrip = compareYield('value'), byHour = compareYield('time');
                 function shortlist(rows, native, limit) {
-                    const sorted = rows.sort(valueMode ? byTrip : byYield);
+                    const sorted = rows.sort(byTrip);
+                    const fastest = [...rows].sort(byHour);
                     const top = new Set();
-                    if (valueMode) {
-                        const fastest = [...rows].sort(byHour);
-                        for (let i = 0; i < rows.length && top.size < limit; i++) {
-                            top.add(sorted[i]);
-                            if (top.size < limit) top.add(fastest[i]);
-                        }
-                    } else {
-                        for (const row of sorted.slice(0, limit)) top.add(row);
+                    for (let i = 0; i < rows.length && top.size < limit; i++) {
+                        top.add(sorted[i]);
+                        if (top.size < limit) top.add(fastest[i]);
                     }
                     const baseline = native && sorted.find(row => row.team === native);
                     if (baseline) top.add(baseline);
                     return [...top];
                 }
-                async function validate(finalists, nativeTeam, evaluate) {
-                    if (valueMode) {
-                        const trip = finalists.sort(byTrip)[0];
-                        const hour = finalists.sort(byHour)[0];
-                        const first = await evaluate(trip, 13, 24);
-                        if (trip === hour) return first;
-                        const second = await evaluate(hour, 13, 24);
-                        return byYield(second, first) < 0 ? second : first;
-                    }
-                    const best = finalists.sort(byYield)[0];
-                    const estimate = await evaluate(best, 13, 24);
-                    if (priority !== 'depth' || !nativeTeam) return estimate;
-                    const baseline = finalists.find(row => row.team === nativeTeam);
-                    if (!baseline) return estimate;
-                    // Compare both teams on the same 24 fresh trials and their own shortlisted starts.
-                    const native = best === baseline ? estimate : await evaluate(baseline, 13, 24);
-                    const selected = byYield(native, estimate) < 0 ? native : estimate;
-                    return {...selected, nativeMean: native.mean, nativeFrom: native.from};
+                async function validate(finalists, evaluate) {
+                    const trip = finalists.sort(byTrip)[0];
+                    const hour = finalists.sort(byHour)[0];
+                    const first = await evaluate(trip, 13, 24);
+                    if (trip === hour) return first;
+                    const second = await evaluate(hour, 13, 24);
+                    return byYield(second, first) < 0 ? second : first;
                 }
                 const searches = new Map();
                 const results = [];
@@ -2720,7 +2734,7 @@
                         finalists.push(await evaluate(candidate, 3, 10, []));
                     }
                     progress(teams.length, teams.length, '验证', 1, 1);
-                    const estimate = await validate(finalists, nativeTeam, evaluate);
+                    const estimate = await validate(finalists, evaluate);
                     results.push({...estimate, bay, theme: theme.key, team: describeTeam(estimate.team)});
                 }
                 results.sort((left, right) => left.team && right.team ? byYield(left, right) : Boolean(right.team) - Boolean(left.team));
@@ -2730,7 +2744,9 @@
                 // team has taken one of its members. Reuse measurements for identical lineups.
                 const plan = [];
                 const reserved = new Set();
-                const limit = Math.min(ug.left(), Math.floor(available.length / 3), ready.length);
+                const goal = Math.min(ug.left(), Math.floor(available.length / 3));
+                const limit = Math.min(goal, ready.length);
+                let reserves = reserveTeams(game, available, goal);
                 for (const original of results) {
                     if (plan.length >= limit || !original.team) break;
                     let pick = original;
@@ -2752,15 +2768,33 @@
                         }
                         const retest = [];
                         for (const row of shortlist(options, baseline || nativeTeam, 2)) retest.push(await evaluate(row, 3, 10));
-                        const estimate = await validate(retest, baseline || nativeTeam, evaluate);
+                        const estimate = await validate(retest, evaluate);
                         pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
                     }
+                    // Reject a local improvement that would strand the last few trips.
+                    const keep = Math.max(0, reserves.length - 1);
+                    const spent = new Set([...reserved, ...pick.team.map(mon => mon.uid)]);
+                    let after = reserveTeams(game, available.filter(mon => !spent.has(mon.uid)), goal - plan.length - 1);
+                    if (after.length < keep) {
+                        const allowed = new Set(rosterFor(original.bay).map(mon => mon.uid));
+                        const fallback = reserves.find(team => team.every(mon => allowed.has(mon.uid)));
+                        if (fallback) {
+                            const {evaluate} = searches.get(original.bay);
+                            const options = [];
+                            for (const from of starts) options.push(await evaluate({team: fallback, from}, 0, 3));
+                            const estimate = await validate(options, evaluate);
+                            pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
+                            after = reserves.filter(team => team !== fallback);
+                        }
+                    }
+                    reserves = after;
                     plan.push(pick);
                     for (const mon of pick.team) reserved.add(mon.uid);
                     if (plan.length < limit) self.postMessage({type: 'partial', plan});
                 }
                 const numbers = Object.fromEntries(game.S.mons.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
-                self.postMessage({type: 'result', best, plan, results, unknown, numbers, attempts: ug.left(), available: available.length, untilReset: ug.dayEnds?.(now) - now});
+                self.postMessage({type: 'result', best, plan, results, unknown, numbers, attempts: ug.left(),
+                    available: available.length, resetAt: ug.dayEnds?.(now), reserves: reserves.map(describeTeam)});
             } catch (error) {
                 self.postMessage({type: 'error', message: error.message});
             }
@@ -3463,20 +3497,37 @@
         return () => { if (active) finish(); };
     }
 
-    // Compare the non-overlapping teams with the typical return of a fresh pick.
-    // Only this screen is known. Reserve attempts for the next roll, never invent a future cave.
-    function undergroundWave(plan, results, priority, trips, untilReset) {
-        if (!plan.length) return [];
-        const metric = {value: 'shardValue', hourly: 'hourlyValue', rare: 'rareCandy', xp: 'candyXP', depth: 'mean'}[priority];
-        const eligible = results.filter(row => row.team);
-        const average = eligible.reduce((sum, row) => sum + row[metric], 0) / eligible.length;
-        const ranked = [...plan].sort((a, b) => b[metric] - a[metric]);
-        const longest = Math.max(...plan.map(row => row.duration));
-        // A last departure can finish after the reset. Allow time to collect between waves.
-        const later = Number.isFinite(untilReset) ? Math.floor(Math.max(0, untilReset) / (longest + 5 * 60000)) : Infinity;
-        const minimum = Math.max(1, trips - later * plan.length);
-        const count = Math.min(plan.length, Math.max(minimum, ranked.filter(row => row[metric] > average).length));
-        return ranked.slice(0, count).map(row => row.bay);
+    // One wave ends when its last team returns. Only departures count against today's quota.
+    function undergroundSchedule(rows, reserves, priority, target, capacity, slotEnds, now, resetAt, picked) {
+        const timeMode = priority === 'time';
+        const score = row => timeMode ? row.hourlyValue : row.shardValue;
+        const sorted = [...rows].sort((a, b) => score(b) - score(a));
+        const duration = Math.max(1, ...rows.map(row => row.duration), target.duration);
+        const collect = 5 * 60000;
+        const reset = Number.isFinite(resetAt) ? resetAt : Infinity;
+        const longest = Math.max(now + duration, ...slotEnds);
+        const later = Math.max(0, Math.ceil((reset - longest - collect) / (duration + collect)));
+        const trips = rows.length + reserves.length;
+        const preferred = timeMode ? capacity : Math.max(1, rows.filter(row => row.shardValue > target.value).length);
+        const size = Math.min(capacity, Math.max(preferred, Math.ceil(trips / (later + 1))));
+        const count = Math.max(size, trips - later * capacity);
+        const suggested = sorted.slice(0, count).map(row => row.bay);
+        const chosen = new Set(picked ?? suggested);
+        const current = sorted.filter(row => chosen.has(row.bay));
+        const waiting = sorted.filter(row => !chosen.has(row.bay)).map(row => row.team).concat(reserves);
+        const waves = [];
+        let at = Math.max(now, ...slotEnds, ...current.map(row => now + row.duration)) + collect;
+        // Recalculate after manual selections, including a single team sent on its own.
+        let possible = current.length;
+        while (waiting.length) {
+            const windows = Math.max(1, Math.ceil((reset - at) / (duration + collect)));
+            const n = Math.min(capacity, Math.max(preferred, Math.ceil(waiting.length / windows)));
+            const teams = waiting.splice(0, n);
+            if (at < reset) possible += teams.length;
+            waves.push({at, teams, late: at >= reset});
+            at += duration + collect;
+        }
+        return {suggested, waves, possible, trips};
     }
 
     function mountUndergroundTeams(view, automation = {owner: null}) {
@@ -3585,8 +3636,7 @@
         sendWave.hidden = true;
         const status = element('p', '', 'notice');
         status.hidden = true;
-        const choices = {value: '综合收益优先', hourly: '每小时收益优先', depth: '爬层优先',
-            rare: '神奇糖果优先', xp: '经验糖果优先'};
+        const choices = {value: '收益优先', time: '省时优先'};
         for (const [value, title] of Object.entries(choices)) {
             const option = element('option', title);
             option.value = value;
@@ -3594,7 +3644,13 @@
         }
         priority.setAttribute('aria-label', '地下通道配队目标');
         const hint = () => output.replaceChildren(element('p',
-            '按当前洞名模拟，只选今天可用的 100 级成员。模拟不扣次数，每派一队扣 1 次。', 'muted'));
+            '仅用今日可派的 100 级成员。模拟不扣次数，每派一队扣 1 次。', 'muted'));
+        const modeHint = element('p', '', 'muted');
+        function explainMode() {
+            modeHint.textContent = priority.value === 'time'
+                ? '尽量派满空坑，减少收队轮数。按每小时碎片等值选队。'
+                : '优先每趟碎片等值高的队。时间充足时可留空坑，临近重置会建议多派。';
+        }
         hint();
         const pricing = element('details');
         pricing.append(element('summary', '分波和碎片等值怎么算？'),
@@ -3613,11 +3669,11 @@
         tools.append(sendWave, toggleAll, resetPicks);
         wave.append(total, tools);
         wave.hidden = true;
-        pricing.append(element('p', '分波时先按所选目标比较各洞单独配队的平均表现，再看队员不重复时各队能否达到这个水平。优先派超过平均表现的队，至少推荐一队。临近巴黎午夜时按本波最长用时和 5 分钟收队时间估算是否需要多派。', 'muted'));
-        view.append(toolbar, board, status, wave, output, pricing);
+        pricing.append(element('p', '收益优先会比较各洞单独配队的平均等值，先派高于平均的队，至少一队。两种模式都按巴黎午夜重置时间预排，最后一波只需在重置前出发。后续洞窟随机，预排用时可能变化。', 'muted'));
+        view.append(toolbar, modeHint, board, status, wave, output, pricing);
         let running = null;
         let readyRows = [];
-        const pickedRows = () => readyRows.filter(row => savedPlan?.picked.includes(row.bay));
+        const pickedRows = () => readyRows.filter(row => savedPlan?.picked?.includes(row.bay));
         const minutesText = ms => {
             const min = Math.ceil(ms / 60000);
             return min < 60 ? min + ' 分钟' : Math.floor(min / 60) + ' 小时 ' + min % 60 + ' 分钟';
@@ -3676,19 +3732,20 @@
                 element('p', '预计每趟晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time),
                 element('p', [...GEODE_TIERS, '至尊'].map((name, i) => name + ' ' + count(tiers[i])).join(' · ')), breakdown];
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v6';
+        const cacheKey = 'pokecatch-plugin.underground-plan.v7';
         const priorityKey = 'pokecatch-plugin.underground-priority';
         try {
             const prior = localStorage.getItem(priorityKey);
-            if (Object.hasOwn(choices, prior)) priority.value = prior;
+            priority.value = prior === 'hourly' || prior === 'time' ? 'time' : 'value';
         } catch {}
+        explainMode();
         const recommendations = element('div');
         output.before(recommendations);
         const dayKey = () => {
             const {year, month, day} = parisDateParts(undergroundNow());
             return year + '-' + month + '-' + day;
         };
-        let savedPlan, lastRaw, lastDay, lastBuild;
+        let savedPlan, lastRaw, lastDay, lastBuild, lastMinute;
         function persistPlan() {
             try {
                 if (savedPlan) sessionStorage.setItem(cacheKey, JSON.stringify(savedPlan));
@@ -3726,9 +3783,8 @@
             head.append(title, element('span', tag, box.checked ? 'egg-shiny' : 'muted'));
             const more = element('details');
             const from = row.from + ' → ' + row.mean.toFixed(1) + ' 层';
-            const metric = {value: whole(row.shardValue) + ' 碎片等值', hourly: whole(row.hourlyValue) + ' 等值/小时',
-                rare: row.rareCandy.toFixed(2) + ' 神奇糖果', xp: whole(row.candyXP) + ' 经验', depth: '最高 ' + row.peak + ' 层'};
-            more.append(element('summary', from + ' · ' + metric[priority.value]),
+            const metric = priority.value === 'time' ? whole(row.hourlyValue) + ' 等值/小时' : whole(row.shardValue) + ' 碎片等值';
+            more.append(element('summary', from + ' · ' + metric),
                 ...yieldDetails(row), element('p', depths(row)), element('p', '到 150 层 ' + row.reached150 + '/' + row.trials +
                 ' 次 · 到 200 层 ' + row.reached200 + '/' + row.trials + ' 次', 'muted'));
             const sendOne = element('button', '只派这队');
@@ -3741,13 +3797,78 @@
             return group;
         }
 
+        function dayPlan(available, attempts, occupied, size, fragment, changed) {
+            if (!savedPlan.target || !attempts.remaining || changed) return;
+            const remaining = attempts.remaining - readyRows.length;
+            const reserves = savedPlan.reserves.filter(team => team.every(available)).slice(0, remaining);
+            const slots = [...occupied.values()];
+            const now = undergroundNow();
+            const ends = slots.map(slot => slot.recalled == null && Number.isFinite(slot.end) ? slot.end : now);
+            const {suggested, waves, possible, trips} = undergroundSchedule(readyRows, reserves, priority.value,
+                savedPlan.target, size, ends, now, savedPlan.resetAt, savedPlan.picked);
+            savedPlan.suggested = suggested;
+            if (!savedPlan.picked) savedPlan.picked = suggested;
+            if (!trips) return;
+            const heading = '剩余 ' + attempts.remaining + ' 趟 · 已配 ' + trips + ' 队 · 后续预留 ' +
+                (trips - pickedRows().length) + ' 队';
+            if (trips < attempts.remaining) {
+                const missing = attempts.remaining - trips;
+                fragment.append(element('p', '还有 ' + missing + ' 趟未配齐，当前可用的 100 级成员不足或无法同队。', 'notice'));
+            }
+            if (possible < trips) {
+                fragment.append(element('p', '按预计用时，重置前可能有 ' + (trips - possible) +
+                    ' 趟来不及派出。尽量派满空坑，及时收队。', 'notice'));
+            }
+            if (!waves.length) {
+                fragment.append(element('p', heading, 'muted'));
+                return;
+            }
+            const details = element('details', undefined, 'ug-day');
+            details.append(element('summary', heading), element('p',
+                '后续按本屏最长用时估算，每次留 5 分钟收队。暂定成员不锁定，领完后按新洞重新配队。', 'muted'));
+            for (const [i, round] of waves.entries()) {
+                const time = new Date(round.at).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false});
+                const title = '后续第 ' + (i + 1) + ' 波 · ' + round.teams.length + ' 队 · ' +
+                    (round.late ? '可能跨日' : '预计 ' + time + ' 可派');
+                details.append(element('strong', title, round.late ? 'notice' : ''));
+                for (const team of round.teams) details.append(element('p', team.map(mon => mon.name + (mon.shiny ? ' ✦' : '')).join('、'), 'muted'));
+            }
+            details.open = !!recommendations.querySelector?.('.ug-day')?.open;
+            fragment.append(details);
+        }
+
+        let replanTimer;
+        function trackReturns(slots, open, attempts) {
+            if (!savedPlan?.target) return;
+            if (slots.length && !savedPlan.waiting) {
+                savedPlan.waiting = true;
+                persistPlan();
+            }
+            if (!savedPlan.waiting || slots.length || !open.size || !attempts.remaining || running || replanTimer ||
+                view.hidden || document.hidden || !view.getClientRects().length) return;
+            const previous = savedPlan;
+            replanTimer = setTimeout(() => {
+                replanTimer = null;
+                if (running || savedPlan !== previous || view.hidden || document.hidden || !view.getClientRects().length) return;
+                try {
+                    const save = readSave();
+                    if (save.under?.slots?.length || encounterSeed(save) !== previous.owner ||
+                        gameBuild().build !== previous.build || dayKey() !== previous.day) return;
+                    // Start a preview only. Never submit another wave without a new click.
+                    start();
+                } catch { /* Wait for the next valid save. */ }
+            }, 1200);
+        }
+
         function refreshPlan(force = false) {
             if (!force && (view.hidden || document.hidden || !view.getClientRects().length)) return;
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 const day = dayKey();
                 const build = gameBuild().build;
-                if (!force && lastRaw === raw && lastDay === day && lastBuild === build) return;
+                const minute = Math.floor(undergroundNow() / 60000);
+                if (!force && lastRaw === raw && lastDay === day && lastBuild === build && lastMinute === minute) return;
+                lastMinute = minute;
                 lastRaw = raw;
                 lastDay = day;
                 lastBuild = build;
@@ -3802,7 +3923,7 @@
                 const ends = slots.filter(slot => slot.recalled == null && Number.isFinite(slot.end)).map(slot => slot.end);
                 if (ends.length && Math.max(...ends) > undergroundNow()) {
                     const latest = new Date(Math.max(...ends)).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false});
-                    desc.append(element('p', '在途队伍最晚约 ' + latest + ' 结束，领取后按新洞窟续排。', 'muted'));
+                    desc.append(element('p', '在途队伍最晚约 ' + latest + ' 结束。', 'muted'));
                 }
                 if (open.size < size - slots.length) desc.append(element('p', '有洞名尚未确认，请打开游戏的地下通道探险页后再模拟。', 'muted'));
                 if (board.textContent !== desc.textContent) board.replaceChildren(desc);
@@ -3815,27 +3936,29 @@
                 }
                 const busy = new Set((save.candy?.run?.mons || []).map(mon => mon.src));
                 const fragment = document.createDocumentFragment();
+                trackReturns(slots, open, attempts);
+                const available = mon => !used?.[mon.uid] && !busy.has(mon.uid) && roster.get(mon.uid) === mon.id;
                 const planned = new Set(savedPlan.plan.map(row => row.bay));
                 for (const row of savedPlan.plan) {
                     if (occupied.has(row.bay)) continue;
-                    if (open.get(row.bay) !== row.theme || row.team.some(mon =>
-                        used?.[mon.uid] || busy.has(mon.uid) || roster.get(mon.uid) !== mon.id)) {
+                    if (open.get(row.bay) !== row.theme || !row.team.every(available)) {
                         changed = true;
                         continue;
                     }
                     if (readyRows.length < attempts.remaining) readyRows.push(row);
                 }
-                const first = pickedRows()[0];
                 const newHoles = [...open.keys()].some(bay => !planned.has(bay) && savedPlan.occupied?.includes(bay));
+                dayPlan(available, attempts, occupied, size, fragment, changed || newHoles);
+                savedPlan.picked ??= [];
+                const first = pickedRows()[0];
                 if (attempts.remaining && (changed || newHoles)) {
-                    fragment.append(element('p', '主题或队员已变，点「模拟本波」按当前洞窟续排。', 'notice'));
+                    fragment.append(element('p', replanTimer ? '已收齐队伍，即将按新洞窟续算。' : '主题或队员已变，点「模拟本波」按当前洞窟续排。', 'notice'));
                 } else if (!attempts.remaining) {
                     fragment.append(element('p', '今日探险次数已用完。', 'muted'));
                 } else if (!first && slots.length && !readyRows.length) {
-                    fragment.append(element('p', '本波已派出，收队后再点「模拟本波」。', 'muted'));
+                    fragment.append(element('p', '本波已派出。保持此面板打开，领完后自动续算。', 'muted'));
                 } else if (!running && readyRows.length) {
-                    const next = Math.max(0, attempts.remaining - pickedRows().length);
-                    fragment.append(element('p', '按当前选择派出后还剩 ' + next + ' 趟。未勾选的坑位留空。', 'muted'));
+                    if (slots.length) fragment.append(element('p', '全部领取后，打开此面板可自动续算。', 'muted'));
                     const active = new Set(save.road || []);
                     if (pickedRows().some(row => row.team.some(mon => active.has(mon.uid)))) {
                         fragment.append(element('p', '本波含正在战斗的队员，出发时请在游戏里确认是否让它离队。', 'notice'));
@@ -3852,10 +3975,14 @@
             }
         }
         function remember(run, plan, numbers, data) {
-            const trips = data ? Math.min(data.attempts, Math.floor(data.available / 3)) : plan.length;
-            const suggested = data ? undergroundWave(plan, data.results, run.identity.priority, trips,
-                data.untilReset ?? Infinity) : plan.slice(0, 1).map(row => row.bay);
-            savedPlan = {...run.identity, plan, numbers, suggested, picked: suggested};
+            const eligible = data?.results.filter(row => row.team);
+            const target = data && {
+                value: eligible.reduce((sum, row) => sum + row.shardValue, 0) / eligible.length,
+                duration: Math.max(...plan.map(row => row.duration)),
+            };
+            const initial = plan.slice(0, 1).map(row => row.bay);
+            savedPlan = {...run.identity, plan, numbers, target, reserves: data?.reserves || [],
+                resetAt: data?.resetAt, suggested: initial, picked: data ? null : initial};
             refreshPlan(true);
             if (data) persistPlan();
         }
@@ -3865,6 +3992,7 @@
             refreshPlan(true);
         } catch { savedPlan = null; }
         priority.addEventListener('change', () => {
+            explainMode();
             savedPlan = null;
             readyRows = [];
             status.hidden = true;
@@ -3874,8 +4002,8 @@
             try { sessionStorage.removeItem(cacheKey); } catch {}
             try { localStorage.setItem(priorityKey, priority.value); } catch {}
         });
-        new MutationObserver(() => refreshPlan()).observe(view, {attributes: true, attributeFilter: ['hidden']});
-        document.addEventListener('visibilitychange', () => refreshPlan());
+        new MutationObserver(() => { lastRaw = null; refreshPlan(); }).observe(view, {attributes: true, attributeFilter: ['hidden']});
+        document.addEventListener('visibilitychange', () => { lastRaw = null; refreshPlan(); });
         setInterval(() => refreshPlan(), 2000);
 
         function members({team}) {
@@ -3914,6 +4042,8 @@
         sendWave.addEventListener('click', () => sendSaved(pickedRows()));
         button.addEventListener('click', () => start());
         async function start(saved) {
+            clearTimeout(replanTimer);
+            replanTimer = null;
             if (running) {
                 const message = running.sending ? '已停止后续派遣。已提交的队伍请在游戏内查看。' : '已停止模拟。';
                 finish(running);
@@ -3954,6 +4084,7 @@
                 return;
             }
             savedPlan = null;
+            persistPlan();
             readyRows = [];
             recommendations.replaceChildren();
             refreshPlan(true);
