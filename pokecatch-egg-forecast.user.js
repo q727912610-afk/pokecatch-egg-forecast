@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.57
+// @version      1.3.58
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.58', '修复闪光详情中其他进化分支漏标红叉的问题。图鉴和仓库打开结草贵妇时，也会检查绅士蛾。伊布等多分支家族同样生效。'],
         ['1.3.57', '图鉴和仓库的闪光详情中，未收集的进化前形态也会标红叉，保留进化后标记。插件面板只显示版本号，移除更新说明入口。'],
         ['1.3.56', '地下通道所有主题每队每个出发层初筛从 3 次增至 8 次。按所选模式为每套候选阵容保留最佳出发层复试，累计 18 次后再独立验证 24 次。多队重排也加测，模拟耗时会增加。'],
         ['1.3.55', '图鉴详情切换到闪光后，未收集的闪光进化形态右上角显示红叉，切回普通即隐藏。修复未识别游戏版本时地下通道误显示 12 趟的问题，当前满 4 坑每日 10 趟。'],
@@ -4809,32 +4810,30 @@
             return arrow?.classList.contains('arrow') && target?.matches('.evo[data-evo]') &&
                 (!arrow.classList.contains('no-evo') || isMegaDexId(Number(target.dataset.evo)));
         }
-        function follow(next) {
-            if (next?.classList.contains('evo-branches')) {
-                for (const branch of next.children) follow(branch.firstElementChild);
-                return;
-            }
-            const card = next?.nextElementSibling;
-            if (!evolves(next, card)) return;
+        function visit(card) {
             const id = Number(card.dataset.evo);
             if (!id) return;
-            if (!caught.has(id)) missing.add(card);
-            follow(card.nextElementSibling);
+            if (card !== current && !caught.has(id)) missing.add(card);
+            const next = card.nextElementSibling;
+            if (next?.classList.contains('evo-branches')) {
+                for (const branch of next.children) follow(branch.firstElementChild);
+            } else follow(next);
+        }
+        function follow(arrow) {
+            const target = arrow?.nextElementSibling;
+            if (evolves(arrow, target)) visit(target);
         }
         if (caught && current && shiny) {
-            // Walk just this path back to its root, skipping sibling branches.
-            let child = current;
-            while (evolves(child.previousElementSibling, child)) {
-                const arrow = child.previousElementSibling;
+            // Start at the common ancestor so a card on one branch can see the others.
+            let root = current;
+            while (evolves(root.previousElementSibling, root)) {
+                const arrow = root.previousElementSibling;
                 const parent = arrow.previousElementSibling ||
                     (arrow.parentElement.matches('.evo-branch') && arrow.parentElement.parentElement.previousElementSibling);
-                if (!parent || !parent.matches('.evo[data-evo]')) break;
-                const id = Number(parent.dataset.evo);
-                if (!id) break;
-                if (!caught.has(id)) missing.add(parent);
-                child = parent;
+                if (!parent || !parent.matches('.evo[data-evo]') || !Number(parent.dataset.evo)) break;
+                root = parent;
             }
-            follow(current.nextElementSibling);
+            visit(root);
         }
         for (const mark of chain.querySelectorAll('.pc-shiny-missing')) {
             if (!missing.delete(mark.parentElement)) mark.remove();
