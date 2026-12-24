@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.54
+// @version      1.3.55
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.55', '图鉴详情切换到闪光后，未收集的闪光进化形态右上角显示红叉，切回普通即隐藏。修复未识别游戏版本时地下通道误显示 12 趟的问题，当前满 4 坑每日 10 趟。'],
         ['1.3.54', '适配游戏 ed54d3cde5，支持孵蛋预测、指定神兽捕获、特殊获取、晶洞预测和地下通道多主题配队。更新配队中文资源。世界交换预测会按当前存档重新判断神秘异色成交时的换入目标。'],
         ['1.3.53', '适配游戏 9c5cbb99cb，支持孵蛋预测、指定神兽捕获、特殊获取、晶洞预测和地下通道多主题配队。更新配队中文资源与世界交换结算规则的读取方式。'],
         ['1.3.52', '精英挑战、每日异色团体战和地下通道配队前自动刷新好友，沿用游戏的 5 分钟冷却。刷新失败时提示名单状态。'],
@@ -4273,7 +4274,22 @@
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 const day = dayKey();
-                const build = gameBuild().build;
+                const {build, problem} = gameBuild();
+                if (problem) {
+                    readyRows = [];
+                    lastBuild = null;
+                    loanBox.replaceChildren();
+                    recommendations.replaceChildren();
+                    // A visible game counter can still be displayed, but cannot
+                    // authorise a departure before the build is verified.
+                    const live = document.querySelector('#screen-underground.active #ug-root [data-ug-sum] b')?.textContent;
+                    const value = live?.match(/^\s*(\d+)\s*\/\s*(\d+)\s*$/);
+                    const prefix = value && +value[1] <= +value[2] && +value[2] > 0
+                        ? '游戏显示今日剩余 ' + value[1] + '/' + value[2] + ' 趟。' : '今日次数待核对。';
+                    const message = prefix + problem;
+                    if (board.textContent !== message) board.replaceChildren(element('p', message, 'muted'));
+                    return;
+                }
                 const minute = Math.floor(undergroundNow() / 60000);
                 if (!force && lastRaw === raw && lastDay === day && lastBuild === build && lastMinute === minute && lastFriends === friendRevision) return;
                 lastFriends = friendRevision;
@@ -4628,6 +4644,9 @@
     }
 
     function undergroundAttempts(save, now, build) {
+        // Older versions gave two more trips for the last bay. An unrecognised
+        // version is never evidence that the old bonus applies.
+        if (!VERIFIED_BUILDS.has(build)) return null;
         const under = save?.under;
         const badges = save?.adv?.badges;
         if (Array.isArray(badges) ? !badges.includes('Forêt') : !under) return null;
@@ -4752,7 +4771,11 @@
 
     function markShinyFamily(chain, caught) {
         const missing = new Set();
-        // The game renders a hidden trade timer only on the shiny detail card.
+        // The Pokédex toggles the hero in place. Its evolution sprites and the
+        // global dex filter do not indicate which variant is being viewed.
+        const dexCard = chain.closest('.dexcard');
+        const shiny = chain.closest('.mon-card') ? !!dexCard?.querySelector('.dc-twait') :
+            !!dexCard?.querySelector('.dc-hero .dc-shiny[aria-pressed="true"]');
         const current = chain.querySelector('.evo.cur[data-evo]');
         function follow(next) {
             if (next?.classList.contains('evo-branches')) {
@@ -4768,7 +4791,7 @@
             if (!caught.has(id)) missing.add(card);
             follow(card.nextElementSibling);
         }
-        if (caught && current && chain.closest('.mon-card')?.querySelector('.dc-twait')) {
+        if (caught && current && shiny) {
             follow(current.nextElementSibling);
         }
         for (const mark of chain.querySelectorAll('.pc-shiny-missing')) {
@@ -4830,7 +4853,7 @@
             card.append(marker);
         }
         let lastRaw, dex, shinyDex, modalRoot;
-        const familySelector = '.mon-card .fam-sec .evo-chain';
+        const familySelector = '.mon-card .fam-sec .evo-chain, .dc-evo-nav .dexcard .evo-chain';
         function refreshFamily() {
             const chains = document.querySelectorAll(familySelector);
             if (!chains.length) return;
@@ -4841,8 +4864,11 @@
             for (const chain of chains) markShinyFamily(chain, shinyDex);
         }
         const familyObserver = new MutationObserver(records => {
-            if (records.some(record => [...record.addedNodes].some(node => node.nodeType === 1 &&
-                (node.matches('.mon-card, .fam-sec, .evo-chain') || node.querySelector(familySelector))))) refreshFamily();
+            if (records.some(record => record.type === 'attributes'
+                ? record.target.matches('.dc-shiny')
+                : [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 &&
+                    (node.matches('.dexcard, .fam-sec, .evo-chain, .dc-shiny') ||
+                        node.querySelector('.evo-chain, .dc-shiny'))))) refreshFamily();
         });
 
         function readBadges() {
@@ -4874,11 +4900,11 @@
             .pc-taste-badge > .raising { color:#ff6969; }
             .pc-taste-badge > .full { color:#ffdf42; }
             @media (max-width:640px) { .pc-taste-badge { font-size:8px; } }
-            .mon-card .fam-sec .evo > .pc-shiny-missing { position:absolute; top:3px; right:3px;
+            .dexcard .evo-chain .evo > .pc-shiny-missing { position:absolute; top:3px; right:3px;
                 display:grid; place-items:center; width:17px; height:17px; z-index:3; pointer-events:none;
                 font:900 18px/16px system-ui,sans-serif; border-radius:50%; color:#ff737b; background:#281921;
                 box-shadow:0 0 0 1px #ff737b88; }
-            .mon-card .fam-sec .evo.own > .pc-shiny-missing { right:24px; }
+            .dexcard .evo-chain .evo.own > .pc-shiny-missing { right:24px; }
             .pc-under-badge { position:absolute; top:2px; right:2px; z-index:4; pointer-events:none;
                 display:grid; place-items:center; width:14px; height:14px; padding:0; border-radius:50%;
                 color:#352000; background:#ffda70; box-shadow:0 0 0 1px #261904;
@@ -4892,7 +4918,7 @@
             const root = document.getElementById('modal-root');
             if (root !== modalRoot) {
                 familyObserver.disconnect();
-                if (root) familyObserver.observe(root, {childList: true, subtree: true});
+                if (root) familyObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed']});
                 modalRoot = root;
             }
             refreshFamily();
