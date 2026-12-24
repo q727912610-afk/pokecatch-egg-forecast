@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.59
+// @version      1.3.60
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.60', '地下通道空闲坑新增「单独模拟」，按收益或省时优先只计算该坑，确认后可只派这一队。保留「模拟本波」，面板顶部只显示版本号。'],
         ['1.3.59', '适配游戏 a96e004254 的孵蛋预测（含服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。更新世界交换结算规则的读取方式，恢复面板顶部可展开的「更新内容」。'],
         ['1.3.58', '修复闪光详情中其他进化分支漏标红叉的问题。图鉴和仓库打开结草贵妇时，也会检查绅士蛾。伊布等多分支家族同样生效。'],
         ['1.3.57', '图鉴和仓库的闪光详情中，未收集的进化前形态也会标红叉，保留进化后标记。插件面板只显示版本号，移除更新说明入口。'],
@@ -2587,7 +2588,7 @@
                     taken.add(key);
                 }
             }
-            return {ready, unknown: pending.length - ready.length, openSlots: pending.length};
+            return {ready, pending};
         };
 
         const average = values => values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -2866,7 +2867,7 @@
                 : right.shardValue - left.shardValue || right.hourlyValue - left.hourlyValue || right.mean - left.mean;
         }
 
-        self.onmessage = async ({data: {raw, now, names, helper, ports = [], priority, friends}}) => {
+        self.onmessage = async ({data: {raw, now, names, helper, ports = [], priority, friends, focus}}) => {
             try {
                 const byYield = compareYield(priority);
                 const snapshot = JSON.parse(raw);
@@ -2894,9 +2895,11 @@
                 game.load();
                 if (!ug.unlocked()) throw Error('本机存档还未解锁地下通道。');
                 if (ug.left() === 0) throw Error('今日探险次数已用完。');
-                const {ready, unknown, openSlots} = themeSlots(ug, a.CONFIG.UNDERGROUND, game.S.under);
-                if (openSlots === 0) throw Error('当前没有空闲的探险槽位。');
-                if (!ready.length) throw Error('本机存档还没有生成空槽主题。等游戏显示主题并保存后再读取。');
+                const {ready: open, pending} = themeSlots(ug, a.CONFIG.UNDERGROUND, game.S.under);
+                if (!pending.length) throw Error('当前没有空闲的探险槽位。');
+                const ready = focus == null ? open : open.filter(row => row.bay === focus.bay && row.theme.key === focus.theme);
+                if (!ready.length) throw Error(focus == null ? '本机存档还没有生成空槽主题。等游戏显示主题并保存后再读取。' :
+                    '指定坑已占用或主题已变化，请重新选择空闲坑。');
                 const loans = loanRoster(a, friends, names || {}, now);
                 const available = game.S.mons.concat(loans.mons).filter(mon => mon?.level === 100 && game.DEX[mon.id] && mon.uid && !ug.why(mon));
                 if (!helper) self.postMessage({type: 'loans', info: loans.info});
@@ -2951,8 +2954,8 @@
                 const screenTrials = 8, retestTrials = 10, validationTrials = 24;
                 const rosterFor = bay => {
                     // Other idle teams lock their selected members in the live picker.
-                    const locked = new Set(ready.filter(row => row.bay !== bay)
-                        .flatMap(row => game.S.eventTeams?.['under:' + row.bay] || []));
+                    const locked = new Set(pending.filter(other => other !== bay)
+                        .flatMap(other => game.S.eventTeams?.['under:' + other] || []));
                     return available.filter(mon => !locked.has(mon.uid));
                 };
                 // Share the shortlist between the two shard objectives. A different start can
@@ -3058,6 +3061,12 @@
                 results.sort((left, right) => left.team && right.team ? byYield(left, right) : Boolean(right.team) - Boolean(left.team));
                 const best = results[0]?.team ? results[0] : null;
                 if (!best) throw Error('当前存档没有找到可以同时上场的三人队。');
+                const numbers = Object.fromEntries(game.S.mons.concat(loans.mons).map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
+                const report = (plan, reserves) => self.postMessage({type: 'result', best, plan, results, numbers,
+                    unknown: focus ? 0 : pending.length - open.length, attempts: ug.left(), available: available.length,
+                    loans: loans.info, resetAt: ug.dayEnds?.(now), reserves: reserves.map(describeTeam)});
+                // One requested bay should get its best team without reserving members for future waves.
+                if (focus) return report([best], []);
                 // Keep the highest-yield original recommendation. Only re-evaluate a theme if a prior
                 // team has taken one of its members. Reuse measurements for identical lineups.
                 const plan = [];
@@ -3110,9 +3119,7 @@
                     for (const mon of pick.team) reserved.add(mon.uid);
                     if (plan.length < limit) self.postMessage({type: 'partial', plan});
                 }
-                const numbers = Object.fromEntries(game.S.mons.concat(loans.mons).map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
-                self.postMessage({type: 'result', best, plan, results, unknown, numbers, attempts: ug.left(),
-                    available: available.length, loans: loans.info, resetAt: ug.dayEnds?.(now), reserves: reserves.map(describeTeam)});
+                report(plan, reserves);
             } catch (error) {
                 self.postMessage({type: 'error', message: error.message});
             }
@@ -3960,6 +3967,28 @@
             await until(run, () => screen()?.querySelector('[data-ug-bays]'), 4000, '探险槽位尚未加载。');
         }
 
+        // Legacy slots may not carry a bay number. Assign them before checking any empty bay.
+        function bayLayout(under) {
+            const slots = under.slots || [];
+            const size = Math.max(slots.length, 1 + Math.min(3, under.extra || 0));
+            const occupied = new Map(), legacy = [];
+            for (const slot of slots) {
+                if (Number.isInteger(slot.bay) && slot.bay >= 0 && slot.bay < size && !occupied.has(slot.bay)) occupied.set(slot.bay, slot);
+                else legacy.push(slot);
+            }
+            for (let i = 0; i < size && legacy.length; i++) if (!occupied.has(i)) occupied.set(i, legacy.shift());
+            return {size, occupied};
+        }
+
+        function lockedElsewhere(save, row, size, occupied) {
+            for (let i = 0; i < size; i++) {
+                if (i === row.bay || occupied.has(i)) continue;
+                const ids = save.eventTeams?.['under:' + i];
+                if (ids && row.team.some(mon => ids.includes(mon.uid))) return true;
+            }
+            return false;
+        }
+
         function checkDeparture(run, row) {
             const save = readSave();
             const under = save?.under;
@@ -3967,8 +3996,10 @@
                 gameBuild().build !== run.identity.build) throw Error('存档、日期或游戏版本已变化，请重新模拟。');
             const attempts = undergroundAttempts(save, undergroundNow(), run.identity.build);
             if (!attempts?.remaining) throw Error('今日次数不足或无法核对。');
-            if (under.slots?.some(slot => slot?.bay === row.bay) || under.next?.[row.bay] !== row.theme)
+            const {size, occupied} = bayLayout(under);
+            if (row.bay >= size || occupied.has(row.bay) || under.next?.[row.bay] !== row.theme)
                 throw Error('槽位或主题已变化，请重新模拟。');
+            if (lockedElsewhere(save, row, size, occupied)) throw Error('其他坑位已选用这些队员，请重新模拟。');
             const team = new Map(row.team.map(mon => [mon.uid, mon.id]));
             const used = under.day === run.identity.day && under.used;
             if (team.size !== 3 || row.team.some(mon => used?.[mon.uid]) ||
@@ -4057,8 +4088,8 @@
         const modeHint = element('p', '', 'muted');
         function explainMode() {
             modeHint.textContent = priority.value === 'time'
-                ? '尽量派满空坑，减少收队轮数。按每小时碎片等值选队。'
-                : '优先每趟碎片等值高的队。时间充足时可留空坑，临近重置会建议多派。';
+                ? '按每小时碎片等值选队。模拟本波时尽量派满空坑，减少收队轮数。'
+                : '按每趟碎片等值选队。模拟本波时可留空坑，临近重置会建议多派。';
         }
         hint();
         const pricing = element('details');
@@ -4092,8 +4123,9 @@
 
         function updateActions() {
             const rows = pickedRows();
-            wave.hidden = !readyRows.length;
-            sendWave.hidden = !readyRows.length;
+            for (const action of board.querySelectorAll('button[data-sim-bay]')) action.disabled = !!running;
+            wave.hidden = !readyRows.length || !!savedPlan?.focus;
+            sendWave.hidden = wave.hidden;
             sendWave.disabled = !!running || !rows.length;
             sendWave.textContent = '派遣本波（' + rows.length + ' 队）';
             toggleAll.disabled = !!running || rows.length === readyRows.length;
@@ -4187,9 +4219,10 @@
                 else selected.delete(row.bay);
                 selectBays(selected);
             });
-            const tag = box.checked ? (first ? '优先派这一队' : '本波派遣') : '本波留空';
+            const tag = savedPlan.focus ? '单独模拟' : box.checked ? (first ? '优先派这一队' : '本波派遣') : '本波留空';
             group.setAttribute('data-picked', String(box.checked));
-            title.append(box, element('strong', '坑 ' + (row.bay + 1) + ' · ' + UNDERGROUND_THEME_NAMES[row.theme]));
+            if (!savedPlan.focus) title.append(box);
+            title.append(element('strong', '坑 ' + (row.bay + 1) + ' · ' + UNDERGROUND_THEME_NAMES[row.theme]));
             head.append(title, element('span', tag, box.checked ? 'egg-shiny' : 'muted'));
             const more = element('details');
             const from = row.from + ' → ' + row.mean.toFixed(1) + ' 层';
@@ -4271,14 +4304,14 @@
             return offerKeys(save, loanSnapshot(save), plan.day).some(key => !previous.has(key));
         }
         function previewNewLoans() {
-            start();
+            start(undefined, savedPlan?.focus);
             status.hidden = false;
             status.textContent = '好友名单已更新，正在重新模拟。请核对新方案后再派遣。';
         }
         let replanTimer;
         function trackReturns(slots, open, attempts, newLoans) {
-            if (!savedPlan?.target) return;
-            if (slots.length && !savedPlan.waiting) {
+            if (savedPlan.focus ? !newLoans : !savedPlan.target) return;
+            if (!savedPlan.focus && slots.length && !savedPlan.waiting) {
                 savedPlan.waiting = true;
                 persistPlan();
             }
@@ -4294,7 +4327,7 @@
                         dayKey() !== previous.day) return;
                     // A changed roster may replace the squad. Only calculate a new preview.
                     if (hasNewLoans(save, previous)) previewNewLoans();
-                    else if (previous.waiting && !save.under?.slots?.length) start();
+                    else if (!previous.focus && previous.waiting && !save.under?.slots?.length) start();
                 } catch { /* Wait for the next valid save. */ }
             }, 1200);
         }
@@ -4347,18 +4380,12 @@
                     return;
                 }
                 const slots = under.slots || [];
-                const size = Math.max(slots.length, 1 + Math.min(3, under.extra || 0));
-                const occupied = new Map(), legacy = [];
-                for (const slot of slots) {
-                    if (Number.isInteger(slot.bay) && slot.bay >= 0 && slot.bay < size && !occupied.has(slot.bay)) occupied.set(slot.bay, slot);
-                    else legacy.push(slot);
-                }
+                const {size, occupied} = bayLayout(under);
                 const grid = element('div', undefined, 'ug-grid');
                 const shown = new Set(slots.map(slot => slot.theme));
                 const open = new Map();
                 let changed = false;
                 for (let bay = 0; bay < size; bay++) {
-                    if (!occupied.has(bay) && legacy.length) occupied.set(bay, legacy.shift());
                     const slot = occupied.get(bay);
                     const key = slot ? slot.theme : under.next?.[bay];
                     const name = UNDERGROUND_THEME_NAMES[key];
@@ -4371,6 +4398,16 @@
                         !known ? '待确认' : !attempts.remaining ? '次数已用完' : '空闲';
                     const cell = element('div', undefined, slot || !known ? 'muted' : '');
                     cell.append(element('strong', '坑 ' + (bay + 1) + ' · ' + (name || '未知')), element('span', state));
+                    if (open.has(bay) && attempts.remaining) {
+                        const simulate = element('button', '单独模拟');
+                        simulate.type = 'button';
+                        simulate.dataset.simBay = String(bay);
+                        simulate.setAttribute('aria-label', '单独模拟 ' + (bay + 1) + ' 号坑 · ' + name);
+                        simulate.addEventListener('click', () => {
+                            if (!running) start(undefined, {bay, theme: key});
+                        });
+                        cell.append(simulate);
+                    }
                     grid.append(cell);
                 }
                 const heading = element('p', '今日剩余 ' + attempts.remaining + '/' + attempts.limit + ' 趟 · ' +
@@ -4385,6 +4422,18 @@
                 if (open.size < size - slots.length) desc.append(element('p', '有洞名尚未确认，请打开游戏的地下通道探险页后再模拟。', 'muted'));
                 if (board.textContent !== desc.textContent) board.replaceChildren(desc);
                 if (!savedPlan) return;
+                const focus = savedPlan.focus;
+                if (focus && (open.get(focus.bay) !== focus.theme || !attempts.remaining)) {
+                    savedPlan = null;
+                    persistPlan();
+                    recommendations.replaceChildren();
+                    loanBox.replaceChildren();
+                    if (!running?.sending) {
+                        output.textContent = !attempts.remaining ? '今日探险次数已用完。' :
+                            '指定坑已占用或主题已变化，请重新选择空闲坑。';
+                    }
+                    return;
+                }
                 const used = under.day === day && under.used;
                 const roster = new Map();
                 for (const entry of (save.fmt === 2 ? save.mz?.m : save.mons) || []) {
@@ -4410,29 +4459,31 @@
                 const planned = new Set(savedPlan.plan.map(row => row.bay));
                 for (const row of savedPlan.plan) {
                     if (occupied.has(row.bay)) continue;
-                    if (open.get(row.bay) !== row.theme || !row.team.every(available)) {
+                    if (open.get(row.bay) !== row.theme || !row.team.every(available) ||
+                        (focus && lockedElsewhere(save, row, size, occupied))) {
                         changed = true;
                         continue;
                     }
                     if (readyRows.length < attempts.remaining) readyRows.push(row);
                 }
-                const newHoles = [...open.keys()].some(bay => !planned.has(bay) && savedPlan.occupied?.includes(bay));
+                const newHoles = !focus && [...open.keys()].some(bay => !planned.has(bay) && savedPlan.occupied?.includes(bay));
                 dayPlan(available, attempts, occupied, size, fragment, changed || newHoles);
                 savedPlan.picked ??= [];
                 const first = pickedRows()[0];
                 if (newLoans && attempts.remaining && open.size) {
                     fragment.append(element('p', '好友名单已更新，将重新模拟，确认后再派遣。', 'notice'));
                 } else if (attempts.remaining && (changed || newHoles)) {
-                    fragment.append(element('p', replanTimer ? '已收齐队伍，即将按新洞窟续算。' : '主题或队员已变，点「模拟本波」按当前洞窟续排。', 'notice'));
+                    fragment.append(element('p', focus ? '队员已变化，请重新点该坑的「单独模拟」。' :
+                        replanTimer ? '已收齐队伍，即将按新洞窟续算。' : '主题或队员已变，点「模拟本波」按当前洞窟续排。', 'notice'));
                 } else if (!attempts.remaining) {
                     fragment.append(element('p', '今日探险次数已用完。', 'muted'));
                 } else if (!first && slots.length && !readyRows.length) {
                     fragment.append(element('p', '本波已派出。保持此面板打开，领完后自动续算。', 'muted'));
                 } else if (!running && readyRows.length) {
-                    if (slots.length) fragment.append(element('p', '全部领取后，打开此面板可自动续算。', 'muted'));
+                    if (!focus && slots.length) fragment.append(element('p', '全部领取后，打开此面板可自动续算。', 'muted'));
                     const active = new Set(save.road || []);
                     if (pickedRows().some(row => row.team.some(mon => active.has(mon.uid)))) {
-                        fragment.append(element('p', '本波含正在战斗的队员，出发时请在游戏里确认是否让它离队。', 'notice'));
+                        fragment.append(element('p', '有队员正在战斗，出发时请在游戏里确认是否让它离队。', 'notice'));
                     }
                 }
                 for (const row of [...readyRows].sort((a, b) => a.bay - b.bay)) fragment.append(teamCard(row, row === first));
@@ -4447,13 +4498,13 @@
         }
         function remember(run, plan, numbers, data) {
             const eligible = data?.results.filter(row => row.team);
-            const target = data && {
+            const target = data && !run.identity.focus && {
                 value: eligible.reduce((sum, row) => sum + row.shardValue, 0) / eligible.length,
                 duration: Math.max(...plan.map(row => row.duration)),
             };
             const initial = plan.slice(0, 1).map(row => row.bay);
             savedPlan = {...run.identity, plan, numbers, target, loans: data?.loans, reserves: data?.reserves || [],
-                resetAt: data?.resetAt, suggested: initial, picked: data ? null : initial};
+                resetAt: data?.resetAt, suggested: initial, picked: target ? null : initial};
             refreshPlan(true);
             if (data) persistPlan();
         }
@@ -4516,7 +4567,7 @@
 
         sendWave.addEventListener('click', () => sendSaved(pickedRows()));
         button.addEventListener('click', () => start());
-        async function start(saved) {
+        async function start(saved, focus) {
             clearTimeout(replanTimer);
             replanTimer = null;
             if (running) {
@@ -4541,6 +4592,7 @@
             status.hidden = true;
             if (saved) {
                 run.identity = saved.identity;
+                if (run.identity.focus) output.replaceChildren();
                 button.textContent = '停止后续派遣';
                 status.hidden = false;
                 status.textContent = '正在核对模拟结果…';
@@ -4579,7 +4631,7 @@
                 const initial = JSON.parse(raw);
                 const friends = loanSnapshot(initial);
                 const day = dayKey();
-                run.identity = {owner: encounterSeed(initial), day, build, priority: priority.value, offerKeys: offerKeys(initial, friends, day),
+                run.identity = {owner: encounterSeed(initial), day, build, focus, priority: priority.value, offerKeys: offerKeys(initial, friends, day),
                     occupied: initial.under?.slots?.map(slot => slot.bay) || []};
                 const now = undergroundNow();
                 const {signal} = run.controller;
@@ -4614,7 +4666,8 @@
                         const teams = data.phase === '初筛'
                             ? ` · 初筛 ${data.tested}/${data.totalTeams} 队 · ${data.step} 层出发 × ${data.screenTrials} 次`
                             : data.phase ? ` · ${data.phase} ${data.step}/${data.totalSteps}` : '';
-                        output.replaceChildren(element('p', `正在模拟 ${name} · ${data.index + 1}/${data.total} 个主题${teams}`, 'muted'));
+                        const target = focus ? describe(focus) : `${name} · ${data.index + 1}/${data.total} 个主题`;
+                        output.replaceChildren(element('p', `正在模拟 ${target}${teams}`, 'muted'));
                         return;
                     }
                     output.replaceChildren();
@@ -4623,6 +4676,10 @@
                         const {best, results, unknown, available} = data;
                         remember(run, data.plan, data.numbers, data);
                         if (!status.hidden) status.textContent = '已按最新好友名单重新模拟。请核对队伍后再派遣。';
+                        if (focus) {
+                            finish(run);
+                            return;
+                        }
                         const comparison = element('details');
                         comparison.append(element('summary', '查看各主题单独收益（可能共用成员）'));
                         for (const item of results) {
@@ -4650,7 +4707,7 @@
                         worker = new Worker(run.url);
                         worker.onerror = run.worker.onerror;
                         worker.onmessage = run.worker.onmessage;
-                        worker.postMessage({raw, now, friends, helper: port2}, [port2]);
+                        worker.postMessage({raw, now, friends, focus, helper: port2}, [port2]);
                         run.helpers.push(worker);
                         ports.push(port1);
                     } catch {
@@ -4660,7 +4717,7 @@
                         break;
                     }
                 }
-                run.worker.postMessage({raw, now, friends, names, ports, priority: run.identity.priority}, ports);
+                run.worker.postMessage({raw, now, friends, focus, names, ports, priority: run.identity.priority}, ports);
             } catch (error) {
                 if (running !== run) return;
                 output.replaceChildren(element('p', error.message, 'notice'));
@@ -7548,21 +7605,6 @@
         });
     }
 
-    function releasePanel() {
-        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
-        const details = element('details', undefined, 'plugin-release');
-        const summary = element('summary');
-        summary.append(element('strong', 'PokéCatch 插件'), element('span', 'v' + version, 'plugin-version'),
-            element('span', '更新内容', 'release-toggle'));
-        details.append(summary);
-        for (const [number, note] of RELEASE_NOTES.slice(0, 5)) {
-            const line = element('p');
-            line.append(element('strong', 'v' + number), '　' + note);
-            details.append(line);
-        }
-        return details;
-    }
-
     function mount() {
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', mount, {once: true});
@@ -7591,26 +7633,19 @@
                 flex: none; min-height: 36px; color: #e5f1ee; background: #142523;
                 touch-action: none; user-select: none; -webkit-user-select: none; }
             [hidden] { display: none !important; }
-            details.plugin-release { margin: 0 0 10px; }
-            .plugin-release summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; list-style: none; }
-            .plugin-release summary::-webkit-details-marker { display: none; }
-            .plugin-release summary strong { color: #e5f1ee; font-size: 14px; }
-            .plugin-version { padding: 1px 7px; border-radius: 5px; color: #b6f5d6; background: #245043;
+            .plugin-version { display: inline-block; margin-bottom: 8px; padding: 1px 7px;
+                border-radius: 5px; color: #b6f5d6; background: #245043;
                 font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
-            .release-toggle { margin-left: auto; padding: 3px 0; font-size: 12px; }
-            .release-toggle::after { content: ' ▾'; }
-            .plugin-release[open] .release-toggle::after { content: ' ▴'; }
-            .plugin-release p { margin: 0; padding: 7px 0; border-bottom: 1px solid #35504c;
-                font-size: 12px; line-height: 1.6; color: #c9dbd5; overflow-wrap: anywhere; }
-            .plugin-release p strong { color: #a9ecce; }
             .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
             .ug-board { margin: 8px 0; }
             .ug-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
             .ug-grid > div, .ug-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
-            .ug-grid > div { background: #203835; padding: 5px 7px; border-radius: 5px; font-size: 12px; }
+            .ug-grid > div { background: #203835; padding: 5px 7px; border-radius: 5px; font-size: 12px; align-content: start; }
             .ug-grid span { color: #b4cbc3; }
+            .ug-grid button { width: 100%; min-height: 32px; padding: 4px; background: #285646; color: #b6f5d6; }
+            .ug-grid button:disabled { cursor: default; opacity: .55; }
             .ug-card { margin: 7px 0; padding: 8px 10px; border: 1px solid #3f5b55; border-radius: 8px; overflow-wrap: anywhere; }
             .ug-card[data-picked=true] { border-color: #71cba7; background: #1b322e; }
             .ug-card label { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; }
@@ -7701,7 +7736,8 @@
             menu.append(choice);
             return choice;
         });
-        panel.append(releasePanel(), menu, ...views);
+        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
+        panel.append(element('span', 'v' + version, 'plugin-version'), menu, ...views);
         root.append(style, panel, launcher);
         document.body.append(host);
         mountMegaRewardDismissal();
