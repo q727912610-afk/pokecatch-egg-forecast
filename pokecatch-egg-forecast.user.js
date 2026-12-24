@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.55
+// @version      1.3.56
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.56', '地下通道所有主题每队每个出发层初筛从 3 次增至 8 次。按所选模式为每套候选阵容保留最佳出发层复试，累计 18 次后再独立验证 24 次。多队重排也加测，模拟耗时会增加。'],
         ['1.3.55', '图鉴详情切换到闪光后，未收集的闪光进化形态右上角显示红叉，切回普通即隐藏。修复未识别游戏版本时地下通道误显示 12 趟的问题，当前满 4 坑每日 10 趟。'],
         ['1.3.54', '适配游戏 ed54d3cde5，支持孵蛋预测、指定神兽捕获、特殊获取、晶洞预测和地下通道多主题配队。更新配队中文资源。世界交换预测会按当前存档重新判断神秘异色成交时的换入目标。'],
         ['1.3.53', '适配游戏 9c5cbb99cb，支持孵蛋预测、指定神兽捕获、特殊获取、晶洞预测和地下通道多主题配队。更新配队中文资源与世界交换结算规则的读取方式。'],
@@ -2942,6 +2943,7 @@
                     return;
                 }
                 const starts = ug.starts();
+                const screenTrials = 8, retestTrials = 10, validationTrials = 24;
                 const rosterFor = bay => {
                     // Other idle teams lock their selected members in the live picker.
                     const locked = new Set(ready.filter(row => row.bay !== bay)
@@ -2961,14 +2963,22 @@
                     }
                     const baseline = native && sorted.find(row => row.team === native);
                     if (baseline) top.add(baseline);
+                    // Several floors of one team can take every leading spot. Keep
+                    // each screened lineup's best start for the requested priority.
+                    const represented = new Set();
+                    for (const row of priority === 'time' ? fastest : sorted) {
+                        if (represented.has(row.team)) continue;
+                        represented.add(row.team);
+                        top.add(row);
+                    }
                     return [...top];
                 }
                 async function validate(finalists, evaluate) {
                     const trip = finalists.sort(byTrip)[0];
                     const hour = finalists.sort(byHour)[0];
-                    const first = await evaluate(trip, 13, 24);
+                    const first = await evaluate(trip);
                     if (trip === hour) return first;
-                    const second = await evaluate(hour, 13, 24);
+                    const second = await evaluate(hour);
                     return byYield(second, first) < 0 ? second : first;
                 }
                 const searches = new Map();
@@ -2980,7 +2990,7 @@
                 }));
                 for (const [index, {bay, theme}] of ready.entries()) {
                     const progress = (tested, totalTeams, phase, step, totalSteps) => self.postMessage({
-                        type: 'progress', index, total: ready.length, theme: theme.key, tested, totalTeams, phase, step, totalSteps,
+                        type: 'progress', index, total: ready.length, theme: theme.key, tested, totalTeams, phase, step, totalSteps, screenTrials,
                     });
                     progress(0, 0);
                     const {teams, nativeTeam} = candidateTeams(game, adventure, rosterFor(bay), ug.guardsOf(theme.key), game.S.eventTeams?.['under:' + bay]);
@@ -2990,9 +3000,8 @@
                     }
                     // Each engine runs one battle at a time. Index results by seed,
                     // so timing cannot change sample order or team comparisons.
-                    async function evaluate(candidate, start, count, helpers = ports) {
+                    async function sample({team, from}, start, count, helpers = ports) {
                         const trials = new Array(count);
-                        const {team, from} = candidate;
                         const uids = team.map(mon => mon.uid);
                         let next = 0;
                         async function work(port) {
@@ -3006,20 +3015,36 @@
                             }
                         }
                         await Promise.all([null, ...helpers].map(work));
-                        return {...candidate, ...summarize(trials)};
+                        return trials;
+                    }
+                    // Reuse the screen in the retest. Keep the final estimate independent
+                    // of both selection rounds, including for reserved replacement teams.
+                    async function screen(team, from) {
+                        const samples = await sample({team, from}, 0, screenTrials);
+                        return {team, from, samples, ...summarize(samples)};
+                    }
+                    async function retest({team, from, samples}, helpers = ports) {
+                        const extra = await sample({team, from}, screenTrials, retestTrials, helpers);
+                        return {team, from, ...summarize(samples.concat(extra))};
+                    }
+                    async function evaluate({team, from}) {
+                        const trials = await sample({team, from}, screenTrials + retestTrials, validationTrials);
+                        return {team, from, ...summarize(trials)};
                     }
                     const candidates = [];
                     for (const [teamIndex, team] of teams.entries()) {
-                        for (const from of starts) candidates.push(await evaluate({team, from}, 0, 3));
-                        progress(teamIndex + 1, teams.length);
+                        for (const from of starts) {
+                            progress(teamIndex + 1, teams.length, '初筛', from);
+                            candidates.push(await screen(team, from));
+                        }
                     }
-                    searches.set(bay, {theme, evaluate, measured: candidates});
+                    searches.set(bay, {theme, screen, retest, evaluate, measured: candidates});
                     const finalists = [];
-                    const selected = shortlist(candidates, nativeTeam, 4);
+                    const selected = shortlist(candidates, nativeTeam, 6);
                     for (const candidate of selected) {
                         progress(teams.length, teams.length, '复试', finalists.length + 1, selected.length);
                         // Keep close finalists on one engine so helper scheduling cannot change the winner.
-                        finalists.push(await evaluate(candidate, 3, 10, []));
+                        finalists.push(await retest(candidate, []));
                     }
                     progress(teams.length, teams.length, '验证', 1, 1);
                     const estimate = await validate(finalists, evaluate);
@@ -3039,7 +3064,7 @@
                     if (plan.length >= limit || !original.team) break;
                     let pick = original;
                     if (original.team.some(mon => reserved.has(mon.uid))) {
-                        const {theme, evaluate, measured} = searches.get(original.bay);
+                        const {theme, screen, retest, evaluate, measured} = searches.get(original.bay);
                         const remaining = rosterFor(original.bay).filter(mon => !reserved.has(mon.uid));
                         if (remaining.length < 3) continue;
                         const {teams, nativeTeam} = candidateTeams(game, adventure, remaining, ug.guardsOf(theme.key),
@@ -3052,11 +3077,11 @@
                             row.team.every((mon, index) => mon.uid === nativeTeam[index].uid))?.team;
                         for (const team of teams.slice(0, 4)) {
                             if (seen.has(JSON.stringify(team.map(mon => mon.uid)))) continue;
-                            for (const from of starts) options.push(await evaluate({team, from}, 0, 3));
+                            for (const from of starts) options.push(await screen(team, from));
                         }
-                        const retest = [];
-                        for (const row of shortlist(options, baseline || nativeTeam, 2)) retest.push(await evaluate(row, 3, 10));
-                        const estimate = await validate(retest, evaluate);
+                        const finalists = [];
+                        for (const row of shortlist(options, baseline || nativeTeam, 4)) finalists.push(await retest(row));
+                        const estimate = await validate(finalists, evaluate);
                         pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
                     }
                     // Reject a local improvement that would strand the last few trips.
@@ -3067,9 +3092,9 @@
                         const allowed = new Set(rosterFor(original.bay).map(mon => mon.uid));
                         const fallback = reserves.find(team => team.every(mon => allowed.has(mon.uid)));
                         if (fallback) {
-                            const {evaluate} = searches.get(original.bay);
+                            const {screen, evaluate} = searches.get(original.bay);
                             const options = [];
-                            for (const from of starts) options.push(await evaluate({team: fallback, from}, 0, 3));
+                            for (const from of starts) options.push(await screen(fallback, from));
                             const estimate = await validate(options, evaluate);
                             pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
                             after = reserves.filter(team => team !== fallback);
@@ -4112,7 +4137,7 @@
                 element('p', '预计每趟晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time),
                 element('p', [...GEODE_TIERS, '至尊'].map((name, i) => name + ' ' + count(tiers[i])).join(' · ')), breakdown];
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v8';
+        const cacheKey = 'pokecatch-plugin.underground-plan.v9';
         const priorityKey = 'pokecatch-plugin.underground-priority';
         try {
             const prior = localStorage.getItem(priorityKey);
@@ -4581,8 +4606,9 @@
                     }
                     if (data.type === 'progress') {
                         const name = UNDERGROUND_THEME_NAMES[data.theme];
-                        const teams = data.phase ? ` · ${data.phase} ${data.step}/${data.totalSteps}` :
-                            data.totalTeams ? ` · 初筛 ${data.tested}/${data.totalTeams} 队` : '';
+                        const teams = data.phase === '初筛'
+                            ? ` · 初筛 ${data.tested}/${data.totalTeams} 队 · ${data.step} 层出发 × ${data.screenTrials} 次`
+                            : data.phase ? ` · ${data.phase} ${data.step}/${data.totalSteps}` : '';
                         output.replaceChildren(element('p', `正在模拟 ${name} · ${data.index + 1}/${data.total} 个主题${teams}`, 'muted'));
                         return;
                     }
