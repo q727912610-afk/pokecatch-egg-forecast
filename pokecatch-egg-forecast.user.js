@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.56
+// @version      1.3.57
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.57', '图鉴和仓库的闪光详情中，未收集的进化前形态也会标红叉，保留进化后标记。插件面板只显示版本号，移除更新说明入口。'],
         ['1.3.56', '地下通道所有主题每队每个出发层初筛从 3 次增至 8 次。按所选模式为每套候选阵容保留最佳出发层复试，累计 18 次后再独立验证 24 次。多队重排也加测，模拟耗时会增加。'],
         ['1.3.55', '图鉴详情切换到闪光后，未收集的闪光进化形态右上角显示红叉，切回普通即隐藏。修复未识别游戏版本时地下通道误显示 12 趟的问题，当前满 4 坑每日 10 趟。'],
         ['1.3.54', '适配游戏 ed54d3cde5，支持孵蛋预测、指定神兽捕获、特殊获取、晶洞预测和地下通道多主题配队。更新配队中文资源。世界交换预测会按当前存档重新判断神秘异色成交时的换入目标。'],
@@ -4803,21 +4804,36 @@
         const shiny = chain.closest('.mon-card') ? !!dexCard?.querySelector('.dc-twait') :
             !!dexCard?.querySelector('.dc-hero .dc-shiny[aria-pressed="true"]');
         const current = chain.querySelector('.evo.cur[data-evo]');
+        // A Mega edge and a family-only link both use the dotted no-evo arrow.
+        function evolves(arrow, target) {
+            return arrow?.classList.contains('arrow') && target?.matches('.evo[data-evo]') &&
+                (!arrow.classList.contains('no-evo') || isMegaDexId(Number(target.dataset.evo)));
+        }
         function follow(next) {
             if (next?.classList.contains('evo-branches')) {
                 for (const branch of next.children) follow(branch.firstElementChild);
                 return;
             }
-            if (!next?.classList.contains('arrow')) return;
-            const card = next.nextElementSibling;
-            if (!card?.matches('.evo[data-evo]')) return;
+            const card = next?.nextElementSibling;
+            if (!evolves(next, card)) return;
             const id = Number(card.dataset.evo);
-            // "Same family" links are not evolutions. Mega paths share the same arrow styling.
-            if (!id || (next.classList.contains('no-evo') && !isMegaDexId(id))) return;
+            if (!id) return;
             if (!caught.has(id)) missing.add(card);
             follow(card.nextElementSibling);
         }
         if (caught && current && shiny) {
+            // Walk just this path back to its root, skipping sibling branches.
+            let child = current;
+            while (evolves(child.previousElementSibling, child)) {
+                const arrow = child.previousElementSibling;
+                const parent = arrow.previousElementSibling ||
+                    (arrow.parentElement.matches('.evo-branch') && arrow.parentElement.parentElement.previousElementSibling);
+                if (!parent || !parent.matches('.evo[data-evo]')) break;
+                const id = Number(parent.dataset.evo);
+                if (!id) break;
+                if (!caught.has(id)) missing.add(parent);
+                child = parent;
+            }
             follow(current.nextElementSibling);
         }
         for (const mark of chain.querySelectorAll('.pc-shiny-missing')) {
@@ -7519,21 +7535,6 @@
         });
     }
 
-    function releasePanel() {
-        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
-        const details = element('details', undefined, 'plugin-release');
-        const summary = element('summary');
-        summary.append(element('strong', 'PokéCatch 插件'), element('span', 'v' + version, 'plugin-version'),
-            element('span', '更新内容', 'release-toggle'));
-        details.append(summary);
-        for (const [number, note] of RELEASE_NOTES.slice(0, 5)) {
-            const line = element('p');
-            line.append(element('strong', 'v' + number), '　' + note);
-            details.append(line);
-        }
-        return details;
-    }
-
     function mount() {
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', mount, {once: true});
@@ -7562,18 +7563,9 @@
                 flex: none; min-height: 36px; color: #e5f1ee; background: #142523;
                 touch-action: none; user-select: none; -webkit-user-select: none; }
             [hidden] { display: none !important; }
-            details.plugin-release { margin: 0 0 10px; }
-            .plugin-release summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; list-style: none; }
-            .plugin-release summary::-webkit-details-marker { display: none; }
-            .plugin-release summary strong { color: #e5f1ee; font-size: 14px; }
-            .plugin-version { padding: 1px 7px; border-radius: 5px; color: #b6f5d6; background: #245043;
+            .plugin-version { display: inline-block; margin-bottom: 8px; padding: 1px 7px;
+                border-radius: 5px; color: #b6f5d6; background: #245043;
                 font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
-            .release-toggle { margin-left: auto; padding: 3px 0; font-size: 12px; }
-            .release-toggle::after { content: ' ▾'; }
-            .plugin-release[open] .release-toggle::after { content: ' ▴'; }
-            .plugin-release p { margin: 0; padding: 7px 0; border-bottom: 1px solid #35504c;
-                font-size: 12px; line-height: 1.6; color: #c9dbd5; overflow-wrap: anywhere; }
-            .plugin-release p strong { color: #a9ecce; }
             .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 6px; margin-bottom: 10px; }
             .plugin-menu button { text-align: left; }
@@ -7672,7 +7664,8 @@
             menu.append(choice);
             return choice;
         });
-        panel.append(releasePanel(), menu, ...views);
+        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
+        panel.append(element('span', 'v' + version, 'plugin-version'), menu, ...views);
         root.append(style, panel, launcher);
         document.body.append(host);
         mountMegaRewardDismissal();
