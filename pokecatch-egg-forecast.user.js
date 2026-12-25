@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.64
+// @version      1.3.65
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.65', '地下通道单坑和整波模拟保留当前结果，好友刷新、友谊涨分或新增借员不再触发重算。手动模拟才纳入新借员，派遣前核对原队，失效队伍不会出发。'],
         ['1.3.64', '适配游戏 84d26a2ecc 的孵蛋预测（含本地和服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。更新世界交换预测对成交、退回和神秘异色目标重选规则的读取方式。'],
         ['1.3.63', '适配游戏 a209244c0e 的孵蛋预测（含本地和服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测与地下通道召回。更新多主题配队的战斗计时器和中文资源，修复旧方案和部分预览按错误图鉴号查找圣诞皮卡丘的问题。适配世界交换的成交、退回和神秘异色目标重选。'],
         ['1.3.62', '适配游戏 d2ae51c7ab 的孵蛋预测（含本地与服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回和多主题配队。更新战斗模拟的计时器绑定及世界交换预测读取成交、退回和神秘异色目标的方式。'],
@@ -2482,12 +2483,20 @@
         return refreshFriendsJob;
     }
 
+    // Battle stats depend on the disliked stat and the five current taste levels.
+    // Feeding history and key order can differ between cloud and friends responses.
+    function loanTasteKey(taste) {
+        if (!taste?.h) return '';
+        return JSON.stringify([taste.h, ...['atk', 'def', 'spa', 'spd', 'spe'].map(stat => Number(taste.up?.[stat]) || 0)]);
+    }
+
     function sameLoan(save, info, day) {
         if (!info || (save.fl?.day === day && save.fl.used?.[info.uid])) return false;
         const card = loanSnapshot(save)?.find(c => 'f:' + c.from + ':' + c.u === info.uid);
-        if (!card || card.since !== info.since || save.under?.slots?.some(slot => slot.team?.includes(info.uid))) return false;
+        if (!card || card.since !== info.since || (save.under?.day === day && save.under.used?.[info.uid]) ||
+            save.under?.slots?.some(slot => slot.team?.includes(info.uid) || slot.mons?.some(m => m.uid === info.uid))) return false;
         return card.id === info.id && card.level === info.level && card.shiny === info.shiny &&
-            (card.rank || 0) === info.rank && JSON.stringify(card.taste ?? null) === info.taste;
+            (card.rank || 0) === info.rank && loanTasteKey(card.taste) === loanTasteKey(JSON.parse(info.taste ?? 'null'));
     }
 
     function showLoans(container, info, underground = false) {
@@ -4250,7 +4259,7 @@
             foot.append(element('span', '约 ' + minutesText(row.duration), 'muted'), sendOne);
             group.append(head, element('p', members(row)));
             const guest = row.team.find(mon => mon.loan);
-            if (guest) group.append(element('p', '借自 ' + guest.loan.source + ' · 今日可借 1 次 · 金币、碎片和道具 +' +
+            if (guest) group.append(element('p', '借自 ' + guest.loan.source + ' · 今日可借 1 次 · 模拟时金币、碎片和道具 +' +
                 Math.round(guest.loan.bonus * 100) + '%（已计入）', 'egg-shiny'));
             group.append(more, foot);
             return group;
@@ -4296,38 +4305,14 @@
             fragment.append(details);
         }
 
-        // Ignore cards that disappeared or have just been sent. Existing team checks
-        // handle those individually, so sending one team never cancels the next one.
-        function offerKeys(save, cards, day) {
-            const used = save.fl?.day === day && save.fl.used;
-            const sent = save.under?.day === day && save.under.used;
-            const keys = [];
-            for (const c of cards || []) {
-                const uid = 'f:' + c.from + ':' + c.u;
-                if (c.level !== 100 || used?.[uid] || sent?.[uid]) continue;
-                const local = save.fl?.fp?.[c.from];
-                const points = c.pts + (c.since ? c.incoming + (local?.[1] === c.since ? +local[0] || 0 : 0) : 0);
-                keys.push(JSON.stringify([uid, c.since, c.id, c.shiny, c.rank, c.taste, points]));
-            }
-            return keys;
-        }
-        function hasNewLoans(save, plan) {
-            const previous = new Set(plan.offerKeys || []);
-            return offerKeys(save, loanSnapshot(save), plan.day).some(key => !previous.has(key));
-        }
-        function previewNewLoans() {
-            start(undefined, savedPlan?.focus);
-            status.hidden = false;
-            status.textContent = '好友名单已更新，正在重新模拟。请核对新方案后再派遣。';
-        }
         let replanTimer;
-        function trackReturns(slots, open, attempts, newLoans) {
-            if (savedPlan.focus ? !newLoans : !savedPlan.target) return;
-            if (!savedPlan.focus && slots.length && !savedPlan.waiting) {
+        function trackReturns(slots, open, attempts) {
+            if (savedPlan.focus || !savedPlan.target) return;
+            if (slots.length && !savedPlan.waiting) {
                 savedPlan.waiting = true;
                 persistPlan();
             }
-            if ((!newLoans && (!savedPlan.waiting || slots.length)) || !open.size || !attempts.remaining || running || replanTimer ||
+            if (!savedPlan.waiting || slots.length || !open.size || !attempts.remaining || running || replanTimer ||
                 view.hidden || document.hidden || !view.getClientRects().length) return;
             const previous = savedPlan;
             replanTimer = setTimeout(() => {
@@ -4337,9 +4322,12 @@
                     const save = readSave();
                     if (encounterSeed(save) !== previous.owner || gameBuild().build !== previous.build ||
                         dayKey() !== previous.day) return;
-                    // A changed roster may replace the squad. Only calculate a new preview.
-                    if (hasNewLoans(save, previous)) previewNewLoans();
-                    else if (!previous.focus && previous.waiting && !save.under?.slots?.length) start();
+                    // Only collecting the wave starts another preview. New loan offers
+                    // wait until the player explicitly requests a fresh simulation.
+                    if (previous.waiting && !save.under?.slots?.length) {
+                        const pool = new Map((previous.loans?.rows || []).filter(row => !row.reason).map(row => [row.uid, row]));
+                        start(undefined, undefined, pool);
+                    }
                 } catch { /* Wait for the next valid save. */ }
             }, 1200);
         }
@@ -4454,15 +4442,14 @@
                 }
                 const busy = new Set((save.candy?.run?.mons || []).map(mon => mon.src));
                 const fragment = document.createDocumentFragment();
-                const newLoans = hasNewLoans(save, savedPlan);
-                trackReturns(slots, open, attempts, newLoans);
+                trackReturns(slots, open, attempts);
                 const available = mon => !used?.[mon.uid] && !busy.has(mon.uid) &&
                     (mon.loan ? sameLoan(save, mon.loan, day) : roster.get(mon.uid) === mon.id);
                 if (savedPlan.loans) {
                     const info = {...savedPlan.loans, rows: savedPlan.loans.rows.map(row => {
                         if (used?.[row.uid] || (save.fl?.day === day && save.fl.used?.[row.uid]))
                             return {...row, used: true, reason: '今日已用'};
-                        return !row.reason && !sameLoan(save, row, day) ? {...row, reason: '请重新模拟'} : row;
+                        return !row.reason && !sameLoan(save, row, day) ? {...row, reason: '当前不可借'} : row;
                     })};
                     const state = element('div');
                     showLoans(state, info, true);
@@ -4482,9 +4469,7 @@
                 dayPlan(available, attempts, occupied, size, fragment, changed || newHoles);
                 savedPlan.picked ??= [];
                 const first = pickedRows()[0];
-                if (newLoans && attempts.remaining && open.size) {
-                    fragment.append(element('p', '好友名单已更新，将重新模拟，确认后再派遣。', 'notice'));
-                } else if (attempts.remaining && (changed || newHoles)) {
+                if (attempts.remaining && (changed || newHoles)) {
                     fragment.append(element('p', focus ? '队员已变化，请重新点该坑的「单独模拟」。' :
                         replanTimer ? '已收齐队伍，即将按新洞窟续算。' : '主题或队员已变，点「模拟本波」按当前洞窟续排。', 'notice'));
                 } else if (!attempts.remaining) {
@@ -4568,7 +4553,6 @@
             await ensureFriends();
             if (running || !current || current !== savedPlan || view.hidden || document.hidden) return;
             refreshPlan(true);
-            if (savedPlan === current && hasNewLoans(readSave(), current)) return previewNewLoans();
             if (!savedPlan || savedPlan !== current || rows.some(row => !readyRows.includes(row))) {
                 status.hidden = false;
                 status.textContent = '可派遣队伍已变化，请核对最新列表。';
@@ -4579,7 +4563,7 @@
 
         sendWave.addEventListener('click', () => sendSaved(pickedRows()));
         button.addEventListener('click', () => start());
-        async function start(saved, focus) {
+        async function start(saved, focus, previousPool) {
             clearTimeout(replanTimer);
             replanTimer = null;
             if (running) {
@@ -4641,9 +4625,13 @@
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
                 const initial = JSON.parse(raw);
-                const friends = loanSnapshot(initial);
+                const latest = loanSnapshot(initial);
+                const friends = previousPool && latest ? latest.filter(card => {
+                    const old = previousPool.get('f:' + card.from + ':' + card.u);
+                    return old && old.since === card.since && old.id === card.id;
+                }) : latest;
                 const day = dayKey();
-                run.identity = {owner: encounterSeed(initial), day, build, focus, priority: priority.value, offerKeys: offerKeys(initial, friends, day),
+                run.identity = {owner: encounterSeed(initial), day, build, focus, priority: priority.value,
                     occupied: initial.under?.slots?.map(slot => slot.bay) || []};
                 const now = undergroundNow();
                 const {signal} = run.controller;
@@ -4687,7 +4675,6 @@
                     else {
                         const {best, results, unknown, available} = data;
                         remember(run, data.plan, data.numbers, data);
-                        if (!status.hidden) status.textContent = '已按最新好友名单重新模拟。请核对队伍后再派遣。';
                         if (focus) {
                             finish(run);
                             return;
