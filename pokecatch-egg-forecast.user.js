@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.65
+// @version      1.3.66
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.66', '仅在手动点击模拟、配队或派遣时按游戏冷却刷新好友名单。地下通道自动续算和精英配队自动重试只使用已收到的名单。派遣前仍核对原队。'],
         ['1.3.65', '地下通道单坑和整波模拟保留当前结果，好友刷新、友谊涨分或新增借员不再触发重算。手动模拟才纳入新借员，派遣前核对原队，失效队伍不会出发。'],
         ['1.3.64', '适配游戏 84d26a2ecc 的孵蛋预测（含本地和服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。更新世界交换预测对成交、退回和神秘异色目标重选规则的读取方式。'],
         ['1.3.63', '适配游戏 a209244c0e 的孵蛋预测（含本地和服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测与地下通道召回。更新多主题配队的战斗计时器和中文资源，修复旧方案和部分预览按错误图鉴号查找圣诞皮卡丘的问题。适配世界交换的成交、退回和神秘异色目标重选。'],
@@ -2405,8 +2406,8 @@
         finally { clearTimeout(timer); }
     }
 
-    // Use the game's own Refresh button. It owns both authentication and the
-    // five-minute cooldown. Never repeat requests or synthesize an RPC.
+    // Only manual actions may use the game's Refresh button. Automatic previews
+    // and retries use loanSnapshot, even when the five-minute cooldown has ended.
     let refreshFriendsJob;
     let lastListRead = 0;
     let listRequests = 0;
@@ -2503,7 +2504,7 @@
         container.replaceChildren();
         if (!info) return;
         if (!info.loaded) {
-            container.append(element('p', '暂未读取好友名单。' + (lastRefreshFailed ? '自动刷新未成功。' : '') +
+            container.append(element('p', '暂未读取好友名单。' + (lastRefreshFailed ? '刷新未成功。' : '') +
                 '当前仅用自有成员，可稍后重试。', 'muted'));
             return;
         }
@@ -3752,14 +3753,15 @@
         }
         apply.addEventListener('click', async () => {
             if (active) return;
-            if (recommendation) {
+            const checkedLoans = !!recommendation;
+            if (checkedLoans) {
                 output.textContent = '正在核对好友名单…';
                 await ensureFriends();
             }
             if (active || !view.isConnected || (inline && openElitePicker !== inline)) return;
             if (!fresh(recommendation)) {
                 const target = inlineTarget || targets[select.selectedIndex];
-                if (target) start(target, true);
+                if (target) start(target, {autoEquip: true, refreshLoans: !checkedLoans});
                 else output.textContent = '推荐已过期，请重新模拟。';
                 return;
             }
@@ -3823,7 +3825,7 @@
             output.append(element('p', best.wins ? '推荐出场顺序' : '最接近通关的出场顺序'), list,
                 element('p', `共初筛 ${tested} 套，按决选胜场优先推荐，另用 80 场验证。模拟结果仅供参考。`, 'muted'));
         }
-        async function start(target, autoEquip = false, retried = false) {
+        async function start(target, {autoEquip = false, retried = false, refreshLoans = false} = {}) {
             const job = {controller: new AbortController()};
             active = job;
             runningPreviews.add(job);
@@ -3871,7 +3873,7 @@
                     const script = `${simulationName}\n${loanRoster}\nonmessage=async({data})=>{try{postMessage(await (${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
                     cached = {script, names};
                 }
-                if (target) {
+                if (target && refreshLoans) {
                     output.textContent = '正在读取好友借用名单…';
                     await ensureFriends();
                 }
@@ -3897,7 +3899,7 @@
                             recommendation = {id: target.id, tier: target.tier, region: target.region, loanKey, at: Date.now(), data, original: data};
                             if (!currentLoans(recommendation)) {
                                 finish();
-                                if (!retried) return start(target, autoEquip, true);
+                                if (!retried) return start(target, {autoEquip, retried: true});
                                 output.textContent = '好友名单连续变化，请重新模拟。';
                                 return;
                             }
@@ -3923,7 +3925,7 @@
             if (active) {
                 finish();
                 output.textContent = '已停止模拟。';
-            } else start(inlineTarget || targets[select.selectedIndex]);
+            } else start(inlineTarget || targets[select.selectedIndex], {refreshLoans: true});
         });
         return () => { if (active) finish(); };
     }
@@ -4326,7 +4328,7 @@
                     // wait until the player explicitly requests a fresh simulation.
                     if (previous.waiting && !save.under?.slots?.length) {
                         const pool = new Map((previous.loans?.rows || []).filter(row => !row.reason).map(row => [row.uid, row]));
-                        start(undefined, undefined, pool);
+                        start({previousPool: pool});
                     }
                 } catch { /* Wait for the next valid save. */ }
             }, 1200);
@@ -4404,7 +4406,7 @@
                         simulate.dataset.simBay = String(bay);
                         simulate.setAttribute('aria-label', '单独模拟 ' + (bay + 1) + ' 号坑 · ' + name);
                         simulate.addEventListener('click', () => {
-                            if (!running) start(undefined, {bay, theme: key});
+                            if (!running) start({focus: {bay, theme: key}, refreshLoans: true});
                         });
                         cell.append(simulate);
                     }
@@ -4558,12 +4560,12 @@
                 status.textContent = '可派遣队伍已变化，请核对最新列表。';
                 return;
             }
-            start({plan: rows, identity: current});
+            start({saved: {plan: rows, identity: current}});
         }
 
         sendWave.addEventListener('click', () => sendSaved(pickedRows()));
-        button.addEventListener('click', () => start());
-        async function start(saved, focus, previousPool) {
+        button.addEventListener('click', () => start({refreshLoans: true}));
+        async function start({saved, focus, previousPool, refreshLoans = false}) {
             clearTimeout(replanTimer);
             replanTimer = null;
             if (running) {
@@ -4619,8 +4621,10 @@
                 if (problem) throw Error(problem);
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (!native) throw Error('此游戏构建的配队模拟尚未核对。');
-                output.textContent = '正在读取好友借用名单…';
-                await ensureFriends();
+                if (refreshLoans) {
+                    output.textContent = '正在读取好友借用名单…';
+                    await ensureFriends();
+                }
                 if (running !== run) return;
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
