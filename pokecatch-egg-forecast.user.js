@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.73
+// @version      1.3.74
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.74', '修复 Chrome 和 Edge 限制计算线程时无法预测世界交换的问题，支持本机计算挂牌、心愿单、手续费、成交及退回时间。改进地下通道本地模拟的出招、命中、异常状态、守卫、换人顺序与好友异色加成。模拟结果仍需手动确认派遣。'],
         ['1.3.73', '修复手机 Edge 地下通道模拟因计算线程被浏览器拦截而停止的问题。辅助线程失败时自动单线程重试，线程不可用时改用本地兼容估算并明确标注。保留单坑、整波、好友借用、收益和省时模式，派遣仍需手动确认。'],
         ['1.3.72', '适配游戏 c66a5bfb29 的孵蛋预测（含本地与服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。世界交换预测同步部分未收集异色报价的保留概率（从 5% 调至 15%），适配成交、退回和神秘异色目标重选。同步核验精英配队、地区图鉴、定向路闪、超级石和推币机预测。'],
         ['1.3.71', '插件主页改为三组功能，进入功能后单独显示，顶部可返回或收起。挂机刷新移到设置。地下通道分为配队派遣、队伍进度、晶洞预测，坑位和阵容合并显示，底部固定已选队数、预计收益和派遣按钮。'],
@@ -2382,10 +2383,10 @@
                         if (f?.status !== 'accepted' || !f.uid || !Array.isArray(f.lend)) continue;
                         for (const mon of f.lend) {
                             if (!mon?.u || !Number.isInteger(mon.id)) continue;
-                            const {u, id, shiny, level, rank, taste} = mon;
+                            const {u, id, shiny, level, rank, taste, sb} = mon;
                             cards.push({from: f.uid, name: String(f.name || '好友').split('#')[0], since: f.since,
                                 pts: +f.pts || 0, incoming: Array.isArray(f.fpIn) && f.fpIn[1] === f.since ? +f.fpIn[0] || 0 : 0,
-                                u, id, shiny: !!shiny, level, rank, taste});
+                                u, id, shiny: !!shiny, level, rank, taste, sb: Number.isFinite(sb) && sb >= 0 ? sb : undefined});
                         }
                     }
                     const cloudOwner = (sync || method === 'cloud_load') && trainerKey(data.save?.data ?? data.save);
@@ -2525,7 +2526,7 @@
         if (!card || card.since !== info.since || (save.under?.day === day && save.under.used?.[info.uid]) ||
             save.under?.slots?.some(slot => slot.team?.includes(info.uid) || slot.mons?.some(m => m.uid === info.uid))) return false;
         return card.id === info.id && card.level === info.level && card.shiny === info.shiny &&
-            (card.rank || 0) === info.rank && loanTasteKey(card.taste) === loanTasteKey(JSON.parse(info.taste ?? 'null'));
+            (card.rank || 0) === info.rank && card.sb === info.sb && loanTasteKey(card.taste) === loanTasteKey(JSON.parse(info.taste ?? 'null'));
     }
 
     function showLoans(container, info, underground = false) {
@@ -2577,6 +2578,7 @@
             const mon = {id, uid, level: Math.max(1, Math.min(config.MAX_LEVEL, card.level | 0)), xp: 0,
                 shiny: !!card.shiny, lent: {from, name: source, u}, friendBonus: bonus};
             if (zone?.daily && level) mon.statMult = config.FRIENDS.BONUS?.[level - 1] || 1;
+            if (mon.shiny && card.sb >= 0) mon.sb = Math.min(card.sb | 0, Math.round(config.SHINY_DEX.MAX * 100));
             if (card.rank >= 1 && card.rank <= 5) mon.rank = card.rank | 0;
             if (card.taste && runtime.TASTES?.valid(card.taste)) mon.taste = card.taste;
             const spent = !!used?.[uid] || !!(save.under?.day === today && save.under.used?.[uid]);
@@ -2585,7 +2587,7 @@
                 mon.level !== 100 ? '未满 100 级' : !under && !mon.shiny ? '非闪光' :
                 !zone?.daily && game.can(mon, under ? 'region' : 'zone', under ? 'sinnoh' : zone.id) ? '地区限制' : '';
             const row = {uid, id, source, since, points: total, used: spent, bonus, reason, name: simulationName(runtime, names, id),
-                level: mon.level, shiny: mon.shiny, rank: mon.rank || 0, taste: JSON.stringify(card.taste ?? null)};
+                level: mon.level, shiny: mon.shiny, rank: mon.rank || 0, sb: card.sb, taste: JSON.stringify(card.taste ?? null)};
             rows.push(row);
             byUid.set(uid, mon);
             if (!reason) mons.push(mon);
@@ -3180,7 +3182,7 @@
 
     // Parse only data literals from a previously verified game bundle, never executable source.
     function undergroundPortableData(bundle, save, now) {
-        const invalid = () => { throw Error('无法识别此构建的地下通道数据，请更新插件。'); };
+        const invalid = () => { throw Error('无法识别当前游戏的基础数据，请更新插件。'); };
         const token = /"(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*|![01]|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/iy;
         let cursor;
         function atom() {
@@ -3244,6 +3246,7 @@
         const keys = 'MAX_LEVEL SHINY_STAT_BONUS SHINY_DEX SIGNATURE_POWER MOVE_POWER_OVERRIDES MOVE_BLACKLIST ' +
             'MULTI_HIT MULTI_HIT_ODDS ACC_CURVE TEAM_APART TASTES TYPE_EFF_MAX TYPE_EFF_MIN ENEMY_DAMAGE UNDERGROUND ' +
             'HP_LEVEL_MAX HP_LEVEL_SCALE HP_BOOST LEVEL_GAP CRIT_CHANCE CRIT_MULT DRAIN MAX_ROUNDS ' +
+            'STATUS_FX STATUS_RESIST THAW_CHANCE FULL_PARA_CHANCE CONFUSION_SELF_HIT STATUS_MOVE_CHANCE STALL_ROUNDS ' +
             'EXP_CANDIES ONLINE_TRADE FRIENDS MOVE_LEVELS MOVE_FLOOR_FROM MOVE_RECHARGE MOVE_GAP_MAX MOVE_STEP';
         for (const key of keys.split(' ')) config[key] = field(',' + key + ':', configStart);
         config.WORLDBOSS = {UNLOCK: field('UNLOCK:', after('WORLDBOSS:{', configStart))};
@@ -3344,9 +3347,18 @@
         const inheritLast = new Set(field('new Set(', cursor));
         const banned = field('=', cursor), presets = field('=', cursor);
         const parents = {};
-        for (const [id, rows] of Object.entries(evolutions)) for (const {to} of rows) parents[to] ??= +id;
+        const evolvesAt = {};
+        for (const [id, rows] of Object.entries(evolutions)) for (const {to, level} of rows) {
+            if (parents[to]) continue;
+            parents[to] = +id;
+            if (level > 1) evolvesAt[to] = level;
+        }
         for (const [id, rows] of Object.entries(family)) for (const to of rows) parents[to] ??= +id;
         const familyRoot = id => parents[id] ? familyRoot(parents[id]) : id;
+        function acquiredAt(id) {
+            if (!parents[id] && !forms.isMega(id)) id = forms.baseOf(id);
+            return evolvesAt[id] || (parents[id] ? Math.max(20, 10 + acquiredAt(parents[id])) : 0);
+        }
         const users = {};
         for (const mon of Object.values(dex)) {
             const root = familyRoot(forms.baseOf(mon.id));
@@ -3370,17 +3382,72 @@
             }
             const score = k => power(k) * (moves[k].cat === 'phys' ? mon.stats.atk : mon.stats.spa);
             const normal = k => power(k) > 0 && !config.MOVE_BLACKLIST.includes(k) && config.MOVE_POWER_OVERRIDES[k] == null;
-            const best = {};
-            for (const pair of learn) if (pair[0] && power(pair[1]) >= config.MOVE_FLOOR_FROM)
-                pair[0] = Math.max(pair[0], config.MOVE_LEVELS.find(([p]) => p >= power(pair[1]))[1]);
-            const sorted = learn.filter(([lv,k]) => lv && normal(k)).sort((a,b) => a[0] - b[0] || score(a[1]) - score(b[1]));
-            const removed = new Set();
-            for (const pair of sorted) {
-                const k = pair[1], type = moves[k].type;
-                if (score(k) <= (best[type] || 0) && users[k].size > 1 && !keep[id]?.includes(k)) removed.add(pair);
-                best[type] = Math.max(best[type] || 0, score(k));
+            const schedule = learn.filter(([, k]) => !config.MOVE_RECHARGE.includes(k)).map(([level,k,source]) => ({
+                level, k, source, original:level, sort:score(k), attack:power(k)>0, min:power(k) < config.MOVE_FLOOR_FROM ?
+                    0 : config.MOVE_LEVELS.find(([limit]) => limit >= power(k))[1],
+            }));
+            const groups = new Map();
+            const byPower = (a,b) => a.sort-b.sort || a.level-b.level;
+            const byLevel = (a,b) => a.level-b.level || a.sort-b.sort;
+            for (const row of schedule) {
+                if (row.level) row.level = Math.max(row.level,row.min);
+                if (!normal(row.k)) continue;
+                const type = moves[row.k].type;
+                if (!groups.has(type)) groups.set(type,[]);
+                groups.get(type).push(row);
             }
-            mon.learnAll = learn.filter(row => !removed.has(row) && !config.MOVE_RECHARGE.includes(row[1]));
+            // Each damage type has its own progression. Insert level-zero evolution moves
+            // between their two neighbours and avoid repeating weaker, widely shared moves.
+            for (const group of groups.values()) {
+                let peak = 0;
+                const ladder = [];
+                for (const row of group.filter(r=>r.level).sort(byLevel)) {
+                    if (row.sort <= peak && users[row.k].size > 1 && !keep[id]?.includes(row.k)) row.skip = true;
+                    else { peak = Math.max(peak,row.sort); ladder.push(row); }
+                }
+                const slots = ladder.map(r=>[r.level,r.original]);
+                ladder.sort(byPower).forEach((r,i)=>[r.level,r.original]=slots[i]);
+                for (const row of group.filter(r=>!r.original).sort(byPower)) {
+                    const i = ladder.filter(r => r.sort <= row.sort).length;
+                    const before = ladder[i-1]?.level, after = ladder[i]?.level;
+                    row.level = before == null ? (after == null ? acquiredAt(row.source) : Math.max(1,after-5)) :
+                        after == null ? Math.min(100,before+5) : Math.round((before+after)/2);
+                    ladder.splice(i,0,row);
+                }
+            }
+            const retained = schedule.filter(r=>!r.skip);
+            for (const r of retained) r.level = Math.max(r.min,r.level || acquiredAt(r.source));
+            const useful = retained.filter(r=>!config.MOVE_BLACKLIST.includes(r.k) && (r.attack || status[r.k]));
+            const active = useful.filter(r=>r.attack).sort((a,b)=>a.level-b.level || a.original-b.original || a.sort-b.sort);
+            let previous = 0;
+            for (const row of active) {
+                if (previous) row.level = Math.min(row.level,previous+config.MOVE_GAP_MAX);
+                previous=row.level;
+            }
+            for (const group of groups.values()) {
+                const rows=group.filter(r=>!r.skip);
+                const slots=rows.map(r=>r.level).sort((a,b)=>a-b);
+                rows.sort(byPower).forEach((row,i)=>row.level=slots[i]);
+            }
+            useful.sort((a,b)=>a.level-b.level || Number(b.attack)-Number(a.attack) || a.sort-b.sort);
+            // Deterministic spacing, compressed on large movepools to fit within level 100.
+            const [minStep,maxStep] = config.MOVE_STEP;
+            const levels = [];
+            for (let spacing=minStep+1; spacing>=1; spacing--) {
+                for (let i=0; i<useful.length; i++) {
+                    const gap = spacing>minStep ? minStep+((Math.imul(id*64+i,0x9e3779b1)>>>16)%(maxStep-minStep+1)) : spacing;
+                    levels[i]=i ? Math.max(useful[i].level,levels[i-1]+gap) : useful[i].level;
+                }
+                if (levels.at(-1)<=config.MAX_LEVEL) break;
+            }
+            previous=0;
+            useful.forEach((row,i)=>{
+                row.level=levels[i];
+                if (!row.attack) return;
+                if (previous) row.level = Math.min(row.level,Math.max(previous+config.MOVE_GAP_MAX,useful[i-1].level+minStep));
+                previous=row.level;
+            });
+            mon.learnAll = retained.map(r=>[r.level,r.k,r.source]);
             if (inheritLast.has(id)) for (const row of dex[parents[id]]?.learnAll || []) {
                 if (!mon.learnAll.some(pair => pair[1] === row[1])) mon.learnAll.push(row.slice());
             }
@@ -3405,7 +3472,7 @@
             guards[theme.key] = native.length ? native : common;
             wild[theme.key] = common.length ? common : native;
         }
-        return {dex, moves, types, forms, config, story, evolutions, guards, wild, items:ug.LOOT.ITEMS, status, regionDone, regionOfDex};
+        return {readAt:at, family, dex, moves, types, forms, config, story, evolutions, guards, wild, items:ug.LOOT.ITEMS, status, regionDone, regionOfDex};
     }
 
     // The compatibility calculator consumes numeric tables from the verified build.
@@ -3422,11 +3489,13 @@
             if (Array.isArray(row) ? row[3] : row?.shiny) shiny.add(Number(key));
         }
         for (const row of forms.LIST) if (shiny.has(row.id)) shiny.add(row.base);
+        if ([...shiny].some(id=>id>=20101 && id<=20127)) shiny.add(201);
         const regionBoost = new Map();
         const shinyStat = mon => {
             if (!mon.shiny) return 0;
             const settings = config.SHINY_DEX;
-            if (!settings?.ON || !owned.has(mon.uid)) {
+            // Preview battles copy the whole team into a temporary party, including loans.
+            if (!settings?.ON || !(mon.underTeam || owned.has(mon.uid) || (mon.src && owned.has(mon.src)))) {
                 return mon.sb >= 0 ? mon.sb / 100 : config.SHINY_STAT_BONUS || 0;
             }
             const region = data.regionOfDex(forms.isMega(mon.id) ? forms.baseOf(mon.id) : mon.id);
@@ -3451,38 +3520,45 @@
         };
         const blocked = new Set(config.MOVE_BLACKLIST || []);
         const [low, high, minAcc] = config.ACC_CURVE;
+        const accuracy = (power,move) => power > 0 ?
+            100 - (100 - minAcc) * Math.max(0, Math.min(1, (power - low) / (high - low))) : move.acc || 100;
+        const struggle = {key:'struggle', type:'normal', special:false, power:50, minPower:50,
+            typeless:true, acc:accuracy(50,moves.struggle)};
         const levelMoves = new Map();
         const moveSet = (mon, entry) => {
             const key = [mon.id, mon.level, (mon.ban || []).join(','), Boolean(mon.learn)].join(':');
             if (levelMoves.has(key)) return levelMoves.get(key);
             const all = [];
+            let last;
             for (const [level, name] of entry.learnAll || entry.learn || []) {
                 const move = moves[name];
-                if (!move || level > mon.level || blocked.has(name)) continue;
+                if (!move || level > mon.level) continue;
                 const hits = config.MULTI_HIT?.[name];
                 let power = move.power || 0;
                 if (Array.isArray(hits)) power = hits.reduce((sum, v) => sum + v, 0);
                 else if (hits === '2-5') power *= config.MULTI_HIT_ODDS.reduce((sum, p, i) => sum + p * (i + 2), 0);
                 else if (typeof hits === 'number') power *= hits;
                 power = (!mon.learn ? config.SIGNATURE_POWER?.[name] : null) ?? config.MOVE_POWER_OVERRIDES?.[name] ?? power;
-                if (!(power > 0)) continue;
-                const acc = 100 - (100 - minAcc) * Math.max(0, Math.min(1, (power - low) / (high - low)));
-                all.push({key: name, type: move.type, special: move.cat !== 'phys', power, acc});
+                const acc = accuracy(power,move);
+                const minPower = hits === '2-5' ? 2 * move.power : power;
+                last = {key: name, type: move.type, special: move.cat !== 'phys', power, acc, minPower};
+                if (power > 0 && !blocked.has(name)) all.push(last);
             }
             const allowed = mon.ban?.length ? all.filter(move => !mon.ban.includes(move.key)) : all;
             const rows = allowed.length ? allowed : all;
-            if (!rows.length) rows.push({key: 'struggle', type: 'normal', power: 50, special: false, acc: 100});
+            if (!rows.length) rows.push(last ? {...last,power:0,minPower:0} : {...struggle,typeless:false});
             levelMoves.set(key, rows);
             return rows;
         };
         const cache = new Map();
         function base(mon) {
-            const key = mon.uid || mon.id + ':' + mon.level + ':' + (mon.rank || 0);
+            const key = [mon.uid,mon.src,mon.underTeam,mon.id,mon.level,mon.rank||0,mon.statMult||1,mon.shiny,mon.sb,mon.ban,
+                !!mon.learn,mon.taste && JSON.stringify(mon.taste)].join(':');
             if (cache.has(key)) return cache.get(key);
             const entry = dex[mon.id];
             if (!entry?.stats) throw Error('缺少编号 ' + mon.id + ' 的能力数据。');
             const level = mon.level;
-            const multiplier = (1 + shinyStat(mon)) * ug.RANK_STAT ** ranks(mon);
+            const multiplier = (1 + shinyStat(mon)) * (mon.statMult || 1) * ug.RANK_STAT ** ranks(mon);
             const stat = name => {
                 const raw = Math.floor(2 * entry.stats[name] * level / 100);
                 if (name === 'hp') return Math.floor((raw + level + 10) * multiplier);
@@ -3504,6 +3580,7 @@
             const enemy = foe && (foe.types ? foe : base(foe));
             let score = -1, move;
             for (const option of own.options) {
+                if (!option.power) continue;
                 const category = option.special ? 'spa' : 'atk';
                 const stab = own.types.includes(option.type) ? 1.5 : 1;
                 let hit = entry.stats[category] * option.power;
@@ -3512,23 +3589,179 @@
                     hit = ((2 * mon.level / 5 + 2) * option.power * own[category] / defense / 50 + 2) *
                         matchup(option.type, enemy.types);
                 }
-                const expected = hit * stab * option.acc / 100;
+                const expected = hit * (stab * option.acc / 100);
                 if (expected > score) { score = expected; move = option; }
             }
-            return {...own, move, score};
+            if (!move) return {...own, move:own.options[0], score:0};
+            return {...own, move:enemy && !score ? struggle : move, score};
         }
-        function counterParts(mon, opponent) {
-            const ours = stats(mon, opponent);
-            const reply = stats(opponent, mon);
-            const hp = Math.floor(ours.hp * 2.75);
-            return {value: ours.score * hp / Math.max(1, hp / 10, reply.score)};
+        function counterParts(mon, opponent, cap=opponent.level) {
+            const attacker = cap < mon.level ? {...mon,level:cap} : mon;
+            const score = (user,foe) => {
+                const unit = user.id===132 && foe.id!==132 ? {...user,id:foe.id} : user;
+                return stats(unit,foe).score * config.LEVEL_GAP ** (unit.level-foe.level);
+            };
+            const hpScale=Math.min(config.HP_LEVEL_MAX,1+config.HP_LEVEL_SCALE*attacker.level/100);
+            const hp = Math.floor(base(attacker).hp * hpScale * config.HP_BOOST * (attacker.hpMult || 1));
+            return {value:score(attacker,opponent)*hp/Math.max(1,hp/10,score(opponent,attacker)),dot:0,para:0};
         }
         return {stats, matchup, counterParts, ranks};
     }
 
-    // Independent, turn-based estimate for the no-Worker path. Each preview
-    // uses the same plan seeds as a normal run. Damage and status effects
-    // are approximated and never applied to the player's actual monsters.
+    // In-memory combatants only. Decisions are cached for each direction of a duel.
+    function undergroundHitModel(data) {
+        const {config, dex, moves, types, status} = data;
+        const immune = {poison: ['poison', 'steel'], burn: ['fire'], paralysis: ['electric'], freeze: ['ice']};
+        const highCap = new Set(['nuzzle', 'spore', 'dynamic-punch', 'zap-cannon', 'sacred-fire', 'inferno']);
+        const control = config.STATUS_RESIST || {ON: ['freeze', 'sleep', 'paralysis'], STEP: .6, FLOOR: .25};
+        const fx = config.STATUS_FX;
+        const choices = new WeakMap();
+        const speed = unit => unit.info.spe * (unit.status === 'paralysis' ? .25 : 1);
+        const canReceive = (unit, effect) => effect === 'confusion' ? !unit.confused :
+            !unit.status && !immune[effect]?.some(t => unit.info.types.includes(t));
+        function apply(unit, effect, percent, random) {
+            if (effect === 'tri') effect = ['burn', 'paralysis', 'freeze'][Math.floor(3 * random())];
+            const limited = control.ON.includes(effect);
+            const rate = limited ? Math.max(control.FLOOR, control.STEP ** (unit.resist || 0)) : 1;
+            if (random() * 100 >= percent * rate || !canReceive(unit, effect)) return false;
+            if (limited) unit.resist = (unit.resist || 0) + 1;
+            if (effect === 'confusion') unit.confused = 2 + Math.floor(4 * random());
+            else {
+                unit.status = effect;
+                if (effect === 'sleep') unit.turns = 1 + Math.floor(3 * random());
+                else if (effect === 'paralysis') unit.turns = fx?.PARA_TURNS ?? 3;
+                else unit.turns = fx?.DOT_TURNS ?? 5;
+            }
+            return true;
+        }
+        const unitPower = (from, to, physical) => (.4 * from.level + 2) *
+            (physical ? from.atk / to.def : from.spa / to.spd) / 50;
+        function build(from, to, move) {
+            const gap = config.LEVEL_GAP ** (from.level - to.level);
+            const scale = [unitPower(from, to, true), unitPower(from, to, false)];
+            const versus = type => to.types.reduce((x, t) => x * (types[type]?.[t] ?? 1), 1);
+            const actions = [], utility = [];
+            const source = from.options || [{...move, power: move.basePower, acc: move.accuracy * 100}];
+            for (const slot of source) {
+                if (!slot.power) continue;
+                const factor = Math.max(config.TYPE_EFF_MIN, Math.min(config.TYPE_EFF_MAX, versus(slot.type)));
+                if (!factor) continue;
+                const kind = Number(slot.special);
+                const type = (from.types.includes(slot.type) ? 1.5 : 1) * factor;
+                const group = config.MULTI_HIT[slot.key];
+                const each = moves[slot.key]?.power || slot.power;
+                const minimum = slot.minPower ?? (group === '2-5' ? 2 * each : slot.power);
+                const effect = status[slot.key];
+                const chance = effect ? Math.min(effect[1], highCap.has(slot.key) ? 75 : 30) : 0;
+                actions.push({kind, type: slot.type, power: slot.power, chance, effect: effect?.[0],
+                    coeff: scale[kind], factor: type * gap, acc: slot.acc / 100, minimum, each, group,
+                    drain: config.DRAIN?.[slot.key] || 0});
+            }
+            if (!actions.length && source.some(slot => slot.power)) {
+                const [low, high, floor] = config.ACC_CURVE;
+                const acc = 1 - (1 - floor / 100) * Math.max(0, Math.min(1, (50 - low) / (high - low)));
+                actions.push({kind: 0, type: '', power: 50, coeff: scale[0], factor: gap,
+                    acc, minimum: 50, typeless: true});
+            }
+            const entry = dex[from.id ?? from.mon.id];
+            for (const [lv, key] of entry.learnAll || entry.learn) {
+                if (lv > from.level || !status[key] || from.mon.ban?.includes(key)) continue;
+                const option = moves[key];
+                if (!option || option.power || !versus(option.type)) continue;
+                utility.push([status[key][0], Math.min(75, option.acc || status[key][1])]);
+            }
+            return {actions, utility: utility.reverse()};
+        }
+        const adjust = (base, power) => power === 1 ? base : Math.max(1, Math.round(base * power));
+        function attack(user, target, move, random, power) {
+            // Both sides choose a target even when only one combatant remains.
+            random();
+            let pair = choices.get(move);
+            if (!pair) {
+                pair = build(user.info, target.info, move);
+                choices.set(move, pair);
+            }
+            const phys = (user.status === 'burn' ? .75 : 1) / (target.status === 'sleep' ? .75 : 1);
+            const spec = (user.status === 'poison' ? .75 : 1) / (target.status === 'freeze' ? .75 : 1);
+            let best, guaranteed, top = -1;
+            for (const action of pair.actions) {
+                const ratio = action.coeff * (action.kind ? spec : phys);
+                const low = Math.max(1, Math.floor((ratio * action.minimum + 2) * action.factor * .85));
+                if (!action.typeless && adjust(low, power) >= target.health &&
+                    (!guaranteed || action.acc > guaranteed.acc ||
+                    (action.acc === guaranteed.acc && action.power > guaranteed.power))) guaranteed = action;
+                const score = (ratio * action.power + 2) * action.factor * action.acc;
+                if (score > top) { best = action; top = score; }
+            }
+            const picked = guaranteed || best;
+            if (!guaranteed) for (const [effect, chance] of pair.utility) {
+                if (!canReceive(target, effect)) continue;
+                if (random() < (config.STATUS_MOVE_CHANCE ?? .3) || picked?.typeless)
+                    return apply(target, effect, chance, random);
+                break;
+            }
+            if (!picked) return false;
+            if (user.missed) user.missed = false;
+            else if (random() > picked.acc) { user.missed = true; return false; }
+            const ratio = picked.coeff * (picked.kind ? spec : phys);
+            const parts = picked.group;
+            let count = 1;
+            if (parts === '2-5') {
+                count = 2;
+                let draw = random();
+                for (const weight of config.MULTI_HIT_ODDS) {
+                    draw -= weight;
+                    if (draw <= 0) break;
+                    count++;
+                }
+            } else if (parts) count = Array.isArray(parts) ? parts.length : parts;
+            for (let i = 0; i < count; i++) {
+                const strength = !parts ? picked.power : Array.isArray(parts) ? parts[i] : picked.each;
+                const critical = random() < config.CRIT_CHANCE ? config.CRIT_MULT : 1;
+                const damage = (ratio * strength + 2) * picked.factor * critical * (.85 + .15 * random());
+                target.health = Math.max(0, target.health - adjust(Math.max(1, Math.floor(damage)), power));
+            }
+            if (picked.drain)
+                user.health = Math.min(user.info.hp, user.health + Math.ceil(user.info.hp * picked.drain));
+            if (target.health > 0) {
+                if (target.status === 'freeze' && picked.type === 'fire') target.status = '';
+                if (picked.effect) apply(target, picked.effect, picked.chance, random);
+            }
+            return true;
+        }
+        function hit(user, target, move, random, power, reserve = false) {
+            if (user.status === 'sleep') {
+                if (user.turns > 0) { user.turns--; return false; }
+                user.status = '';
+            } else if (user.status === 'freeze') {
+                if (random() >= (config.THAW_CHANCE ?? .2)) return false;
+                user.status = '';
+            }
+            const paralyzed = user.status === 'paralysis';
+            if (paralyzed) user.turns--;
+            let changed = false;
+            if (!paralyzed || random() >= (config.FULL_PARA_CHANCE ?? .25)) {
+                if (user.confused && --user.confused && random() < (config.CONFUSION_SELF_HIT ?? .33)) {
+                    user.health = Math.max(0, user.health - Math.floor(unitPower(user.info, user.info, true) * 40 + 2));
+                    changed = true;
+                } else changed = attack(user, target, move, random, power);
+            }
+            if ((target.health > 0 || reserve) && user.health > 0) {
+                const hurt = user.status === 'burn' || user.status === 'poison';
+                if (hurt) {
+                    user.health = Math.max(0, user.health - Math.max(1, Math.floor(user.info.hp / 8)));
+                    changed = true;
+                }
+                if (hurt) user.turns--;
+                if ((paralyzed || hurt) && user.turns <= 0 && user.health > 0) user.status = '';
+            }
+            return changed;
+        }
+        return {hit, speed};
+    }
+
+    // Play each floor on disposable combatants. Route and fight use separate
+    // random sequences and the same trial labels as the worker.
     function undergroundPortableBattle(data, save, stats, matchup) {
         const {config, guards, wild} = data;
         const rules = config.UNDERGROUND;
@@ -3549,13 +3782,13 @@
             };
         }
 
-        function traits(mon, multiplier = 1) {
+        const {hit, speed} = undergroundHitModel(data);
+        function traits(mon) {
+            if (mon.lent) mon = {...mon, underTeam: true};
             const base = stats(mon);
-            const hpScale = Math.min(config.HP_LEVEL_MAX ?? 2.5, 1 + mon.level / 100 * (config.HP_LEVEL_SCALE ?? 1.5));
-            const hp = Math.floor(Math.floor(base.hp * multiplier) * hpScale * (config.HP_BOOST ?? 1.1));
-            return {mon, hp, id: mon.id, level: mon.level, types: base.types,
-                atk: base.atk * multiplier, def: base.def * multiplier, spa: base.spa * multiplier,
-                spd: base.spd * multiplier, spe: base.spe * multiplier};
+            const hpScale = Math.min(config.HP_LEVEL_MAX, 1 + mon.level / 100 * config.HP_LEVEL_SCALE);
+            return {...base, mon, hp: Math.floor(base.hp * hpScale * config.HP_BOOST),
+                id: mon.id, level: mon.level};
         }
         function foe(id, floor, rank, guard) {
             const level = Math.min(100, Math.round(rules.LV0 + (floor - 1) * rules.STEP));
@@ -3564,7 +3797,7 @@
             let result = enemyCache.get(key);
             if (!result) {
                 const factor = (1 + deep * (ranks?.AFTER || 0)) * (guard ? rules.GUARD_MULT : 1);
-                result = traits({id, level, rank, foe: true}, factor);
+                result = traits({id, level, rank, foe: true, statMult: factor});
                 enemyCache.set(key, result);
             }
             return result;
@@ -3578,25 +3811,14 @@
             const move = stats(user.mon, target).move;
             const special = move.special;
             const ratio = special ? user.spa / target.spd : user.atk / target.def;
-            const affinity = user.types.includes(move.type) ? 1.5 : 1;
-            const type = move.typeless ? 1 : affinity * matchup(move.type, target.types);
-            const gap = (config.LEVEL_GAP ?? 1.06) ** (user.level - target.level);
-            const base = (0.4 * user.level + 2) * (move.power || 0) * ratio / 50 + 2;
-            const damage = move.power ? gap * base * type : 0;
+            const affinity = !move.typeless && user.types.includes(move.type) ? 1.5 : 1;
+            const factor = move.typeless ? 1 : matchup(move.type, target.types);
+            const base = (.4 * user.level + 2) * move.power * ratio / 50 + 2;
+            const damage = move.power ? base * affinity * factor * config.LEVEL_GAP ** (user.level - target.level) : 0;
             const accuracy = (move.acc ?? 100) / 100;
-            const turns = damage > 0 ? Math.max(1, target.hp / Math.max(1, Math.floor(damage * .925) * accuracy)) : 1000;
-            let utility;
-            const learn = data.dex[user.id].learnAll ?? data.dex[user.id].learn;
-            for (let i = learn.length - 1; i >= 0; i--) {
-                const [level, key] = learn[i], effect = data.status?.[key];
-                if (!effect || level > user.level || user.mon.ban?.includes(key)) continue;
-                const option = data.moves[key];
-                if (!option || option.power || !matchup(option.type, target.types)) continue;
-                if (immunity[effect[0]]?.some(type => target.types.includes(type))) continue;
-                utility = [effect[0], Math.min(75, option.acc || effect[1])];
-                break;
-            }
-            return {damage, accuracy, turns, special, utility, effect: data.status?.[move.key], drain: config.DRAIN?.[move.key]};
+            const mean = Math.max(1, Math.floor(damage * .925)) * accuracy;
+            return {key: move.key, type: move.type, basePower: move.power, special, damage, accuracy,
+                turns: damage && mean ? Math.max(1, target.hp / mean) : 1000};
         }
         function pairing(user, target) {
             let result = user.duels.get(target);
@@ -3607,98 +3829,79 @@
             }
             return result;
         }
-        const immunity = {burn: ['fire'], freeze: ['ice'], poison: ['poison', 'steel'], paralysis: ['electric']};
-        function hit(user, target, move, random, power) {
-            const ailment = user.status;
-            if (ailment) {
-                if (--user.turns <= 0) user.status = '';
-                if (ailment === 'sleep' || (ailment === 'paralysis' && random() < .25)) return;
-                if (ailment === 'freeze') {
-                    if (random() > .2) return;
-                    user.status = '';
-                }
-                if (ailment === 'confusion' && random() < .33) {
-                    user.health -= Math.max(1, Math.floor(user.info.hp * .05));
-                    return;
-                }
-            }
-            const useStatus = move.utility && !target.status && move.damage * .85 * power < target.health &&
-                random() < (config.STATUS_MOVE_CHANCE ?? .30);
-            const miss = !useStatus && !user.missed && random() > move.accuracy;
-            user.missed = miss;
-            if (useStatus) {
-                if (random() * 100 < move.utility[1]) {
-                    const status = move.utility[0];
-                    target.status = status;
-                    target.turns = status === 'paralysis' || status === 'confusion' ? 3 : status === 'sleep' ? 1 + Math.floor(random() * 3) : 5;
-                }
-            } else if (!miss && move.damage) {
-                let mult = random() < (config.CRIT_CHANCE ?? 1 / 24) ? config.CRIT_MULT ?? 1.5 : 1;
-                if (ailment === (move.special ? 'poison' : 'burn')) mult *= .75;
-                if (target.status === (move.special ? 'freeze' : 'sleep')) mult /= .75;
-                const damage = Math.floor(move.damage * mult * (.85 + .15 * random()));
-                target.health -= Math.max(1, Math.round(power * damage));
-                if (move.drain) user.health = Math.min(user.info.hp, user.health + Math.ceil(user.info.hp * move.drain));
-                if (move.effect && target.health > 0 && !target.status && random() * 100 < move.effect[1]) {
-                    const status = move.effect[0];
-                    if (!immunity[status]?.some(type => target.info.types.includes(type))) {
-                        target.status = status;
-                        target.turns = status === 'paralysis' ? 3 : status === 'sleep' ? 1 + Math.floor(random() * 3) : 5;
-                    }
-                }
-            }
-            if (target.health > 0 && (ailment === 'burn' || ailment === 'poison')) user.health -= Math.floor(user.info.hp / 8);
-        }
 
         function simulate(team, theme, from, seed) {
             const route = dice(seed, 'plan'), random = dice(seed, 'fight');
             const key = theme.key ?? theme, pool = wild[key], keepers = guards[key];
             if (!pool?.length || !keepers?.length) throw Error('缺少当前坑位的敌人资料。');
-            const party = team.map(fighter);
+            const party = team.map(fighter), teamOrder = party.slice();
             const wall = (rules.WALL_FROM?.[from] ?? rules.WALL_MS) / rules.STEP_MS;
             const power = config.ENEMY_DAMAGE?.trainer ?? .9;
-            let alive = party.length, steps = 0, delay = 0, floors = 0;
-            function heal() {
+            let alive = party.length, steps = 0, delay = 0, floors = from - 1;
+            // Team and road are shuffled even at rest stops. Keeping these
+            // draws separate from plan generation preserves the tie order.
+            function shuffle(order) {
+                for (let i = order.length - 1; i > 0; i--) {
+                    const j = Math.floor(random() * (i + 1));
+                    const temp = order[i];
+                    order[i] = order[j];
+                    order[j] = temp;
+                }
+            }
+            function nextNode() {
                 steps++;
+                shuffle(teamOrder);
+                shuffle(party);
+            }
+            function heal() {
+                nextNode();
                 alive = party.length;
+                for (let i = 0; i < party.length; i++) party[i] = teamOrder[i];
                 for (const ally of party) {
                     ally.health = ally.info.hp;
                     ally.status = '';
+                    ally.turns = ally.confused = 0;
                 }
             }
             function fight(info) {
+                nextNode();
+                random(); // new enemy
                 const enemy = {info, health: info.hp, missed: false, status: '', turns: 0};
-                steps++;
-                for (let round = 0; round < (config.MAX_ROUNDS ?? 200) && alive; ) {
+                for (const unit of party) unit.resist = unit.confused = 0;
+                let round = 0, stale = 0, waiting = false;
+                while (alive && enemy.health > 0) {
                     let ally, duel;
                     for (const unit of party) {
                         if (unit.health <= 0) continue;
                         const pair = pairing(unit.info, info);
-                        if (!duel || pair.score > duel.score || (pair.score === duel.score && random() < .5)) {
+                        if (!duel || pair.score > duel.score) {
                             ally = unit;
                             duel = pair;
                         }
                     }
-                    let stale = 0;
-                    while (ally.health > 0 && enemy.health > 0 && round++ < (config.MAX_ROUNDS ?? 200)) {
-                        const speed = unit => unit.info.spe * (unit.status === 'paralysis' ? .25 : 1);
+                    if (waiting) {
+                        steps++;
+                        if (hit(enemy, ally, duel.inward, random, power, alive > 1)) stale = 0;
+                        waiting = false;
+                    }
+                    while (ally.health > 0 && enemy.health > 0) {
+                        if (++stale > config.STALL_ROUNDS || ++round > config.MAX_ROUNDS) { steps++; return; }
                         const ours = speed(ally), theirs = speed(enemy);
-                        const lead = ours > theirs || (ours === theirs && random() < .5);
-                        const before = ally.health + enemy.health;
+                        const lead = ours > theirs || (ours === theirs && random() >= .5);
                         for (let i = 0; i < 2 && ally.health > 0 && enemy.health > 0; i++) {
                             steps++;
-                            if ((i === 0) === lead) hit(ally, enemy, duel.outward, random, 1);
-                            else hit(enemy, ally, duel.inward, random, power);
+                            const changed = (i === 0) === lead ? hit(ally, enemy, duel.outward, random, 1)
+                                : hit(enemy, ally, duel.inward, random, power, alive > 1);
+                            if (changed) stale = 0;
+                            if (!i && lead && ally.health <= 0) waiting = true;
                         }
-                        stale = before === ally.health + enemy.health ? stale + 1 : 0;
-                        if (stale >= (config.STALL_ROUNDS ?? 8)) return;
                     }
-                    if (ally.health <= 0 && --alive) steps++;
-                    if (enemy.health <= 0) return;
+                    if (ally.health <= 0 && --alive && enemy.health > 0) steps++;
+                    if (enemy.health <= 0) random(); // victory
                 }
             }
             for (let floor = from; floor <= rules.FLOORS && steps < 200000; floor++) {
-                const before = alive;
+                const before = party.reduce((n, unit) => n + (unit.health >= .005 * unit.info.hp ? 1 : 0), 0);
                 const tier = ranks && floor >= ranks.FROM ? (floor - ranks.FROM) / ranks.EVERY : -1;
                 const high = Math.min(rules.RANK_MAX, Math.floor(tier) + 1);
                 const encounter = () => {
@@ -3766,14 +3969,10 @@
         }
         const rules = config.UNDERGROUND;
         const base = id => forms.baseOf(id) ?? id;
-        const regionUnlocked = key => {
-            const area = KALOS_GEODE_REGIONS.find(region => region.key === key);
-            return !!area && save.adv.unlocked >= area.fallbackFrom && (key === 'kanto' || !!save.travel?.to?.includes(key));
-        };
         const own = new Map(save.mons.map(mon => [mon.uid, mon]));
         const runtime = {
             CONFIG: config, FORMS: forms, EVOLUTIONS: data.evolutions || {},
-            STORY: {REGIONS: story.REGIONS, regionUnlocked},
+            STORY: story,
             TASTES: {valid: taste => typeof taste?.h === 'string' && Object.hasOwn(config.TASTES.FLAVORS, taste.h)},
             Mega: {open: () => !!story.REGIONS.find(row => row.key === 'kalos' && !row.wip)},
             Game: {
@@ -3806,7 +4005,7 @@
 
     // A browser may accept the Worker constructor and still reject the Blob URL
     // asynchronously. Only an explicit CSP denial is remembered for this page.
-    let undergroundWorkerBlocked = false;
+    let forecastWorkerBlocked = false;
     function startUndergroundPreview(run, native, bundle, input, receive) {
         const {signal} = run.controller;
         let batch, url, startup;
@@ -3819,7 +4018,7 @@
         function blocked(event) {
             if (event.disposition === 'report' || !['worker-src', 'child-src', 'script-src'].includes(event.effectiveDirective) ||
                 !event.blockedURI?.startsWith('blob')) return;
-            undergroundWorkerBlocked = true;
+            forecastWorkerBlocked = true;
             if (batch && !batch.started) estimate();
         }
         document.addEventListener('securitypolicyviolation', blocked);
@@ -3834,7 +4033,7 @@
             if (signal.aborted || run.identity.approximate) return;
             dispose();
             run.identity.approximate = true;
-            receive({type: 'retry', message: '计算线程不可用，正在切换到本地兼容估算…'});
+            receive({type: 'retry', message: '正在本机逐回合模拟地下通道…'});
             try {
                 await sleep();
                 if (signal.aborted) return;
@@ -3853,12 +4052,12 @@
                 runUndergroundTeamWorker(null, channel, checkpoint, runtime);
                 await channel.onmessage({data: input});
             } catch (error) {
-                if (!signal.aborted) receive({type: 'error', message: '本地兼容估算未完成。' + error.message});
+                if (!signal.aborted) receive({type: 'error', message: '本机模拟未完成。' + error.message});
             }
         }
         function launch(helperCount, retried) {
             if (signal.aborted) return;
-            if (undergroundWorkerBlocked || typeof Worker !== 'function') return estimate();
+            if (forecastWorkerBlocked || typeof Worker !== 'function') return estimate();
             const workers = [];
             batch = workers;
             const current = () => batch === workers && !signal.aborted;
@@ -3866,7 +4065,7 @@
                 event?.preventDefault?.();
                 if (!current()) return;
                 dispose();
-                if (retried || undergroundWorkerBlocked) return estimate();
+                if (retried || forecastWorkerBlocked) return estimate();
                 receive({type: 'retry', message: '计算线程启动失败，正在改用单线程重试…'});
                 // Give the browser a turn to report a worker-src denial.
                 setTimeout(() => launch(0, true), 0);
@@ -4931,7 +5130,7 @@
         wave.hidden = true;
         pricing.append(element('p', '收益优先会比较各洞单独配队的平均等值，先派高于平均的队，至少一队。两种模式都按巴黎午夜重置时间预排，最后一波只需在重置前出发。后续洞窟随机，预排用时可能变化。', 'muted'));
         const scroll = element('div', undefined, 'ug-scroll');
-        const estimated = element('p', '兼容估算 · 浏览器未能启用计算线程，层数、耗时和收益可能与游戏有偏差。', 'notice');
+        const estimated = element('p', '本机逐回合模拟 · 预计层数、耗时和收益可能与实战有差异。', 'muted');
         estimated.hidden = true;
         scroll.append(board, toolbar, estimated, status, pits, tools, loanBox, output, pricing);
         view.append(scroll, wave);
@@ -4999,7 +5198,7 @@
                 element('p', '预计每趟晶洞共 ' + count(row.geodes) + ' 颗 · 约 ' + time),
                 element('p', [...GEODE_TIERS, '至尊'].map((name, i) => name + ' ' + count(tiers[i])).join(' · ')), breakdown];
         };
-        const cacheKey = 'pokecatch-plugin.underground-plan.v9';
+        const cacheKey = 'pokecatch-plugin.underground-plan.v10';
         const priorityKey = 'pokecatch-plugin.underground-priority';
         try {
             const prior = localStorage.getItem(priorityKey);
@@ -8045,6 +8244,786 @@
     // Only load the market and settlement code from a verified public bundle, in the worker.
     const WORLD_TRADE_BUILDS = new Set(['34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29']);
 
+    // This path uses only data tables from the verified release and the
+    // player's snapshot. All mutations are private to this one forecast.
+    function localExchangeEngine(bundle, raw, now, build) {
+        const save = JSON.parse(raw);
+        if (save.fmt === 2) {
+            save.mons = save.mz?.m?.map(row => Array.isArray(row) ? {
+                uid: row[0], id: row[1], level: row[2], xp: row[3], reg: save.mz.r?.[row[4]], shiny: false,
+                caughtAt: Number.isFinite(row[6]) ? parseInt(String(row[0]).slice(0,8),36) + row[6] : undefined, ...row[7],
+            } : row);
+            for (const [id, row] of Object.entries(save.dex || {})) if (Array.isArray(row))
+                save.dex[id] = {caught: row[0], firstAt: row[1], shiny: row[3], n: row[4]};
+        }
+        if (!Array.isArray(save.mons) || !save.trainer?.id) throw Error('等游戏保存本机训练家资料后再试。');
+        save.dex ||= {};
+        save.adv ||= {};
+        save.team ||= [];
+        // A linked region makes the game resolve the chapter map before it
+        // populates the trainer board. Normalize older, pre-layout-6 snapshots.
+        const layout = save.adv.layout || 1;
+        if (save.link && layout < 6) {
+            let chapter = save.adv.unlocked ?? 0;
+            if (layout < 2 && chapter > 14) chapter--;
+            if (layout < 3 && chapter > 23) chapter++;
+            if (layout < 4 && (chapter > 22 || (chapter === 22 && save.adv.kept?.[22]?.includes('Admin Rocket')))) chapter++;
+            save.adv.unlocked = chapter < 30 ? chapter : Math.max(30, chapter - 8);
+        }
+        const data = undergroundPortableData(bundle, save, now);
+        const {config, dex, forms, story, evolutions, family, regionOfDex} = data;
+        for (const entry of forms.LIST) {
+            if (entry.form && dex[entry.id] && dex[entry.base]) dex[entry.id].name = entry.full ? entry.form :
+                dex[entry.base].name + ' (' + entry.form + ')';
+        }
+        const unown = dex[201]?.name;
+        for (let i=0; i<28; i++) {
+            const entry = dex[i === 0 ? 201 : 20100+i];
+            if (entry) entry.name = unown + ' ' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ!?'[i];
+        }
+        const field = (mark, start = 0) => {
+            const index = bundle.indexOf(mark, start);
+            if (index < 0) throw Error('交换数据不完整，请核对游戏版本。');
+            return data.readAt(index + mark.length);
+        };
+        const start = bundle.indexOf('.CONFIG={');
+        config.WORLD_TRADE = field(',WORLD_TRADE:', start);
+        config.TIER_MIN = field(',TIER_MIN:', start);
+        config.SOLO = field(',SOLO:', start);
+        data.habitats = field('.HABITATS=');
+        const names = new Map(KALOS_GEODE_REGIONS.map(row => [row.key, row.fallbackFrom]));
+        story.firstChapterOf = key => names.get(key) ?? -1;
+        forms.formsOf = id => [id, ...forms.LIST.filter(f => f.base === id).map(f => f.id)];
+        forms.vivillonAll = () => [66603,66616,66605,66619,66615,66608,66610,66612,66614,66606,66618,66607,66601,66611,66617,666,66602,66609];
+        const base = id => forms.baseOf(id) ?? id;
+        const parent = {};
+        for (const [from, links] of Object.entries(evolutions)) {
+            for (const link of links) parent[link.to] ??= {...link, from: +from};
+        }
+        for (const [from, children] of Object.entries(family)) {
+            for (const to of children) parent[to] ??= {from: +from, family: true};
+        }
+        const prior = id => {
+            const from = parent[id]?.from;
+            return from && dex[from] && !dex[from].baby ? from : null;
+        };
+        const root = id => {
+            while (prior(id)) id = prior(id);
+            return id;
+        };
+        const familyKids = id => [...(evolutions[id] || []).map(x => x.to), ...(family[id] || [])]
+            .filter(n => dex[n] && root(n) === root(id));
+        const common = {}, requirements = {}, strength = {}, peaks = {}, megaFloor = {};
+        for (const area of Object.values(data.habitats)) {
+            for (const [cond, update] of Object.entries(area)) {
+                if (cond === 'lv') continue;
+                if (cond.startsWith('quest:')) {
+                    for (const key of Object.keys(update)) requirements[key] = cond.slice(6);
+                    continue;
+                }
+                const rates = {...area.base, ...update};
+                const sum = Object.values(rates).reduce((a,b) => a+b, 0);
+                if (!sum) continue;
+                for (const [key, value] of Object.entries(rates)) {
+                    const id = base(+key);
+                    common[id] = Math.max(common[id] || 0, value * 100 / sum);
+                }
+            }
+        }
+        const legend = id => !!(dex[id]?.legendary || dex[id]?.mythical);
+        for (const mon of Object.values(dex)) {
+            const id = mon.id, group = root(id);
+            strength[id] = Object.values(mon.stats || {}).reduce((a,b) => a+b, 0);
+            if (mon.mega && !legend(base(id))) megaFloor[base(id)] = Math.max(megaFloor[base(id)] || 0, strength[id] >= 600 ? 2 : 1);
+            if (!legend(id) && !mon.mega) peaks[group] = Math.max(peaks[group] || 0, strength[id]);
+        }
+        const tierCache = new Map();
+        const tierIndex = id => {
+            if (tierCache.has(id)) return tierCache.get(id);
+            const mon = dex[id];
+            if (!mon) return 4;
+            if (mon.mega) return legend(base(id)) ? 5 : Math.max(megaFloor[base(id)] || 1, Math.min(3,tierIndex(base(id))));
+            if (base(id) !== id) return tierIndex(base(id));
+            if (mon.unique) return 4;
+            if (legend(id)) return 3;
+            let tier;
+            if (mon.baby) {
+                tier = Math.min(mon.captureRate <= 45 ? 2 : mon.captureRate <= 120 ? 1 : 0,
+                    ...(evolutions[id] || []).map(link => tierIndex(link.to)));
+            } else {
+                let weight = 0;
+                for (let n=id; n; n=prior(n)) weight = Math.max(weight,common[n] || 0);
+                const total = Math.max(strength[id],(peaks[root(id)] || 0)-100);
+                const points = (weight >= 15 ? 0 : weight >= 5 ? 1 : 2) + (total >= 500 ? 2 : total >= 400 ? 1 : 0);
+                tier = Math.max(points >= 3 ? 2 : points === 2 ? 1 : 0, config.TIER_MIN[id] || 0, megaFloor[id] || 0);
+                if (prior(id)) tier = Math.max(tier, 1, Math.min(2,tierIndex(prior(id))));
+            }
+            tierCache.set(id,tier);
+            return tier;
+        };
+        // Each bit describes eligibility on one side of an active region link.
+        // These are the chapter pools for the verified build, including families.
+        const sides = {
+          "johto": [
+            "_________________________BAABAiAABICAACACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgeAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "A4___P__5________hv-t_AAY-_______________fAAAAAAAAAAAAAAAAAAAAAAAAAAAAIIAAAAwXZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          ],
+          "hoenn": [
+            "_________________________________________fAAAAAAAAAAAAAAAAAAAAAAAAAAAAIMAAAAwfZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAPA_HgB8jPsZAYAP-BNAAAAAAHMOAAYAIAQCAAg______________________DAAQAAAAAAAAgCAPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          ],
+          "sinnoh": [
+            "________________________________________________________________DAAQAAIMAAAAwfZPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAADw8A4B8j_PgfAg8YWMAQAAADHAcInXMbYrBACAAAfA-AAQAzEAAMMALbjDAA8_________________BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          ],
+          "unova": [
+            "__________________________________________________________________________________BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-_________________________BAAAAAAAAAAAA"
+          ],
+          "kalos": [
+            "____________________________________________________________________________________________________________BAAAAAAAAAAAA",
+            "A4_8zP8Hmh__P_hf4nM_P_PAcAw_Hw_H_J-7_3DBhDA8gj_D-33__n_8_A4Qj_BAAgPQ4fwIG0xf8DfLAAAgx_A-8Yc4xH45_znMAH__BfAA-___________B"
+          ]
+        };
+        const onSideWild = (id,view) => {
+            if (!save.link) return true;
+            const index = base(id)-1;
+            const code = sides[save.link.to]?.[view === 'to' ? 1 : 0]?.[Math.floor(index / 6)];
+            return !!code && !!('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'.indexOf(code) & (1 << (index%6)));
+        };
+        const groupOf = key => !save.link ? 'all' : (key === 'kanto2' ? 'johto' : key) === save.link.to ? 'to' : 'from';
+        const normalCaught = id => save.dex[id]?.n === 1 || save.dex[base(id)]?.n === 1;
+        const stock = [...save.mons, ...(save.pension?.mons || []).map(m=>m.mon),
+            ...(save.under?.slots || []).flatMap(row => row.mons || []).filter(m=>!m.lent)];
+        const ownedNormal = new Set(stock.filter(m=>m && !m.shiny).map(m=>m.id));
+        for (const [id,d] of Object.entries(save.dex)) if (d && d.n == null)
+            d.n = (!d.shiny || ownedNormal.has(+id) || d.caught >= 2) ? 1 : 0;
+        for (const mon of stock) if (mon?.shiny) {
+            if (save.dex[mon.id]) save.dex[mon.id].shiny = 1;
+            if (!mon.ot && mon.caughtAt < Date.UTC(2026,9,27)) {
+                for (let edge = parent[mon.id]; edge && !edge.family; edge = parent[edge.from])
+                    if (save.dex[edge.from]) save.dex[edge.from].shiny = 1;
+            }
+        }
+        const shiny = new Set();
+        for (const [key, entry] of Object.entries(save.dex)) if (entry?.shiny) {
+            const id = Number(key);
+            shiny.add(id);
+            shiny.add(id >= 20101 && id <= 20127 ? 201 : base(id));
+        }
+        const rules = config.ONLINE_TRADE;
+        const questTrade = (id, isShiny) => !(isShiny && rules.NO_SHINY?.includes(+id)) &&
+            (!rules.QUEST.includes(+id) || (config.SOLO && save.dex[id]?.n === 1 && !config.PENSION.ONE_ONLY.includes(id)) ||
+            !!(isShiny && rules.QUEST_SHINY && save.adv.gifts?.[requirements[id] || requirements[root(id)]]));
+        const shinyTradeOk = id => !rules.SHINY_BASE || !prior(id);
+        function roadLastUid() {
+            const tower = save.adv.tower, ev = save.adv.event;
+            if (tower) return null;
+            let roster = save.road;
+            if (!roster?.length && ev?.raid) roster = save.eventTeams?.['raid:' + ev.reg];
+            if (!roster?.length) roster = save.team;
+            const alive = roster.filter(uid => {
+                const mon = save.mons.find(m=>m.uid===uid);
+                return mon ? mon.hp !== 0 : !!ev && (String(uid).startsWith('f:') || save.raids?.allies?.some(m=>m.uid===uid));
+            });
+            return alive.length === 1 ? alive[0] : null;
+        }
+        const game = {S:save, DEX:dex, PREVO:parent, familyKids, regionOfDex,groupOf,onSideWild,tierIndex,
+            normalCaught,shinyGot:id=>shiny.has(id),questTrade,shinyTradeOk,roadLastUid,load(){},
+            underMons:()=> (save.under?.slots || []).flatMap(row=>row.mons || []).filter(m=>!m.lent),
+            pension:()=>save.pension?.mons ? save.pension : {mons:[],eggs:[]},
+            tradeBlock(m,{last}) {
+                const id=m.id;
+                return !dex[id] || !regionOfDex(id) || legend(id) || dex[id].unique || dex[id].mega || m.fav ||
+                    !questTrade(id,m.shiny) || m.shiny && !shinyTradeOk(id) || m.uid === last ||
+                    save.team.length === 1 && m.uid === save.team[0];
+            },
+            tradeFee:m=> Math.round(rules.FEE[Math.min(2,tierIndex(m.id))]*(m.shiny?rules.SHINY_FEE:1)),
+            walletMoney:side=> !save.link || side===save.link.side || side==='all' ? save.money : save.link.stash?.money || 0,
+        };
+        const api = {game, config:config.WORLD_TRADE, forms, story, data, bundle, now};
+        Object.assign(api,localExchangePrices(api));
+        const board = localExchangeBoard(api);
+        const settle = localExchangeSettlement(api);
+        return runtime => {
+            Object.assign(runtime,{Game:game,CONFIG:config,FORMS:forms,STORY:story,WorldTrade:{...api,board}});
+            return settle;
+        };
+    }
+
+    // Market snapshot. Only public data tables are decoded, no browser or save state is modified.
+    function localExchangePrices({game, config, forms, story, data, bundle, now}) {
+        const save = game.S;
+        const dex = game.DEX;
+        const base = id => forms.baseOf(id) ?? id;
+        const fail = () => { throw Error('版本中的世界交换价格资料无法识别，请更新插件。'); };
+        const indexOf = (key, offset) => {
+            const pos = bundle.indexOf(key, offset);
+            if (pos < 0) fail();
+            return pos + key.length;
+        };
+        const start = indexOf('.WORLD_POP=', 0);
+        const codeStart = indexOf('.WORLD_SHINY=', start);
+        const pop = data.readAt(start);
+        const demand = data.readAt(codeStart);
+        const namesStart = indexOf('=["', codeStart) - 2;
+        const spritesStart = indexOf('=["', namesStart + 2) - 2;
+        const names = data.readAt(namesStart);
+        const sprites = data.readAt(spritesStart);
+        if (!names?.length || !sprites?.length || !pop || typeof demand !== 'string') fail();
+
+        // Standard FNV-1a over the first UTF-16 unit of each character, followed by Mulberry32.
+        function hash(value) {
+            let word = 0x811c9dc5;
+            for (const symbol of String(value)) word = Math.imul(0x01000193, symbol.charCodeAt(0) ^ word);
+            return word >>> 0;
+        }
+        function random(seed) {
+            let state = seed | 0;
+            return function draw() {
+                state = (state + 0x6d2b79f5) | 0;
+                const a = Math.imul(state | 1, state ^ (state >>> 15));
+                const b = a ^ (a + Math.imul(a | 61, a ^ (a >>> 7)));
+                return ((b ^ (b >>> 14)) >>> 0) / 0x100000000;
+            };
+        }
+        const abundance = new Map(), previous = new Map(), regular = new Map();
+        for (const habitat of Object.values(data.habitats)) {
+            for (const condition of new Set(['base', ...Object.keys(habitat)])) {
+                if (condition === 'lv' || condition.startsWith('quest:')) continue;
+                const table = {...habitat.base, ...habitat[condition]};
+                const total = Object.values(table).reduce((sum,n) => sum+n,0);
+                if (!(total > 0)) continue;
+                for (const [key, weight] of Object.entries(table)) {
+                    const id = base(Number(key));
+                    if (weight > 0) abundance.set(id, Math.max(abundance.get(id) || 0, 100*weight/total));
+                }
+            }
+        }
+        for (const [key, row] of Object.entries(data.evolutions)) {
+            for (const {to} of row) if (dex[to] && !previous.has(to)) previous.set(to, Number(key));
+        }
+        function score(species) {
+            const id = base(species);
+            if (!dex[id]) return 1;
+            if (!regular.has(id)) {
+                let root = id, changes = 0, commonness = abundance.get(id) || 1;
+                while (previous.has(root)) {
+                    root = previous.get(root);
+                    if (!dex[root]?.baby) changes++;
+                    commonness = Math.max(commonness, abundance.get(root) || 0);
+                }
+                const stats = Object.values(dex[id].stats).reduce((sum, num) => sum+num,0);
+                const rarity = Math.sqrt(12 / Math.max(1, Math.min(40, commonness)));
+                regular.set(id, stats / 450 * rarity * (1 + changes * .2) * (pop[root] ?? 1));
+            }
+            return regular.get(id);
+        }
+        function monScore(mon) {
+            const values = Object.values(mon.ivs || {});
+            const quality = values.length ? values.reduce((sum,n)=>sum+n,0)/(values.length*31) : .5;
+            return score(mon.id) * (.9 + .2 * Math.min(100, mon.level || 1) / 100) * (.9 + .2*quality);
+        }
+        const newest = story.REGIONS.filter(row => row.key && row.dex && !row.wip && story.firstChapterOf(row.key)>=0).at(-1);
+        const lastRegion = () => newest?.key;
+        const isLast = id => game.regionOfDex(base(id)) === lastRegion();
+        const released = newest?.since ? Date.parse(newest.since) : null;
+        function shinyLast(time = now) {
+            const age = released == null ? 0 : Math.max(0, Math.floor((time-released)/86400000));
+            return 1 + ((config.SHINY_LAST || 1)-1) * .5 ** (age/(config.SHINY_LAST_HALF || Infinity));
+        }
+        const snapshot = now;
+        let factor = shinyLast();
+        function setTime(time) { now = Math.max(snapshot,time); factor = shinyLast(); }
+        const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+        const shiny = new Map();
+        function shinyScore(species) {
+            const id = base(species);
+            if (!shiny.has(id)) {
+                const step = alphabet.indexOf(demand[id-1] || '-');
+                shiny.set(id,step < 0 ? 1 : Math.exp(step / 61 * 3.6 - 1.8));
+            }
+            return shiny.get(id) * (isLast(id) ? factor : 1);
+        }
+        function relativeValue(mon,id) {
+            const given = monScore(mon)/score(mon.id), requested = monScore({id,level:mon.level})/score(id);
+            return shinyScore(mon.id)/shinyScore(id) * given/requested;
+        }
+        function shinyDemand(mon,id) {
+            const value = relativeValue(mon,id);
+            return config.SHINY_DEMAND.filter(min=>value>=min).length;
+        }
+        function delayMin(mon,id) {
+            if (mon.shiny && !shinyDemand(mon,id)) return null;
+            const ratio = mon.shiny ? config.SHINY_WAIT / 1.2 / relativeValue(mon,id) :
+                monScore({id,level:mon.level})/monScore(mon);
+            const minutes = Math.max(config.MIN,config.BASE * ratio ** config.K);
+            return !mon.shiny && minutes > config.MAX ? null : minutes;
+        }
+        function trainer(seed) {
+            const roll = random(hash(seed));
+            const name = names[Math.floor(roll()*names.length)];
+            const suffix = String(Math.floor(roll()*10000)).padStart(4,'0');
+            return {name:name+'#'+suffix, sprite:sprites[Math.floor(roll()*sprites.length)]};
+        }
+        const unlocked = Math.max(0,save.adv?.unlocked ?? 0);
+        const player = save.trainer?.id || '';
+        let population;
+        function trainers() {
+            population ??= Array.from({length:400}, (_,i) => {
+                const seed = ['wt', player, i].join(':');
+                const u = Math.floor((unlocked+1) * Math.sqrt(random(hash(seed))()));
+                return {...trainer(seed),i,u:Math.min(unlocked,u)};
+            });
+            return population;
+        }
+        const nearby = new Map();
+        function trainerFor(seed,id) {
+            const chapter = Math.max(0, story.firstChapterOf(game.regionOfDex(base(id))));
+            if (!nearby.has(chapter)) {
+                const local = trainers().filter(npc=>npc.u>=chapter);
+                nearby.set(chapter,local.length ? local : trainers());
+            }
+            const pool = nearby.get(chapter);
+            return pool[hash(seed)%pool.length];
+        }
+        const moods = new Map();
+        function moodLevel(time=now) {
+            if (!config.SHINY_MOOD?.length) return -1;
+            const hour = Math.floor(time/3600000);
+            if (!moods.has(hour)) {
+                const stamp = new Date(hour*3600000).toISOString().slice(0,13);
+                let roll = random(hash('mood:'+hour))();
+                const i = config.SHINY_GOLDEN?.includes(stamp) ? config.SHINY_MOOD.length - 1 :
+                    config.SHINY_MOOD.findIndex(([weight]) => (roll -= weight) < 0);
+                moods.set(hour, i<0 ? 1 : i);
+            }
+            return moods.get(hour);
+        }
+        const mood = time => config.SHINY_MOOD?.[moodLevel(time)]?.[1] ?? 1;
+        const speed = time => config.SHINY_MOOD?.[moodLevel(time)]?.[2] || 1;
+        const tier = id => Math.min(2,game.tierIndex(id));
+        const caps = () => [2+['Maître Johto','Maître Sinnoh','Maître Kalos']
+            .filter(badge=>save.adv?.badges?.includes(badge)).length,2,1];
+        const calendar = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Paris'});
+        function day() {
+            const d = calendar.format(now);
+            const row = save.worldReset1912 && save.worldDay?.d===d ? save.worldDay : null;
+            return {d,ns:row?.ns?.slice() ?? [0,0,0],got:row?.got || 0};
+        }
+        function worldForm(id,seed) {
+            if (id!==666) return id;
+            const entries = forms.vivillonAll?.();
+            return entries?.length ? entries[hash(seed)%entries.length] : id;
+        }
+        return {random,hash,score,shinyScore,lastRegion,trainerFor,trainer,trainers,moodLevel,mood,speed,tier,
+            caps,day,worldForm,shinyDemand,isLast,setTime,delayMin,shinyLast,monScore};
+    }
+
+    // Generate the local forecast from an immutable stock list. Only listing
+    // metadata is needed. Never construct, offer, or transfer a Pokémon.
+    function localExchangeBoard(api) {
+        const {game, config: cfg, forms, random, hash, score, shinyScore, trainerFor, mood,
+            tier, caps, day, isLast, setTime} = api;
+        const minute = 60000, trainer = game.S.trainer?.id || '';
+        const base = id => forms.baseOf(id) ?? id;
+        const stream = name => random(hash(name));
+        const pick = (rng, ids) => ids[Math.floor(ids.length * rng())];
+        const positive = key => stream(key)() || 1e-9;
+        const distance = (x,y) => Math.abs(Math.log(x / y));
+        const date = value => new Date(value).toISOString();
+        const firstAt = (arr, n, lo = 0, hi = arr.length) => {
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (arr[mid] < n) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+        const weights = (ids, weight) => {
+            let total = 0;
+            const sums = ids.map(id => total += weight(id));
+            return {ids, total, draw(rng, lo = 0, stop = ids.length) {
+                const offset = lo ? sums[lo - 1] : 0;
+                const roll = offset + (sums[stop - 1] - offset) * rng();
+                return ids[firstAt(sums, roll, lo, stop - 1)];
+            }};
+        };
+        function nearest(ids, metric) {
+            let winner, best = Infinity;
+            for (const id of ids) {
+                const value = metric(id);
+                if (value < best) { best = value; winner = id; }
+            }
+            return winner;
+        }
+        function keepRate(x) {
+            const curve = cfg.SHINY_NEW;
+            if (!curve?.length) return 1;
+            for (let p = 0; p < curve.length; p++) {
+                const [end, value] = curve[p];
+                if (x > end) continue;
+                if (!p) return value;
+                const [start, previous] = curve[p - 1];
+                return previous + (value - previous) * (x - start) / (end - start);
+            }
+            return curve[curve.length - 1][1];
+        }
+        function initialize({regs, ok, mine, mineShiny, view}) {
+            const valid = id => regs.includes(game.regionOfDex(id)) && ok(id);
+            const ids = Object.keys(game.DEX).map(Number).filter(id =>
+                id < 10000 && base(id) === id && valid(id) && game.tierIndex(id) <= 2);
+            const ordered = ids.slice().sort((x, y) => score(y) - score(x));
+            const median = ids.length ? score(ordered[(ids.length - 1) >> 1]) : 1;
+            const [part, lower, upper] = cfg.HOT || [0, 0, 0];
+            const top = Math.round(part * ids.length), rates = new Map();
+            for (const [index,id] of ordered.entries()) rates.set(id, index < top ?
+                upper - (upper - lower) * index / Math.max(1, top - 1) :
+                Math.min(cfg.PER_MAX, cfg.PER_SPECIES * (median / score(id)) ** .8));
+            const rate = id => rates.get(id);
+            const options = new Map();
+            for (const id of ids) {
+                const versions = id === 666 && forms.vivillonAll ? forms.vivillonAll() : forms.formsOf(id);
+                const usable = versions.filter(f => {
+                    const parent = game.DEX[base(f)];
+                    return game.DEX[f] && !forms.isMega(f) &&
+                        !(forms.single(f) && (parent?.legendary || parent?.mythical)) && valid(f);
+                });
+                if (usable.length > 1) options.set(id, usable);
+            }
+            const seen = new Set(ids.filter(id => game.shinyGot(id)));
+            const known = id => seen.has(id) || (forms.isForm(id) && game.shinyGot(id));
+            const held = new Set(mine);
+            const groups = [0,1,2].map(level => {
+                const all = ids.filter(id => game.tierIndex(id) === level);
+                const set = new Set(all);
+                const owned = mine.filter(id => set.has(id));
+                const tradable = mineShiny.filter(id => set.has(id) && game.shinyTradeOk(id));
+                const absent = all.filter(id => !held.has(id));
+                const requests = absent.length ? absent : all;
+                const sorted = requests.slice().sort((x,y) => score(x) - score(y));
+                const common = all.filter(id => game.normalCaught(id));
+                const missing = all.filter(id => !seen.has(id));
+                const ratio = all.length ? (all.length - missing.length) / all.length : 0;
+                return {level, all, owned, tradable, requests: weights(requests, score), any: weights(all, score),
+                    band: weights(sorted, score), prices: sorted.map(score), missing,
+                    standard: common.length && weights(common, rate), both: common.filter(id => seen.has(id)),
+                    chance: (cfg.SHINY_ACCEPT ?? .1) * Math.max(cfg.SHINY_FLOOR || 0, ratio), retain: keepRate(ratio)};
+            });
+            const supply = weights(ids, rate);
+            return {groups, ids: new Set(ids), rate, supply, perMinute: supply.total / cfg.LIFE,
+                options, known, held, start: view === 'all' ? 'world-' : 'world-' + view + '-',
+                batches: new Map(), daily: new Map()};
+        }
+        function balanced(group, id, rng) {
+            const {band, prices} = group, value = score(id), family = base(id);
+            const lo = firstAt(prices, value / cfg.NORMAL_BAND);
+            const hi = firstAt(prices, value * cfg.NORMAL_BAND * (1 + 1e-9));
+            if (hi > lo) for (let i = 0; i < 6; i++) {
+                const result = band.draw(rng, lo, hi);
+                if (result !== family) return result;
+            }
+            const edges = [lo-2,lo-1,lo,hi-1,hi,hi+1].map(n => band.ids[n]).filter(n => n && n !== family);
+            return nearest(edges, n => distance(score(n),value));
+        }
+        function listing(id, ownerKey, offer, want, shiny, level, start, end) {
+            const person = trainerFor(ownerKey, offer);
+            return {id, fake: true, world: true, owner_name: person.name, owner_sprite: person.sprite,
+                owner_wt: person.i, give_id: offer, give_shiny: shiny, give_lv: level, want_id: want,
+                reg: game.regionOfDex(offer), from: start, expires_at: date(end)};
+        }
+        function create(state, at, index, offered, rng, wish) {
+            const level = game.tierIndex(offered), group = state.groups[level];
+            if (offered === 666 && forms.vivillonAll) offered = pick(rng, forms.vivillonAll());
+            if (!group || group.all.length < 2) return;
+            const key = at + ':' + index;
+            const initial = base(offered), held = group.owned.filter(id => id !== initial);
+            const preferHeld = held.length && rng() < cfg.HELD;
+            let ask = preferHeld ? pick(rng, held) : group.requests.draw(rng);
+            for (let i = 0; i < 6 && ask === initial; i++)
+                ask = (i < 3 ? group.requests : group.any).draw(rng);
+            const variants = state.options.get(initial);
+            let swap = false;
+            if (variants) {
+                const formRoll = stream('form:' + key + ':' + initial);
+                if (initial !== 666 && (!wish || wish.id === initial)) offered = pick(formRoll, variants);
+                swap = formRoll() < (cfg.FORM_SWAP || 0);
+                if (swap) {
+                    const other = variants.filter(id => id !== offered), active = other.filter(id => state.held.has(id));
+                    ask = pick(formRoll, active.length && formRoll() < cfg.HELD ? active : other);
+                }
+            }
+            if (!swap && ask === initial) return;
+            const begin = at * minute + Math.floor(rng() * minute);
+            const length = Math.min(cfg.LIFE_MAX, 1 - Math.log(1 - rng()) * cfg.LIFE);
+            const shiny = wish ? wish.shiny : rng() < cfg.BOARD_SHINY;
+            const lv = 10 + Math.floor(rng() * 50);
+            const tag = key + ':' + offered;
+            let any = false, mystery = false, unavailable = false, duplicate = false, min = 0;
+            if (!shiny && !swap && cfg.NORMAL_BAND) {
+                const normal = stream('nband:' + key);
+                if (preferHeld) {
+                    const matching = held.filter(n => distance(score(n),score(offered)) <= Math.log(cfg.NORMAL_BAND));
+                    if (matching.length) ask = pick(normal, matching);
+                } else ask = balanced(group, offered, normal) ?? ask;
+            }
+            if (shiny) {
+                any = !swap && stream('any:' + tag)() < (cfg.ANY_SHARE || 0);
+                const acc = stream('sacc:' + tag), boost = mood(at * minute);
+                const allowed = swap ? variants.filter(n => n !== offered && group.tradable.includes(n)) :
+                    group.tradable.filter(n => base(n) !== initial);
+                if (acc() < group.chance * boost && (any || allowed.length)) {
+                    if (!any) ask = pick(acc, allowed);
+                } else if (!swap && !wish && group.both.length > 1 &&
+                    acc() < (cfg.SHINY_DUP || 0) * boost && (any || allowed.length)) {
+                    if (!any) ask = pick(acc, allowed);
+                    duplicate = true;
+                } else {
+                    unavailable = true;
+                    any = false;
+                    const unseen = swap && variants.filter(n => n !== offered && !state.known(n));
+                    if (unseen.length) ask = pick(acc, unseen);
+                    else {
+                        if (group.lack) for (let n = 0; n < 6 && (!n || base(ask) === initial); n++)
+                            ask = group.lack.draw(acc);
+                        if (base(ask) === initial) return;
+                    }
+                }
+                if (!swap && !wish) {
+                    mystery = !any && !duplicate && stream('myst:' + tag)() < (cfg.MYSTERY_SHARE || 0);
+                    if (!mystery && !unavailable && !duplicate && !game.normalCaught(offered) && group.standard) {
+                        const draw = stream('lack:' + key);
+                        let alternate = group.standard.draw(draw);
+                        for (let pass = 0; pass < 6 && alternate === base(ask); pass++) alternate = group.standard.draw(draw);
+                        const other = (state.options.get(alternate) || []).filter(n =>
+                            game.tierIndex(n) === level && game.normalCaught(n));
+                        if (other.length) alternate = pick(draw,other);
+                        if (any || base(alternate) !== base(ask)) offered = alternate;
+                    }
+                    const redirect = !unavailable && !duplicate && (mystery || !state.known(base(offered))) &&
+                        stream('new:' + key)() >= group.retain;
+                    if (redirect) { duplicate = true; mystery = false; }
+                    if (duplicate) {
+                        const both = group.both.filter(n => base(n) !== base(ask) && base(n) !== initial);
+                        if (both.length) offered = pick(stream('lack:' + key), both);
+                        else if (redirect) return;
+                    }
+                }
+                if (cfg.SHINY_BAND && !unavailable && !swap && !mystery) {
+                    const latest = isLast(offered), price = shinyScore(offered);
+                    const choices = group.tradable.filter(n => base(n) !== base(offered));
+                    const metric = n => distance(price, shinyScore(n));
+                    if (any) {
+                        min = price / cfg.SHINY_BAND;
+                        if (!latest) min = choices.length ? Math.min(min, Math.max(...choices.map(shinyScore))) : 0;
+                    } else if (choices.length) {
+                        const close = choices.filter(n => metric(n) <= Math.log(cfg.SHINY_BAND));
+                        const roll = stream('band:' + key);
+                        if (close.length) ask = pick(roll, close);
+                        else if (!latest) ask = nearest(choices, metric);
+                        else {
+                            const recent = group.missing.filter(n => isLast(n) && n !== base(offered));
+                            if (!recent.length) return;
+                            ask = pick(roll, recent);
+                        }
+                    }
+                }
+            }
+            const row = listing(state.start + at + '-' + index, key + ':' + offered, offered, any ? 0 : ask,
+                shiny, lv, begin, begin + length * minute);
+            if (any) {
+                row.have = [offered, base(offered)];
+                if (min) row.min = min;
+            }
+            if (mystery) { row.rep = offered; row.tier = level; row.give_id = 0; }
+            return row;
+        }
+        function daily(state, now, left) {
+            const period = cfg.SHINY_DAILY;
+            if (!period || day().got) return;
+            const pool = trainer + ':' + state.view;
+            const start = slot => (slot * period + Math.floor(positive('sure:' + pool + ':' + slot) * period / 2)) * minute;
+            let slot = Math.floor(now / minute / period);
+            if (start(slot) > now) slot--;
+            const open = state.groups.filter(g => g.tradable.length && left(g.tradable[0]) > 0);
+            const cacheKey = slot + ':' + open.map(g => g.level).join(',');
+            if (state.daily.has(cacheKey)) return state.daily.get(cacheKey);
+            const key = pool + ':' + slot;
+            const race = (ids, tag, rate = () => 1) =>
+                nearest(ids, n => -Math.log(positive(tag + ':' + key + ':' + n)) / rate(n));
+            const good = [], fallback = [];
+            for (const group of open) for (const id of group.missing) {
+                if (!game.normalCaught(id)) continue;
+                const metric = n => distance(shinyScore(id),shinyScore(n));
+                const all = group.tradable.filter(n => base(n) !== id);
+                const asks = all.filter(n => metric(n) <= Math.log(cfg.SHINY_BAND || 1.8));
+                if (asks.length) good.push({id, asks, level:group.level});
+                else if (all.length && !isLast(id))
+                    fallback.push({id, asks:[nearest(all, metric)], level:group.level});
+            }
+            const available = good.length ? good : fallback;
+            let row;
+            if (available.length) {
+                const id = race(available.map(r => r.id),'sgive',state.rate);
+                const offer = available.find(r => r.id === id), ask = race(offer.asks,'sask');
+                const variants = (state.options.get(id) || []).filter(n =>
+                    game.tierIndex(n) === offer.level && game.normalCaught(n));
+                const give = variants.length ? race(variants, 'sform') : id;
+                const lv = 10 + Math.floor(positive('slv:' + key) * 50);
+                row = listing(state.start + 's' + slot + '-' + give + '-' + ask,
+                    'sure:' + slot + ':' + give, give, ask, true, lv, start(slot), start(slot + 1));
+            }
+            state.daily.set(cacheKey, row);
+            return row;
+        }
+        let state;
+        return function board({regs,ok,view='all',mine=[],mineShiny=[],wish,now=Date.now(),left,since=-Infinity}) {
+            setTime(now);
+            const signature = [trainer,view,regs,mine,mineShiny].join('|');
+            if (!state || state.signature !== signature) {
+                state = initialize({regs,ok,mine,mineShiny,view});
+                state.view = view;
+                state.signature = signature;
+            }
+            const current = Math.floor(now / minute), result = [];
+            if (!state.ids.size) return result;
+            const targets = (wish || []).filter(w => state.ids.has(w.id) ||
+                state.options.get(base(w.id))?.includes(w.id));
+            const multiplier = api.shinyLast?.();
+            if (multiplier == null || multiplier !== state.multiplier) {
+                for (const group of state.groups) group.lack = group.missing.length && weights(group.missing, shinyScore);
+                state.multiplier = multiplier;
+            }
+            // Forecast windows only consume offers created since the previous one.
+            const first = Math.max(current - cfg.LIFE_MAX, Math.floor(since / minute));
+            for (const at of state.batches.keys()) if (at < first) state.batches.delete(at);
+            for (let at = first; at <= current; at++) {
+                let batch = state.batches.get(at);
+                if (!batch) {
+                    if (at < current - 5) continue;
+                    const rng = stream('world:' + at + ':' + trainer);
+                    const count = Math.floor(state.perMinute) + Number(rng() < state.perMinute % 1);
+                    const rows = [];
+                    for (let i = 0; i < count; i++) {
+                        const row = create(state, at, i, state.supply.draw(rng), rng);
+                        if (row) rows.push(row);
+                    }
+                    batch = {rows, wishes:new Map()};
+                    state.batches.set(at,batch);
+                }
+                const show = row => {
+                    if (row && row.from >= since && row.from <= now && Date.parse(row.expires_at) > now) result.push(row);
+                };
+                for (const row of batch.rows) show(row);
+                for (const target of targets) {
+                    const id = String(target.id) + (target.shiny ? 's' : '');
+                    if (!batch.wishes.has(id)) {
+                        const rng = stream('wish:' + at + '|' + id + ':' + trainer);
+                        const chance = (cfg.WISH_RATE || 0) * (target.shiny ? cfg.BOARD_SHINY ?? 1 : 1);
+                        batch.wishes.set(id, rng() < chance ? create(state, at, 'w' + id, target.id, rng, target) : null);
+                    }
+                    show(batch.wishes.get(id));
+                }
+            }
+            const special = daily(state, now, left ?? (id => caps()[tier(id)] - day().ns[tier(id)]));
+            if (special && special.from >= since) result.push(special);
+            return result;
+        };
+    }
+
+    // Preview outgoing world listings by updating only worldTradeReport's private offer copy.
+    function localExchangeSettlement(api) {
+        const {game, story, forms} = api;
+        const minute = 60000;
+        // Outbound offers have separate deterministic draws from market listings.
+        function listingSeed(key) {
+            let value = 0x811c9dc5;
+            for (const ch of key) value = Math.imul(0x01000193, value ^ ch.charCodeAt(0));
+            return value >>> 0;
+        }
+        function tickRoll(key, index) {
+            const bits = listingSeed(key + ':' + index);
+            const mixed = Math.imul(0x85ebca6b, bits ^ (bits >>> 15));
+            return ((mixed ^ (mixed >>> 13)) >>> 0) / 4294967296;
+        }
+        function scan(offer, through) {
+            const {at, tx, tp, tf, tr, ta, tt, t0, sure} = offer;
+            const latest = offer.expires - 5 * minute;
+            const peak = tt ? at + tt * minute : Infinity;
+            const guaranteed = Math.min(peak, latest);
+            let tick = at;
+            for (let index = 0; index < 1000; index++) {
+                const delay = index === 0 && t0 ? t0 : tx;
+                tick += delay * minute / (api.speed(tick) || 1);
+                if (sure && tick > guaranteed) return guaranteed;
+                if (tick > latest) {
+                    if (through >= latest) offer.no = true;
+                    break;
+                }
+                if (tick > through) break;
+                const rate = Math.max(tp, (tf ?? tp) * Math.pow(tr ?? 0, index));
+                if (tickRoll(offer.id, index) < rate * (tick > peak ? ta ?? 1 : 1)) return tick;
+            }
+            return null;
+        }
+        function updateMystery(offer) {
+            const family = new Set();
+            const nursery = (game.S.pension?.mons || []).map(row => row.mon);
+            const own = [offer.mon, ...game.S.mons, ...nursery, ...game.underMons()];
+            const base = id => forms?.baseOf?.(id) ?? id;
+            for (const mon of own) {
+                if (!mon?.shiny) continue;
+                for (const root of new Set([mon.id, base(mon.id)])) {
+                    family.add(root);
+                    let node = root;
+                    while (game.PREVO[node]?.from != null) {
+                        node = game.PREVO[node].from;
+                        family.add(node);
+                    }
+                    node = root;
+                    for (;;) {
+                        const children = game.familyKids(node);
+                        if (children.length !== 1) break;
+                        node = children[0];
+                        family.add(node);
+                    }
+                }
+            }
+            const unavailable = species => family.has(species) || !game.normalCaught(species);
+            if (!unavailable(offer.anyId)) return;
+            const ownedTier = game.tierIndex(offer.mon.id);
+            const regions = new Set(story.REGIONS.filter(r => r.open && r.dex).map(r => game.regionOfDex(r.dex[0])));
+            const valid = [], preferred = [];
+            for (const key of Object.keys(game.DEX)) {
+                const species = Number(key);
+                const entry = game.DEX[species];
+                if (species >= 10000 || species === offer.mon.id || base(species) !== species ||
+                    entry.legendary || entry.mythical || entry.unique || entry.mega ||
+                    game.tierIndex(species) !== ownedTier || !regions.has(game.regionOfDex(species)) ||
+                    !game.questTrade(species, true)) continue;
+                valid.push(species);
+                if (!unavailable(species)) preferred.push(species);
+            }
+            const targets = preferred.length ? preferred : valid;
+            if (targets.length) offer.anyId = targets[listingSeed(offer.id + ':again') % targets.length];
+        }
+        return function settle(offer, expires) {
+            if (offer.no == null && !offer.ready && offer.tx && offer.at) {
+                const hit = scan(offer, expires);
+                if (hit != null) {
+                    offer.ready = Math.round(hit);
+                    offer.no = false;
+                }
+            }
+            if (!offer.ready || expires < offer.ready) return;
+            if (offer.ask != null && offer.no == null) {
+                const chance = Math.min(0.95, offer.ask * api.mood(offer.ready));
+                offer.no = offer.roll >= chance;
+            }
+            if (!offer.no && offer.want === 0 && offer.anyId) updateMystery(offer);
+        };
+    }
+
     function worldTradeWorkerSource(source, native) {
         const section = (start, end, after = 0) => {
             const i = source.indexOf(start, after);
@@ -8211,7 +9190,7 @@
         }catch(error){postMessage({error:error.message})}};`;
     }
 
-    function worldTradeReport(engine, {raw, now, minutes, names, translations = {}}) {
+    function worldTradeReport(engine, {raw, now, minutes, names, translations = {}}, pause) {
         const original = JSON.parse(raw);
         const id = original?.trainer?.id;
         if (!id || (original.fmt == null ? !Array.isArray(original.mons) :
@@ -8334,15 +9313,20 @@
         // From then on read every minute: offers may expire in as little as one minute.
         const since = (Math.floor(now / minute) - CONFIG.WORLD_TRADE.LIFE_MAX) * minute;
         let start = since;
-        while (start <= end) {
-            const time = start <= now ? Math.min(now, start + 6 * minute - 1) : Math.min(end, start + minute - 1);
-            for (const t of world.board({...options, now: time})) {
-                if (t.from >= start) add(t);
+        function advance() {
+            const tick = pause && performance.now();
+            while (start <= end) {
+                const time = start <= now ? Math.min(now, start + 6 * minute - 1) : Math.min(end, start + minute - 1);
+                for (const t of world.board({...options, now: time, since: start})) {
+                    if (t.from >= start) add(t);
+                }
+                start = time + 1;
+                if (pause && performance.now() - tick > 12) return pause(start).then(advance);
             }
-            start = time + 1;
+            rows.sort((a,b) => a.from - b.from);
+            return {now, end, free, caps, own, hours, rows, labels, bases, view, reset};
         }
-        rows.sort((a, b) => a.from - b.from);
-        return {now, end, free, caps, own, hours, rows, labels, bases, view, reset};
+        return advance();
     }
 
     // Only the verified public game file is cached. A new build must pass its own hash check.
@@ -8560,8 +9544,7 @@
                 if (!localStorage.getItem(SAVE_KEY)) throw Error('找不到本机存档，请先进入游戏。');
                 if (loaded?.build !== build) {
                     const bytes = await verifiedForecastBundle(build, native, status);
-                    const source = worldTradeWorkerSource(new TextDecoder().decode(bytes), native);
-                    loaded = {build, blob: new Blob([source], {type: 'text/javascript'})};
+                    loaded = {build, bundle: new TextDecoder().decode(bytes)};
                 }
                 if (!loaded.names || !loaded.names[1]) {
                     // A missing language resource must not prevent local simulation.
@@ -8570,16 +9553,48 @@
                     clearTimeout(timer);
                 }
                 status.textContent = '正在本机计算世界交换…';
-                url = URL.createObjectURL(loaded.blob);
-                worker = new Worker(url);
-                report = await new Promise((resolve, reject) => {
-                    timer = setTimeout(() => reject(Error('预测超时，请缩短预测时长重试。')), 45000);
-                    worker.onerror = () => reject(Error('游戏程序已就绪，浏览器未能启动交换计算。请刷新游戏后重试。'));
-                    worker.onmessageerror = () => reject(Error('浏览器未能读取交换结果，请缩短预测时长重试。'));
-                    worker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.report);
-                    worker.postMessage({raw: localStorage.getItem(SAVE_KEY), names: loaded.names, translations: window.I18N?.['zh-Hans'],
-                        now: Date.now(), minutes: Number(range.value)});
-                });
+                const input = {raw: localStorage.getItem(SAVE_KEY), names: {...loaded.names},
+                    translations: window.I18N?.['zh-Hans'], now: Date.now(), minutes: Number(range.value)};
+                const portable = native.tradeLayout === 17;
+                let retry = forecastWorkerBlocked || typeof Worker !== 'function' || loaded.useLocal;
+                if (!retry) {
+                    try {
+                        loaded.blob ??= new Blob([worldTradeWorkerSource(loaded.bundle, native)], {type:'text/javascript'});
+                        url = URL.createObjectURL(loaded.blob);
+                        worker = new Worker(url);
+                        report = await new Promise((resolve, reject) => {
+                            timer = setTimeout(() => reject(Error('预测超时，请缩短预测时长重试。')),45000);
+                            worker.onerror = event => {
+                                event.preventDefault?.();
+                                reject(Error('浏览器未能启动交换计算。'));
+                            };
+                            worker.onmessageerror = () => reject(Error('浏览器未能读取交换结果。'));
+                            worker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.report);
+                            worker.postMessage(input);
+                        });
+                    } catch (error) {
+                        if (!portable) throw error;
+                        clearTimeout(timer);
+                        worker?.terminate();
+                        worker = null;
+                        retry = loaded.useLocal = true;
+                    }
+                }
+                if (retry) {
+                    if (!portable) throw Error('该游戏版本暂不支持无计算线程的交换预测。');
+                    let last = -1;
+                    const pause = at => {
+                        const done = Math.max(0,Math.min(input.minutes,Math.floor((at - input.now)/60000)));
+                        if (done !== last) {
+                            last = done;
+                            status.textContent = done ? '本机预测中 · 已计算 ' + done + ' / ' + input.minutes + ' 分钟' : '正在本机核对当前挂牌…';
+                        }
+                        return new Promise(resolve => setTimeout(resolve,0));
+                    };
+                    await pause(input.now);
+                    const engine = localExchangeEngine(loaded.bundle, input.raw, input.now, build);
+                    report = await worldTradeReport(engine, input, pause);
+                }
                 status.textContent = '本机时间 ' + clock(report.now) + ' 至 ' + clock(report.end) + ' · 仅预测，不会交换';
                 overview();
                 filters.hidden = false;
