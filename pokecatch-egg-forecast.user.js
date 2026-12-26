@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.77
+// @version      1.3.78
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.78', '首页支持置顶 3 项、查看自动任务进度和队列、暂停与继续。收起后显示任务状态，首页可直接查看地下通道待领取队伍和下次结束时间。精英配队增加五阶重打和异色团体战切换、好友借用开关、推荐队与原队胜率对照、同队实战记录和还原原队。'],
         ['1.3.77', '精英配队在胜率旁显示挑战模式、首领血量和速度，可展开查看攻防。修正首领催眠和冰冻冷却、持续伤害、天气、反击及蓄力招式，纠正借用宝可梦的闪光加成和同一好友每日 3 只限制。胜率只统计击败首领，不包含捕获。'],
         ['1.3.76', '修复精英挑战、异色试炼、异色团体战和传说超级团体战在本机估算时需要点两次一键配队的问题。现在点一次就按推荐顺序上阵并核对队员。支持精英第 5 阶重打，换队后保留仅闪光筛选。模拟配队和推荐队伍仍只预览，不会自动开战。'],
         ['1.3.75', '修复浏览器限制计算线程时的老虎机倍率推荐、图鉴补全、定向路闪和精英配队。精英及团体战本机估算需确认后上阵，定向路闪会随图鉴加权变化重算。预测期间暂停定时刷新及自动确认更新。'],
@@ -547,6 +548,62 @@
         return true;
     }
 
+    // Pausing suspends only this script's actions. The underlying game can keep progressing.
+    function registerAutoTask(automation, id, status, describe, options = {}) {
+        let paused = false, account, warning = '';
+        const notice = element('p', '', 'notice');
+        notice.setAttribute('role', 'status');
+        const message = options.message || '仅暂停插件操作，游戏仍会继续。';
+        function identity() {
+            try {
+                const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                if (save) return JSON.stringify([save.trainer?.id, save.trainer?.since, gameBuild().build]);
+            } catch { /* Keep this task paused until the save is readable. */ }
+            return null;
+        }
+        const task = {
+            get paused() { return paused; },
+            start() {
+                account = identity();
+                automation.owner = id;
+            },
+            stop() {
+                if (automation.owner === id) automation.owner = null;
+                if (paused) {
+                    status.hidden = false;
+                    notice.remove();
+                }
+                paused = false;
+                warning = '';
+            },
+            read() {
+                if (automation.owner !== id) return null;
+                const info = describe();
+                return {...info, paused, canPause: paused || info.canPause !== false,
+                    detail: paused ? warning || message : info.detail || ''};
+            },
+            toggle() {
+                if (!task.read()?.canPause) return false;
+                if (paused && (!account || identity() !== account)) {
+                    warning = '存档未就绪、账号或游戏版本已变化，仍保持暂停。请核对后重试或停止任务。';
+                    notice.textContent = warning;
+                    return false;
+                }
+                warning = '';
+                paused = !paused;
+                status.hidden = paused;
+                if (paused) {
+                    notice.textContent = '已暂停 · ' + message + '在首页点「继续」恢复。';
+                    status.after(notice);
+                } else notice.remove();
+                options.changed?.(paused);
+                return true;
+            },
+        };
+        (automation.jobs ??= Object.create(null))[id] = task;
+        return task;
+    }
+
     function mountRoamer(controls, automation) {
         const BUTTON_ID = 'pokecatch-roamer-restart';
         const ROAMERS = new Map([
@@ -803,6 +860,16 @@
             let lastSaveText;
             let snapshot = null;
             let missedCount = 0;
+            let total = 0;
+            const taskControl = registerAutoTask(automation, 'roamer', settingsStatus, () => ({
+                title: '指定神兽捕获', target: target?.name || '等待目标',
+                detail: '未捕获 ' + missedCount + ' 次 · ' + (target?.chapterLabel || '跟随当前位置'),
+                progress: [total - queue.length, total], queue: queue.map(item => item.name),
+            }), {changed(paused) {
+                if (!paused && target) target.nextAttemptAt = 0;
+                renderQueue();
+                showToggle();
+            }});
 
             function selectedTarget() {
                 const entry = available.get(Number(species.value));
@@ -829,7 +896,7 @@
                 queueList.replaceChildren();
                 queueList.hidden = queue.length === 0;
                 for (const [index, entry] of queue.entries()) {
-                    const current = enabled && entry.id === target?.id ? '正在捕获 · ' : '';
+                    const current = enabled && entry.id === target?.id ? (taskControl.paused ? '已暂停 · ' : '正在捕获 · ') : '';
                     const row = element('li', `${current}${entry.name} · ${entry.chapterLabel}`);
                     const remove = element('button', '移除');
                     remove.type = 'button';
@@ -879,14 +946,14 @@
                 removeCaptured(readSave());
                 target = queue.length ? beginTarget(queue[0]) : null;
                 enabled = Boolean(target);
-                if (!enabled && automation.owner === 'roamer') automation.owner = null;
+                if (!enabled) taskControl.stop();
                 renderAvailable();
                 renderQueue();
                 showToggle(target ? `已捕捉${name}，接着捕获${target.name}` : `已捕捉：${name}`);
             }
 
             function checkLocation() {
-                if (!target || document.hidden) return;
+                if (!target || taskControl.paused || document.hidden) return;
 
                 const save = readSave();
                 if (!save) return;
@@ -952,7 +1019,7 @@
                 lastLog = message;
                 lastLogName = nameNode;
                 const adventure = document.getElementById('screen-adventure');
-                if (!target || document.hidden || !adventure?.classList.contains('active')) return;
+                if (!target || taskControl.paused || document.hidden || !adventure?.classList.contains('active')) return;
 
                 const name = nameNode?.textContent.trim();
                 const fixed = target.zoneId != null;
@@ -1067,11 +1134,12 @@
                     if (queue.length) {
                         target = beginTarget(queue[0]);
                         enabled = true;
-                        automation.owner = 'roamer';
+                        total = queue.length;
+                        taskControl.start();
                     }
                     renderAvailable();
                 } else if (automation.owner === 'roamer') {
-                    automation.owner = null;
+                    taskControl.stop();
                 }
                 renderQueue();
                 showToggle(target ? `捕获目标：${target.name}` : '');
@@ -1081,7 +1149,7 @@
             showToggle();
             renderQueue();
             setInterval(() => {
-                if (!enabled) return;
+                if (!enabled || taskControl.paused) return;
                 bindLog();
                 checkLocation();
             }, 1000);
@@ -1430,6 +1498,11 @@
         let lastSaveText;
         let saveSnapshot = null;
         let warehouse = null;
+        const taskControl = registerAutoTask(automation, 'special', status, () => {
+            const count = active?.item ? ' · 断牙 ' + specialItemCount(saveSnapshot, active) + '/10' :
+                active?.id === 442 && displayedSpiritombProgress ? ' · ' + displayedSpiritombProgress : '';
+            return {title: '特殊获取', target: active?.name || '等待目标', detail: '已换章或重开 ' + rounds + ' 次' + count};
+        }, {changed: display});
 
         function inspect() {
             try {
@@ -1485,7 +1558,7 @@
                 const dexLabel = !result.acquired && Boolean(save?.dex?.[target.id]) ? '图鉴已解锁' : '';
                 row.append(element('span', [dexLabel, target.name + count, result.progress, result.place ?? target.place, detail, forecast].filter(Boolean).join(' · ')));
                 if (result.destination) {
-                    const button = element('button', active === target ? '运行中' : '开启');
+                    const button = element('button', active === target ? (taskControl.paused ? '已暂停' : '运行中') : '开启');
                     button.type = 'button';
                     button.disabled = Boolean(active);
                     button.addEventListener('click', () => start(target));
@@ -1498,7 +1571,7 @@
         function stop(message) {
             active = null;
             activeSite = null;
-            if (automation.owner === 'special') automation.owner = null;
+            taskControl.stop();
             stopButton.hidden = true;
             status.textContent = message;
             display();
@@ -1520,7 +1593,7 @@
         }
 
         function update() {
-            if (!active || document.hidden) return;
+            if (!active || taskControl.paused || document.hidden) return;
             if (!supported()) {
                 stop('已停止，游戏构建尚未核对。');
                 return;
@@ -1605,7 +1678,7 @@
             activeSite = result.destination.site ?? null;
             rounds = 0;
             retryAt = 0;
-            automation.owner = 'special';
+            taskControl.start();
             stopButton.hidden = false;
             status.textContent = `准备前往${target.name}的章节`;
             display();
@@ -4579,6 +4652,98 @@
     }
 
 
+    // LegendZones.histOf reads a device-local history. Never open an upgrade or
+    // write simulated outcomes into it. Game records are grouped by unordered UID set.
+    let battleHistory;
+    function mountBattleLog() {
+        if (battleHistory) return;
+        battleHistory = {owner: '', table: null, readAt: 0, reading: false};
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden || !battleHistory.owner) return;
+            battleHistory.readAt = 0;
+            window.dispatchEvent(new Event('pc-battle-record'));
+        });
+    }
+
+    async function readBattleHistory(owner) {
+        const dbs = window.indexedDB, name = 'pokecatch-lzhist';
+        if (!dbs || (dbs.databases && !(await dbs.databases()).some(db => db.name === name))) return null;
+        return new Promise(resolve => {
+            const open = dbs.open(name);
+            // Some browsers cannot list databases. Abort if it does not exist,
+            // including the race where the user clears site data after listing.
+            open.onupgradeneeded = () => open.transaction.abort();
+            open.onerror = open.onblocked = () => resolve(null);
+            open.onsuccess = () => {
+                const db = open.result;
+                try {
+                    const req = db.transaction('h', 'readonly').objectStore('h').get(owner);
+                    req.onsuccess = () => resolve(req.result || null);
+                    req.onerror = () => resolve(null);
+                } catch { resolve(null); }
+                finally { db.close(); }
+            };
+        });
+    }
+
+    function matchingBattleRecord(table, data, row) {
+        if (!table || !data?.id || !data.foe || !row?.uids?.length || data.daily || data.chroma === 1) return null;
+        const tier = data.megaRaid && data.tier === 7 ? 0 : data.chroma ? 6 : data.tier;
+        if (!Number.isInteger(tier) || tier < 0 || tier > 6 || (!tier && !data.megaRaid)) return null;
+        const entries = table[tier ? data.id + ':' + tier : String(data.id)];
+        if (!Array.isArray(entries)) return null;
+        const uids = row.uids.map(String).sort();
+        const entry = entries.find(e => Array.isArray(e?.u) && e.u.length === uids.length &&
+            e.u.every((uid, i) => String(uid) === uids[i]));
+        const recap = entry?.r;
+        if (!entry || !Number.isSafeInteger(entry.n) || entry.n < 1 || !Number.isSafeInteger(entry.w) ||
+            entry.w < 0 || entry.w > entry.n || !Number.isFinite(entry.at) || entry.at <= 0 ||
+            recap?.boss !== data.foe || typeof recap.won !== 'boolean' ||
+            (recap.won ? !entry.w : entry.w === entry.n)) return null;
+        if (data.bossStats?.hp && recap.hp !== data.bossStats.hp) return null;
+        // A UID may be kept while evolving, and lent Pokémon can disappear.
+        // The native history's saved forms must still match the proposed lineup.
+        if (uids.some((uid, i) => {
+            const m = entry.m?.[i];
+            return !data.forms?.[uid] || m?.[0] !== data.forms[uid] || m[1] !== 100 || m[2] !== 1;
+        })) return null;
+        // One Deoxys zone contains several bosses; only the last recap identifies
+        // the boss form. Never attribute that zone's lifetime totals to one form.
+        const latestOnly = data.id === 386 && entry.n > 1;
+        const note = latestOnly ? '同区有多个首领形态，仅统计最近一次可核对的结算。' :
+            '本机游戏战绩，同队换位合计。' + (tier === 5 && !data.megaRaid ? '五阶含首通与重打。' : '') +
+            (data.capture ? '只统计击败首领，未按队伍记录捕获次数。' : '');
+        return {source: 'game', note, wins: latestOnly ? Number(recap.won) : entry.w,
+            total: latestOnly ? 1 : entry.n, lastAt: entry.at,
+            bestMs: !latestOnly && Number.isFinite(entry.t) && entry.t > 0 ? entry.t : null};
+    }
+
+    function battleRecord(data, row = data?.best) {
+        if (!battleHistory || !data?.recordTrainer || data.daily || !row?.uids?.length) return null;
+        let owner;
+        try {
+            const trainer = JSON.parse(localStorage.getItem(SAVE_KEY))?.trainer;
+            if (!trainer || (!trainer.id && !trainer.since)) return null;
+            owner = (trainer.since || 0) + ':' + (trainer.id || '');
+        } catch { return null; }
+        if (owner !== data.recordTrainer) return null;
+        if (battleHistory.owner !== owner) battleHistory = {owner, table: null, readAt: 0, reading: false};
+        const cache = battleHistory;
+        if (!cache.reading && (!cache.readAt || performance.now() - cache.readAt >= 750)) {
+            cache.reading = true;
+            // The game debounces history writes by 300 ms. Read only after a
+            // result is requested, without polling or refreshing the friends list.
+            setTimeout(async () => {
+                if (cache !== battleHistory) return;
+                cache.table = await readBattleHistory(owner).catch(() => null);
+                cache.readAt = performance.now();
+                cache.reading = false;
+                if (cache === battleHistory) window.dispatchEvent(new Event('pc-battle-record'));
+            }, 350);
+        }
+        return matchingBattleRecord(cache.table, data, row);
+    }
+
     async function eliteSimulation(engine, {raw, now, names, target, selected, weekly, friends}, report = data => self.postMessage(data)) {
         const runtime = {Clock: {now: () => now}, UI: {fmt: String}, dispatchEvent() {}, addEventListener() {}};
         const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
@@ -4624,14 +4789,14 @@
                 const foe = zones.eliteFoe(zone);
                 const next = zone.chromaOf ? 0 : zones.eliteNext(zone.id);
                 const chroma = next ? 0 : zones.chromaStage?.(zone.id, foe);
-                if (!next && chroma !== 1 && chroma !== 2) {
-                    // Only a live tier V replay picker may request this completed fight.
-                    if (target?.id !== zone.id || target.tier !== 5 || target.megaRaid || zone.chromaOf ||
-                        !zones.eliteReplay?.(zone.id, 5)) return [];
+                // The game shares a picker between the unlocked shiny fight and the tier V replay.
+                const canReplay = !next && !zone.chromaOf && !!zones.eliteReplay?.(zone.id, 5);
+                if (!next && (chroma !== 1 && chroma !== 2 || (target?.id === zone.id && target.replay))) {
+                    if (!canReplay) return [];
                     return [{id: zone.id, foe, tier: 5, chroma: 0, replay: true, label: name(foe) + ' #' + foe + ' · 第 5 阶重打'}];
                 }
                 const label = chroma === 2 ? '异色团体战' : chroma === 1 ? '异色试炼' : '第 ' + next + ' 阶';
-                return [{id: zone.id, foe, tier: next || 6, chroma, linked: !!zone.chromaOf, label: name(foe) + ' #' + foe + ' · ' + label}];
+                return [{id: zone.id, foe, tier: next || 6, chroma, canReplay, linked: !!zone.chromaOf, label: name(foe) + ' #' + foe + ' · ' + label}];
             });
         const raid = runtime.MegaRaid;
         let raidHint = '';
@@ -4656,7 +4821,7 @@
         if (!target) return {targets, raidHint};
         if (target.megaRaid && raidHint) throw Error(raidHint);
         const current = targets.find(row => row.id === target.id);
-        if (!current || (target.foe != null && current.foe !== target.foe) || current.tier !== target.tier ||
+        if (!current || (target.replay != null && target.replay !== !!current.replay) || (target.foe != null && current.foe !== target.foe) || current.tier !== target.tier ||
             (target.chroma != null && current.chroma !== target.chroma)) {
             throw Error('开放时段、形态或进度已变化，请重新读取挑战。');
         }
@@ -4923,13 +5088,14 @@
         // Some builds unlock raids at rank V without a prior shiny trial win.
         const directRaid = chroma === 2 && !current.linked && !zones.cxOf?.(id, foe)?.won && zones.eliteBest(id) >= 5;
         const {hp, atk, def, spa, spd, spe} = enemyStats ?? runtime.enemyStats();
-        return {bossStats: {hp, atk, def, spa, spd, spe}, tier, best, alternatives, previous, chroma, foe, replay: !!current.replay, loans: loans.info, megaRaid: !!current.megaRaid,
+        return {id, recordTrainer: (save.trainer?.since || 0) + ':' + (save.trainer?.id || ''),
+            bossStats: {hp, atk, def, spa, spd, spe}, tier, best, alternatives, previous, chroma, foe, replay: !!current.replay, loans: loans.info, megaRaid: !!current.megaRaid,
             catchRate: current.megaRaid && (mcap || chroma === 2) ? config.ELITE.CHROMA.CATCH : null,
             capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
-    function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount, local}) {
+    function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount, local, ownOnly}) {
         const save = JSON.parse(localStorage.getItem(SAVE_KEY));
         const members = save?.fmt === 2 ? save.mz?.m : save?.mons;
         const verified = new Set();
@@ -4947,7 +5113,7 @@
             throw Error('好友资格尚未确认，已保留原阵容。请刷新好友名单再试。');
         if (borrowed.length > (daily ? loanLimit : 1) || new Set(borrowed).size !== borrowed.length ||
             (daily && best.uids.length - borrowed.length !== ownCount)) throw Error('队伍借用数量不符，请重新模拟。');
-        if (!loans?.loaded && picker.querySelector('#evt-team .slot.filled[data-uid^="f:"]'))
+        if (!ownOnly && !loans?.loaded && picker.querySelector('#evt-team .slot.filled[data-uid^="f:"]'))
             throw Error('尚未读取好友名单，保留原阵容。请在游戏好友页刷新。');
         const {year, month, day} = parisDateParts(undergroundNow());
         for (const uid of borrowed) {
@@ -4957,19 +5123,19 @@
             verified.add(uid);
         }
         if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
-        setPickerTeam(picker, best.uids, numbers);
+        setPickerTeam(picker, best.uids, numbers, {verifyGuests: ownOnly});
         const slots = picker.querySelectorAll('#evt-team .slot.filled[data-uid]');
         if (slots.length !== best.uids.length || best.uids.some((uid, i) => slots[i].dataset.uid !== uid))
             throw Error('上阵后队员或顺序与推荐不符，请检查当前队伍。');
     }
 
-    function setPickerTeam(picker, desired, numbers) {
+    function setPickerTeam(picker, desired, numbers, {allowEmpty = false, verifyGuests = false} = {}) {
         const search = picker.querySelector('#evt-search');
         const grid = picker.querySelector('#evt-pc');
         const slots = () => [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
         const lineup = () => slots().map(slot => slot.dataset.uid);
         const original = lineup();
-        if (!search || !grid || !desired.length || !picker.matches('#evt-pick.open')) throw Error('请重新打开配队页。');
+        if (!search || !grid || (!desired.length && !allowEmpty) || !picker.matches('#evt-pick.open')) throw Error('请重新打开配队页。');
         const shiny = picker.querySelector('#evt-shiny.on');
         if (picker.querySelector('#evt-active [data-clear]:not([data-clear="q"]):not([data-clear="shiny"]):not([data-clear="all"])')) {
             throw Error('请先清除仓库筛选，再点一键上阵。');
@@ -5021,7 +5187,7 @@
             // Temporarily show the entire PC so a rollback can also find non-shiny members.
             shiny?.click();
             // The game virtualizes the PC. Search by Pokédex number and verify each individual UID.
-            if (original.some(uid => !friendUID(uid) && !numbers[uid]) || desired.some(uid => !original.includes(uid) && !find(uid))) {
+            if (original.some(uid => friendUID(uid) ? verifyGuests && !lend : !numbers[uid]) || desired.some(uid => !original.includes(uid) && !find(uid))) {
                 throw Error('仓库成员已变化，请清除筛选后重新模拟。');
             }
             try { setTeam(desired); }
@@ -5064,8 +5230,31 @@
                 bar.style.flex = 'none';
                 foot.before(bar);
                 const region = daily ? trigger.dataset.raidEdit || trigger.dataset.raidLend || trigger.dataset.raidGo : undefined;
-                openElitePicker = {id, tier, picker, daily, megaRaid, region};
+                let replay = false, dual = false;
+                if (!daily && !megaRaid && tier >= 5 && ![64901, 64902, 64903, 64904].includes(id)) {
+                    try {
+                        const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[id];
+                        const complete = ((state?.r || state)?.t || 0) >= 5;
+                        dual = tier === 6 && complete;
+                        replay = tier === 5 && complete;
+                    } catch { /* The simulation will report an unreadable save. */ }
+                }
+                openElitePicker = {id, tier, picker, daily, megaRaid, region, dual, replay};
                 const cancel = mountEliteSimulation(bar, openElitePicker);
+                const frame = bar.closest('.evt-pick');
+                function revealPickerTools() {
+                    if (!frame || !bar.isConnected || !picker.classList.contains('open')) return;
+                    const edge = frame.getBoundingClientRect();
+                    const tools = bar.getBoundingClientRect();
+                    const clipped = Math.min(edge.bottom, window.innerHeight) - tools.bottom - 8;
+                    if (clipped < -1 && tools.top >= edge.top) frame.scrollTop -= clipped;
+                }
+                const sizeWatcher = frame && typeof ResizeObserver === 'function' ?
+                    new ResizeObserver(revealPickerTools) : null;
+                sizeWatcher?.observe(bar);
+                if (sizeWatcher) sizeWatcher.observe(frame);
+                requestAnimationFrame(revealPickerTools);
+                window.dispatchEvent(new Event('pc-elite-layout'));
                 const observer = new MutationObserver(() => {
                     if (!picker.classList.contains('open')) dispose?.();
                 });
@@ -5074,7 +5263,9 @@
                     observer.disconnect();
                     cancel();
                     openElitePicker = null;
+                    sizeWatcher?.disconnect();
                     bar.remove();
+                    window.dispatchEvent(new Event('pc-elite-layout'));
                     dispose = null;
                 };
             }, 0);
@@ -5110,38 +5301,95 @@
             if (data.chroma) return data.chroma === 1 ? '异色试炼' : '异色团体战';
             return '精英挑战 ' + data.tier + ' 阶' + (data.replay ? '重打' : '');
         }
+        // All text is created as DOM text, including names supplied by the game or friends.
+        function styled(tag, label, style) {
+            const node = element(tag, label);
+            node.style.cssText = style;
+            return node;
+        }
+        const card = 'background:#1b3032;border-radius:10px;color:#edf9f6;padding:9px 10px;font:13px/1.45 system-ui,sans-serif;min-width:0';
+        const flex = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
+        const buttonStyle = 'padding:6px 10px;border:1px solid #476b66;color:#caffea;background:#1b3032;border-radius:8px;min-height:34px;font:600 13px/1.35 system-ui,sans-serif;cursor:pointer';
+        const percent = row => +(100 * row.wins / row.trials).toFixed(2);
+        const mini = text => styled('div', text, 'font-size:12px;color:#bdcecb');
+        function expand(title, ...contents) {
+            const section = element('details');
+            section.append(styled('summary', title, 'cursor:pointer;color:inherit;line-height:2.35;font-size:13px'), ...contents);
+            return section;
+        }
+        let refreshStats = null;
         function displayRate(data) {
+            try { localStorage.setItem('pokecatch-plugin.last-battle', battleName(data)); } catch { /* Storage is optional. */ }
+            refreshStats = null;
             if (data.daily) { result.hidden = true; return; }
-            const main = element('strong', (data.local ? '本机估算 · ' : '') + (data.capture ? '击败首领' : '模拟') + rate(data.best));
-            main.style.cssText = 'font-size:1.12em;color:inherit';
-            const boss = data.bossStats;
-            const mode = element('div', battleName(data) + ' · HP ' + boss.hp.toLocaleString('zh-CN') + ' · 速度 ' + boss.spe);
-            mode.style.fontWeight = 'bold';
-            result.replaceChildren(mode, main);
-            if (data.capture) result.append(' · 不含捕获判定');
-            const detail = element('details');
-            detail.append(element('summary', '首领能力'), element('div',
-                '攻击 ' + boss.atk + ' · 防御 ' + boss.def + ' · 特攻 ' + boss.spa + ' · 特防 ' + boss.spd));
-            result.append(detail);
-            if (data.catchRate != null) result.append(element('div',
-                '每球捕获率 ' + +(100 * data.catchRate).toFixed(2) + '% · 无法预测第几球会成功'));
-            if (data.previous) result.append(element('div', '模拟前阵容' + rate(data.previous)));
-            else if (data.hadTeam) result.append(element('div', '原阵容有不符合条件的成员，未参与对比。'));
+            const current = data.best, boss = data.bossStats;
+            const title = styled('strong', battleName(data) + ' · HP ' + boss.hp.toLocaleString('zh-CN') + ' · 速度 ' + boss.spe, 'font-size:13px');
+            const box = styled('div', undefined, card);
+            const scores = styled('div', undefined, 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:5px');
+            function score(label) {
+                const column = element('div');
+                const value = styled('strong', '', 'font-size:21px;color:#92ecc6;display:block');
+                const note = mini('');
+                column.append(mini(label + ' '), value, note);
+                scores.append(column);
+                return {value, note};
+            }
+            const sim = score((data.capture ? '击败首领胜率' : '模拟胜率') + ' · ' + current.trials + ' 场');
+            sim.value.textContent = percent(current) + '%';
+            sim.note.textContent = current.wins + ' 胜 ' + (current.trials - current.wins) + ' 负';
+            const actual = score('同队实战胜率');
+            actual.value.style.color = '#eef8f7';
+            const historyText = mini('');
+            const history = expand('战绩 · ' + battleName(data), historyText);
+            refreshStats = () => {
+                const row = typeof battleRecord === 'function' && battleRecord(data, current);
+                actual.value.textContent = row?.total ? +(100 * row.wins / row.total).toFixed(2) + '%' : '—';
+                actual.note.textContent = row?.total ? row.wins + ' 胜 / ' + row.total + ' 场' : '暂无同队记录';
+                historyText.textContent = row?.total ? [row.wins + ' 胜 ' + (row.total - row.wins) + ' 负',
+                    row.bestMs > 0 ? '最快 ' + +(row.bestMs / 1000).toFixed(2) + ' 秒' : '',
+                    row.lastAt ? '最近 ' + new Date(row.lastAt).toLocaleString('zh-CN') : '',
+                    row.note].filter(Boolean).join(' · ') : (row?.note || '当前模式与队员暂无可读取的本机战绩。');
+            };
+            history.addEventListener('toggle', () => { if (history.open) refreshStats?.(); });
+            refreshStats();
+            box.append(title, scores);
+            if (data.capture || data.local) box.append(mini([data.local && '本机估算', data.capture && '不含捕获判定'].filter(Boolean).join(' · ')));
+            if (data.catchRate != null) box.append(mini('每球捕获率 ' + +(100 * data.catchRate).toFixed(2) + '% · 无法预测第几球会成功'));
+            if (data.previous) {
+                const before = percent(data.previous), after = percent(current);
+                const delta = +(after - before).toFixed(2);
+                const change = delta === 0 ? '与原队持平' : (delta > 0 ? '比原队提高 ' : '比原队低 ') + Math.abs(delta) + ' 个百分点';
+                const heading = styled('div', '模拟对比 · ' + change, 'margin-top:8px;color:' + (delta < 0 ? '#ffcb87' : '#92ecc6'));
+                box.append(heading);
+                for (const [label, n, color] of [['原队', before, '#91abba'], [current.form ? '换位队' : '推荐队', after, '#92ecc6']]) {
+                    const line = styled('div', undefined, 'display:grid;grid-template-columns:42px minmax(30px,1fr) 54px;align-items:center;gap:6px;font-size:12px;margin-top:4px');
+                    const track = styled('div', undefined, 'height:6px;border-radius:5px;overflow:hidden;background:#0e2125');
+                    track.append(styled('div', undefined, 'height:100%;width:' + n + '%;background:' + color));
+                    line.append(element('span', label), track, styled('span', n + '%', 'text-align:right'));
+                    box.append(line);
+                }
+            } else if (data.hadTeam) box.append(mini('原阵容有不符合条件的成员，未参与对比。'));
+            if (!current.wins) box.append(mini('首领平均剩余 ' + (current.remaining * 100).toFixed(1) + '% 血量'));
+            const members = element('div');
+            current.team.forEach((text, i) => members.append(mini((i + 1) + '. ' + text)));
+            members.append(mini('初筛 ' + data.tested + ' 套，另用 80 场验证胜率。可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega'));
+            const bossStats = mini('攻击 ' + boss.atk + ' · 防御 ' + boss.def + ' · 特攻 ' + boss.spa + ' · 特防 ' + boss.spd);
+            box.append(history, expand('出战顺序与借用来源', members), expand('首领能力', bossStats));
+            result.replaceChildren(box);
             result.hidden = false;
         }
         function summary(data) {
             const row = data.best;
             const count = row.uids.filter(friendUID).length;
-            const loanText = !data.loans ? (data.replay ? '重打仅限自有 · ' : '') : !data.loans.loaded ? '好友名单未读取 · ' :
+            const loanText = data.ownOnly ? (data.replay ? '重打仅限自有 · ' : '只用自有 · ') :
+                !data.loans ? '' : !data.loans.loaded ? '好友名单未读取 · ' :
                 '好友可用 ' + data.loans.rows.filter(r => !r.reason).length + ' 只 · 入选 ' + count + ' 只 · ';
             if (data.daily) return (data.local ? '本机估算 · ' : '') + data.label + ' · ' + loanText + row.team.join('、') + ' · 按首领克制推荐。';
-            return loanText + '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
-                (row.wins ? '' : ' · 首领平均剩余 ' + (row.remaining * 100).toFixed(1) + '% 血量') +
-                ' · ' + row.team.join(' → ');
+            return loanText + data.label;
         }
         function setVariants(data) {
             if (data.daily) { variants.hidden = true; return; }
-            variants.replaceChildren(new Option('推荐 · ' + rate(data.best), '0'),
+            variants.replaceChildren(new Option('推荐阵容', '0'),
                 ...data.alternatives.map((row, i) => new Option(row.form + ' · ' + rate(row), String(i + 1))));
             variants.hidden = !data.alternatives.length;
         }
@@ -5151,13 +5399,13 @@
             recommendation = {...recommendation, data: {...data, best: data.alternatives[+variants.value - 1] || data.best}};
             displayRate(recommendation.data);
             output.textContent = summary(recommendation.data);
-            output.scrollTop = 0;
+            scrollView.scrollTop = output.scrollTop = 0;
         });
         const matches = (a, b) => a && b && a.id === b.id && a.tier === b.tier && a.region === b.region;
         function currentLoans(preview) {
             try {
                 const save = JSON.parse(localStorage.getItem(SAVE_KEY));
-                return preview.loanKey === eliteLoanKey(save, undergroundNow(), loanSnapshot(save));
+                return preview.loanKey === eliteLoanKey(save, undergroundNow(), preview.data.ownOnly ? null : loanSnapshot(save));
             } catch { return false; }
         }
         const fresh = preview => {
@@ -5188,25 +5436,148 @@
                 return !!record?.won || preview.data.linked || (preview.data.directRaid && tier >= 5);
             } catch { return false; }
         };
-        const inlineTarget = inline && {id: inline.id, tier: inline.tier, daily: inline.daily, megaRaid: inline.megaRaid, region: inline.region};
+        const base = inline && {id: inline.id, tier: inline.tier, daily: inline.daily, megaRaid: inline.megaRaid,
+            region: inline.region, canReplay: !!inline.dual, replay: !!inline.replay};
         const runLabel = inline?.daily ? '推荐队伍' : '模拟配队';
-        let recommendation;
+        const modes = styled('div', undefined, 'display:flex;gap:3px;background:#0e1b1d;padding:3px;border-radius:9px');
+        const shinyMode = element('button', '异色团体战');
+        const replayMode = element('button', '精英五阶重打');
+        modes.append(shinyMode, replayMode);
+        const permission = styled('label', undefined, flex + ';cursor:pointer;font-size:13px;min-height:30px');
+        const allow = styled('input', undefined, 'width:16px;height:16px;accent-color:#92ecc6;margin:0');
+        allow.type = 'checkbox';
+        allow.checked = true;
+        permission.append(allow, '允许借用好友');
+        const controls = styled('div', undefined, flex + ';justify-content:space-between;margin-bottom:4px');
+        controls.append(modes, permission);
+        const hint = styled('div', undefined, 'font-size:12px;line-height:1.4;opacity:.9;margin-bottom:5px');
+        const restore = element('button', '还原原队');
+        for (const node of [shinyMode, replayMode, restore]) node.type = 'button';
+        restore.style.cssText = buttonStyle;
+        restore.hidden = true;
+        const buttons = styled('div', undefined, flex + ';margin-bottom:4px');
+        buttons.append(run, apply, restore);
+        const body = element('div');
+        const scrollView = inline ? view : body;
+        let recommendation, active, cached, undo;
+        let targets = [], useReplay = false, checking = false;
+        const currentBase = () => base || targets[select.selectedIndex];
+        function targetNow() {
+            const option = currentBase();
+            if (!option) return;
+            if (useReplay && option.canReplay) return {...option, replay: true, tier: 5, chroma: 0};
+            return option;
+        }
+        const primary = item => item?.daily ? '自有 2 只，最多借 4 只，限 100 级闪光。' :
+            battleName({...item, chroma: item.chroma || (item.tier === 6 ? 2 : 0)}) + ' · 仅选 100 级闪光。';
+        function syncControls() {
+            const item = targetNow();
+            controls.hidden = hint.hidden = !item;
+            if (!item) return;
+            modes.hidden = !item.canReplay;
+            modes.style.display = modes.hidden ? 'none' : 'flex';
+            shinyMode.textContent = currentBase()?.chroma === 1 ? '异色试炼' : '异色团体战';
+            for (const button of [shinyMode, replayMode]) {
+                const on = (button === replayMode) === useReplay;
+                button.style.cssText = buttonStyle + ';border:none;background:' + (on ? '#30534c' : 'transparent') + ';color:' + (on ? '#e1fff3' : '#a5beba');
+                button.setAttribute('aria-pressed', String(on));
+            }
+            permission.hidden = !!item.replay;
+            permission.style.display = item.replay ? 'none' : 'flex';
+            restore.hidden = !undo || (undo.prior.some(friendUID) && (item.replay || !allow.checked));
+            if (inline) { inline.tier = item.tier; inline.replay = !!item.replay; }
+            hint.textContent = item.canReplay ? '仅切换配队模拟。上阵后请点游戏的「' +
+                (useReplay ? '再次挑战 · 精英Ⅴ' : shinyMode.textContent) + '」。' :
+                primary(item) + '不会自动开战。';
+        }
+        function lock(flag) {
+            read.disabled = select.disabled = allow.disabled = replayMode.disabled = shinyMode.disabled = flag;
+            variants.disabled = restore.disabled = apply.disabled = flag;
+        }
+        function clearRecommendation() {
+            recommendation = elitePreview = refreshStats = null;
+            result.hidden = variants.hidden = true;
+            apply.hidden = !inline;
+            result.replaceChildren();
+            loanBox.replaceChildren();
+            output.replaceChildren();
+            syncControls();
+            scrollView.scrollTop = 0;
+        }
+        for (const mode of [shinyMode, replayMode]) mode.addEventListener('click', () => {
+            if (active || checking || !currentBase()?.canReplay || useReplay === (mode === replayMode)) return;
+            useReplay = mode === replayMode;
+            clearRecommendation();
+        });
+        allow.addEventListener('change', clearRecommendation);
+        const statsChanged = () => refreshStats?.();
+        window.addEventListener('pc-battle-record', statsChanged);
+        function loadPreview(preview) {
+            recommendation = preview;
+            useReplay = !!(preview.data.replay && currentBase()?.canReplay);
+            if (!preview.data.replay) allow.checked = !preview.data.ownOnly;
+            syncControls();
+            setVariants(preview.original);
+            variants.selectedIndex = preview.original.alternatives.indexOf(preview.data.best) + 1;
+            displayRate(preview.data);
+            showLoans(loanBox, preview.data.loans);
+            output.textContent = '已载入推荐阵容 · ' + summary(preview.data);
+        }
+        select.style.cssText = 'max-width:100%;width:100%';
+        output.style.cssText = 'font-size:13px;line-height:1.4;overflow-wrap:anywhere;margin:4px 0;max-height:6em;overflow:auto';
+        loanBox.style.cssText = 'font-size:13px;line-height:1.45;overflow-wrap:anywhere';
+        body.append(output, variants, result, loanBox);
         if (inline) {
+            view.style.cssText = 'display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:flex-start;gap:0;flex:none;max-height:min(41vh,330px);max-height:min(41dvh,330px);overflow:auto;overscroll-behavior:contain;padding:5px 8px;min-width:0;background:#132427;color:#e6f5f1;font:13px/1.4 system-ui,sans-serif';
+            body.style.cssText = 'min-height:0;flex:none';
+            controls.style.flex = hint.style.flex = 'none';
+            controls.style.order = '-2';
+            hint.style.order = '-1';
+            buttons.style.cssText += ';flex:none;position:sticky;top:0;background:#132427;z-index:1;padding:2px 0';
             run.hidden = false;
-            run.className = 'btn small primary';
+            run.style.cssText = buttonStyle;
+            apply.style.cssText = buttonStyle + ';background:#92ecc6;color:#0d372e';
             run.textContent = runLabel;
-            output.style.cssText = 'flex:1 1 160px;line-height:1.4;overflow-wrap:anywhere;max-height:6em;overflow:auto';
-            view.append(run, apply, variants, result, output, loanBox);
-            if (!inline.daily && matches(inline, elitePreview) && fresh(elitePreview)) {
-                recommendation = elitePreview;
-                setVariants(recommendation.original);
-                variants.selectedIndex = recommendation.original.alternatives.indexOf(recommendation.data.best) + 1;
-                displayRate(recommendation.data);
-                showLoans(loanBox, recommendation.data.loans);
-                output.textContent = '已载入推荐阵容 · ' + summary(recommendation.data);
-            } else output.textContent = inline.daily ? '自有 2 只，最多借 4 只，限 100 级闪光。不会自动开战。' :
-                battleName({...inline, chroma: inline.tier === 6 ? 2 : 0}) + ' · 仅选 100 级闪光。配队后不会自动开始挑战。';
-        } else view.append(read, select, run, apply, variants, result, loanBox, output);
+            view.append(buttons, controls, hint, body);
+            inline.loadPreview = loadPreview;
+            inline.remember = (prior, after, numbers) => {
+                if (sameTeam(prior, after)) return;
+                undo = {prior, after, numbers};
+                restore.hidden = prior.some(friendUID) && (targetNow()?.replay || !allow.checked);
+                restore.textContent = prior.length ? '还原原队' : '还原空队';
+            };
+            inline.busy = () => !!(active || checking);
+            inline.status = text => { output.textContent = text; scrollView.scrollTop = 0; };
+        } else {
+            const actions = styled('div', undefined, 'display:flex;flex-direction:column');
+            controls.style.order = '-2';
+            hint.style.order = '-1';
+            actions.append(buttons, controls, hint);
+            view.append(read, select, actions, body);
+        }
+        syncControls();
+        if (inline && !inline.daily && matches(inline, elitePreview) && fresh(elitePreview)) loadPreview(elitePreview);
+        function lineup(picker) {
+            return [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')].map(node => node.dataset.uid);
+        }
+        function sameTeam(a, b) { return a.length === b.length && a.every((id, i) => id === b[i]); }
+        restore.addEventListener('click', () => {
+            if (active || checking || !undo || !inline || openElitePicker !== inline) return;
+            if (undo.prior.some(friendUID) && (targetNow()?.replay || !allow.checked)) return;
+            if (!sameTeam(lineup(inline.picker), undo.after)) {
+                output.textContent = '队伍已手动调整，已保留当前阵容。';
+            } else {
+                try {
+                    setPickerTeam(inline.picker, undo.prior, undo.numbers, {allowEmpty: true});
+                    output.textContent = '已还原上次一键配队前的阵容。';
+                } catch (error) { output.textContent = error.message; return; }
+            }
+            restore.hidden = true;
+            undo = null;
+            scrollView.scrollTop = 0;
+        });
+        const compatible = (preview, open) => matches(preview, open) ||
+            (open?.dual && preview.id === open.id && (preview.data.replay || preview.tier === 6) && !preview.data.megaRaid);
         function equip(preview) {
             const current = openElitePicker;
             if (!currentLoans(preview)) {
@@ -5220,26 +5591,34 @@
                 output.textContent = '首领或进度已变化，请重新打开配队页。';
                 return;
             }
-            if (!matches(preview, current) || !current.picker.matches('#evt-pick.open')) {
+            if (!compatible(preview, current) || (!inline && current.busy()) || !current.picker.matches('#evt-pick.open')) {
                 output.textContent = '请打开对应神兽和阶数的精英配队页。';
                 return;
             }
             try {
+                if (!inline) current.loadPreview(preview);
+                const before = lineup(current.picker);
                 applyEliteTeam(current.picker, preview.data);
+                current.remember(before, preview.data.best.uids, preview.data.numbers);
                 output.textContent = '已按推荐顺序上阵 · ' + summary(preview.data);
-                output.scrollTop = 0;
+                if (!inline) current.status(output.textContent);
+                scrollView.scrollTop = output.scrollTop = 0;
             } catch (error) { output.textContent = error.message; }
         }
         apply.addEventListener('click', async () => {
-            if (active) return;
-            const checkedLoans = !!recommendation;
+            if (active || checking) return;
+            const checkedLoans = recommendation && !recommendation.data.ownOnly;
             if (checkedLoans) {
+                checking = true;
+                lock(true);
+                run.disabled = true;
                 output.textContent = '正在核对好友名单…';
-                await ensureFriends();
+                try { await ensureFriends(); }
+                finally { checking = false; lock(false); run.disabled = false; }
             }
             if (active || !view.isConnected || (inline && openElitePicker !== inline)) return;
             if (!fresh(recommendation)) {
-                const target = inlineTarget || targets[select.selectedIndex];
+                const target = targetNow();
                 if (target) start(target, {autoEquip: true, refreshLoans: !checkedLoans});
                 else output.textContent = '推荐已过期，请重新模拟。';
                 return;
@@ -5247,15 +5626,15 @@
             useRecommendation();
         });
         function useRecommendation() {
-            if (inline || matches(recommendation, openElitePicker)) return equip(recommendation);
+            if (inline || compatible(recommendation, openElitePicker)) return equip(recommendation);
             const {id, tier} = recommendation;
-            const stage = tier === 6 ? '[data-lz-chroma]' : '[data-lz-tier="' + tier + '"]:not([data-lz-chroma])';
+            const stage = tier === 6 ? '[data-lz-chroma]' : '[data-lz-tier="' + tier + '"]' + (recommendation.data.replay ? '' : ':not([data-lz-chroma])');
             const trigger = recommendation.data.megaRaid
                 ? document.querySelector(`[data-mr-team="${id}"][data-mr-tier="${tier}"]:not(:disabled)`)
                 : document.querySelector(`[data-lz-team="${id}"]${stage}:not(:disabled)`);
             if (!trigger || !trigger.getClientRects().length || document.querySelector('#evt-pick.open')) {
                 elitePreview = recommendation;
-                output.textContent = rate(recommendation.data.best) + ' · ' + recommendation.data.label + ' · 请收起插件，进入对应挑战，点队伍头像，再点「一键配队」。5 分钟内无需重复模拟。';
+                output.textContent = rate(recommendation.data.best) + ' · ' + recommendation.data.label + ' · 请收起插件，进入对应挑战，点队伍头像，核对模式后再点「一键配队」。';
                 return;
             }
             const preview = recommendation;
@@ -5263,55 +5642,47 @@
             trigger.click();
             setTimeout(() => { if (preview === recommendation) equip(preview); }, 0);
         }
-        let targets = [];
-        let active;
-        let cached;
         function finish() {
             runningPreviews.delete(active);
             active.controller.abort();
             active.worker?.terminate();
             if (active.url) URL.revokeObjectURL(active.url);
             active = null;
-            read.disabled = select.disabled = false;
+            lock(false);
             apply.hidden = !inline && !recommendation;
             run.hidden = !inline && !targets.length;
             run.textContent = runLabel;
         }
         function show(data) {
             if (data.error) throw Error(data.error);
-            showLoans(loanBox, data.loans);
+            showLoans(loanBox, data.ownOnly ? null : data.loans);
             if (data.targets) {
                 targets = data.targets;
+                useReplay = false;
                 select.replaceChildren(...targets.map(row => new Option(row.label, String(row.id))));
                 select.hidden = !targets.length;
+                syncControls();
                 output.textContent = (data.local ? '本机估算 · ' : '') + (targets.length ? '仅用 100 级闪光。捕获阶段的胜率仅指击败首领。' : '当前没有可模拟的挑战。') + (data.raidHint || '');
                 return;
             }
-            const {best, tested, label} = data;
             setVariants(data);
             displayRate(data);
-            if (inline) {
-                output.textContent = summary(data);
-                output.scrollTop = 0;
-                apply.hidden = false;
-                return;
-            }
-            output.replaceChildren(element('p', label));
-            output.append(element('p', '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega'));
-            if (!best.wins) field(output, '未通关 · 首领平均剩余血量　', (best.remaining * 100).toFixed(1) + '%');
-            const list = element('ol');
-            list.append(...best.team.map(text => element('li', text)));
-            output.append(element('p', best.wins ? '推荐出场顺序' : '最接近通关的出场顺序'), list,
-                element('p', `共初筛 ${tested} 套，按决选胜场优先推荐，另用 80 场验证。模拟结果仅供参考。`, 'muted'));
+            output.textContent = summary(data);
+            scrollView.scrollTop = output.scrollTop = 0;
+            apply.hidden = false;
         }
         async function start(target, {autoEquip = false, retried = false, refreshLoans = false} = {}) {
             const job = {controller: new AbortController(), feature: 'elite'};
             active = job;
             runningPreviews.add(job);
-            recommendation = null;
+            recommendation = refreshStats = null;
+            scrollView.scrollTop = 0;
+            result.replaceChildren();
+            variants.replaceChildren();
+            const ownOnly = !!target && (!!target.replay || !allow.checked);
             loanBox.replaceChildren();
             result.hidden = variants.hidden = true;
-            read.disabled = select.disabled = true;
+            lock(true);
             run.hidden = false;
             run.textContent = '停止模拟';
             apply.hidden = true;
@@ -5353,7 +5724,7 @@
                     const script = `${simulationName}\n${loanRoster}\nonmessage=async({data})=>{try{postMessage(await (${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
                     cached = {script, names, bundle};
                 }
-                if (target && refreshLoans) {
+                if (target && refreshLoans && !ownOnly) {
                     output.textContent = '正在读取好友借用名单…';
                     await ensureFriends();
                 }
@@ -5361,7 +5732,7 @@
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (!raw) throw Error('找不到本机游戏存档。');
                 const save = JSON.parse(raw);
-                const friends = loanSnapshot(save);
+                const friends = ownOnly ? null : loanSnapshot(save);
                 const now = undergroundNow();
                 const loanKey = eliteLoanKey(save, now, friends);
                 const receive = ({data}) => {
@@ -5371,6 +5742,7 @@
                         return;
                     }
                     try {
+                        if (ownOnly) { data.ownOnly = true; data.loans = null; }
                         show(data);
                         if (data.best && target) {
                             recommendation = {id: target.id, tier: target.tier, region: target.region, loanKey, at: Date.now(), data, original: data};
@@ -5416,17 +5788,19 @@
         }
         read.addEventListener('click', () => start());
         select.addEventListener('change', () => {
-            recommendation = null;
-            result.hidden = variants.hidden = apply.hidden = true;
-            output.replaceChildren();
+            useReplay = false;
+            clearRecommendation();
         });
         run.addEventListener('click', () => {
             if (active) {
                 finish();
                 output.textContent = '已停止模拟。';
-            } else start(inlineTarget || targets[select.selectedIndex], {refreshLoans: true});
+            } else if (!checking) start(targetNow(), {refreshLoans: true});
         });
-        return () => { if (active) finish(); };
+        return () => {
+            window.removeEventListener('pc-battle-record', statsChanged);
+            if (active) finish();
+        };
     }
 
     // One wave ends when its last team returns. Only departures count against today's quota.
@@ -6614,7 +6988,7 @@
         tick();
     }
 
-    function mountLauncher(host, panel, launcher) {
+    function mountLauncher(host, panel, launcher, automation) {
         const key = 'pokecatch-plugin.launcher-position';
         const clamp = (n, max) => Math.max(0, Math.min(max, n));
         let position, drag, suppressClick = false;
@@ -6636,8 +7010,9 @@
                 x: clamp(pointer.clientX - drag.offsetX - left, dx) / (dx || 1),
                 y: clamp(pointer.clientY - drag.offsetY - top, dy) / (dy || 1)
             };
-            const x = left + clamp(position ? position.x * dx : dx - 6, dx);
-            const y = top + clamp(position ? position.y * dy : dy - 6, dy);
+            const avoidPicker = !position && panel.hidden && document.querySelector('#evt-pick.open .pc-elite-tools');
+            const x = avoidPicker ? left : left + clamp(position ? position.x * dx : dx - 6, dx);
+            const y = avoidPicker ? top : top + clamp(position ? position.y * dy : dy - 6, dy);
             Object.assign(host.style, {left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto'});
             if (panel.hidden) return;
             const above = y - top - 6, below = top + height - y - rect.height - 6;
@@ -6652,6 +7027,12 @@
                 maxHeight: Math.max(0, panelHeight) + 'px'
             });
         }
+        automation.launch = (text, status) => {
+            if (drag || !panel.hidden || (launcher.textContent === text && launcher.dataset.status === status)) return;
+            launcher.textContent = text;
+            launcher.dataset.status = status;
+            layout();
+        };
         launcher.title = '点击展开或收起，拖动可移动位置';
         launcher.addEventListener('pointerdown', event => {
             if (!event.isPrimary || event.button !== 0) return;
@@ -6670,6 +7051,8 @@
             panel.hidden = !panel.hidden;
             launcher.setAttribute('aria-expanded', String(!panel.hidden));
             launcher.textContent = panel.hidden ? 'pokecatch插件' : '收起插件';
+            launcher.dataset.status = '';
+            automation.onPanelToggle();
             layout();
             if (!panel.hidden) panel.focus({preventScroll: true});
         }
@@ -6700,6 +7083,7 @@
         });
         window.addEventListener('resize', () => layout());
         window.visualViewport?.addEventListener('resize', () => layout());
+        window.addEventListener('pc-elite-layout', () => layout());
         window.visualViewport?.addEventListener('scroll', () => layout());
         layout();
     }
@@ -7185,6 +7569,20 @@
         let resumeAt = 0;
         let lastRaw, snapshot;
         const running = () => automation.owner === 'mega';
+        let done = 0;
+        const taskControl = registerAutoTask(automation, 'mega', status, () => {
+            const label = item => version(item.variant) + item.stone.name + '进化石';
+            return {
+                title: farm ? version(farm.variant) + '超级石' : '超级石获取',
+                target: farm ? farm.stone.name + '进化石' : '核对队列条件',
+                detail: farm ? status.textContent.replace(label(farm) + ' · ', '') : status.textContent,
+                progress: [done, done + queue.length], queue: queue.map(label),
+                canPause: !farm?.stopMessage,
+            };
+        }, {changed(paused) {
+            if (!paused) resumeAt = 0;
+            renderQueue();
+        }});
         function read() {
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -7211,7 +7609,7 @@
         }
         function finish(message) {
             farm = null;
-            automation.owner = null;
+            taskControl.stop();
             renderQueue();
             display();
             status.textContent = message;
@@ -7223,7 +7621,7 @@
             queueList.replaceChildren();
             queue.forEach((task, index) => {
                 const current = farm?.task === task;
-                const row = element('li', `${task.stone.name}进化石 · ${version(task.variant)} · ${task.label}${current ? ' · 正在刷' : ''}`);
+                const row = element('li', `${task.stone.name}进化石 · ${version(task.variant)} · ${task.label}${current ? (taskControl.paused ? ' · 已暂停' : ' · 正在刷') : ''}`);
                 const up = element('button', '上移');
                 up.type = 'button';
                 up.disabled = index === 0 || current || queue[index - 1] === farm?.task;
@@ -7264,7 +7662,10 @@
         function selectNext(save, now) {
             for (let i = queue.length - 1; i >= 0; i--) {
                 const {stone, variant} = queue[i];
-                if (hasMegaStone(save, stone.key, variant)) queue.splice(i, 1);
+                if (hasMegaStone(save, stone.key, variant)) {
+                    queue.splice(i, 1);
+                    done++;
+                }
             }
             if (!queue.length) {
                 finish('刷石队列已完成。');
@@ -7293,6 +7694,7 @@
                 return;
             }
             queue.shift();
+            done++;
             if (!queue.length) {
                 finish(message + '刷石队列已完成。');
                 return;
@@ -7308,7 +7710,7 @@
             if (status.textContent !== message) status.textContent = message;
         }
         function tickFarm() {
-            if (!running() || document.hidden) return;
+            if (!running() || taskControl.paused || document.hidden) return;
             let save = read();
             const now = Date.now();
             if (!MEGA_ROUTE_BUILDS.has(gameBuild().build) || !megaLeagueDone(save)) {
@@ -7431,7 +7833,8 @@
                 status.textContent = '请先配置冒险队伍。';
                 return;
             }
-            automation.owner = 'mega';
+            done = 0;
+            taskControl.start();
             resumeAt = 0;
             renderQueue();
             tickFarm();
@@ -7596,7 +7999,7 @@
         start.addEventListener('click', startQueue);
         stop.addEventListener('click', () => {
             if (!running()) return;
-            if (!farm) {
+            if (!farm || taskControl.paused) {
                 finish('已停止自动刷石。');
                 return;
             }
@@ -7637,6 +8040,18 @@
         const mapRoot = () => document.querySelector('#screen-map.active #map-root');
         const active = () => automation.owner === 'league';
         const money = () => Number(save?.stats?.earned) || 0;
+        let pausedEarned = 0;
+        const taskControl = registerAutoTask(automation, 'league', status, () => ({
+            title: '刷联盟', target: '卡洛斯联盟',
+            detail: '重开 ' + rounds + ' 次 · 战斗收入 +' + Math.max(0, money() - initialEarned).toLocaleString() + ' ₽',
+        }), {
+            message: '游戏仍会战斗，请留在地图页，避免挑战冠军。',
+            changed(paused) {
+                read();
+                if (paused) pausedEarned = money();
+                else initialEarned += money() - pausedEarned;
+            },
+        });
 
         function read() {
             try {
@@ -7669,7 +8084,7 @@
             return Boolean(onMap());
         }
         function stopFarm(message) {
-            if (active()) automation.owner = null;
+            taskControl.stop();
             start.disabled = false;
             stop.disabled = true;
             status.textContent = message;
@@ -7683,7 +8098,7 @@
             return '';
         }
         function tick() {
-            if (!active() || document.hidden) return;
+            if (!active() || taskControl.paused || document.hidden) return;
             onMap();
             const now = Date.now();
             if (now >= saveAt) {
@@ -7734,7 +8149,7 @@
             rounds = retryAt = saveAt = 0;
             wentToFirst = false;
             initialEarned = money();
-            automation.owner = 'league';
+            taskControl.start();
             start.disabled = true;
             stop.disabled = false;
             tick();
@@ -7743,7 +8158,7 @@
         const adventure = document.getElementById('screen-adventure');
         if (adventure) {
             new MutationObserver(() => {
-                if (active() && adventure.classList.contains('active')) onMap();
+                if (active() && !taskControl.paused && adventure.classList.contains('active')) onMap();
             }).observe(adventure, {attributes: true, attributeFilter: ['class']});
         }
         document.addEventListener('visibilitychange', tick);
@@ -8151,6 +8566,19 @@
         };
         const tr = key => window.I18N?.['zh-Hans']?.[key] || key;
         const itemName = key => window.I18N_DATA?.['zh-Hans']?.items?.[key] ?? UNDERGROUND_ITEM_NAMES.get(key) ?? key;
+        const taskControl = registerAutoTask(automation, 'dex', status, () => {
+            const remaining = farm.targets.filter(item => !snapshot?.dex?.[item.id]);
+            const current = remaining.find(item => item.id === farm.targetId && item.current);
+            return {
+                title: '图鉴补全 · ' + DEX_REGIONS[region.value], target: current?.name || '等待可用遭遇点',
+                detail: current ? tr(current.current.area) : status.textContent,
+                progress: [farm.targets.length - remaining.length, farm.targets.length],
+                queue: remaining.map(item => item.name),
+            };
+        }, {changed(paused) {
+            if (paused && pending) releaseScan(pending);
+            if (!paused) farm.slot = null; // Revalidate encounter availability before moving.
+        }});
 
         function releaseScan(run) {
             runningPreviews.delete(run);
@@ -8244,7 +8672,7 @@
         }
         function stopFarm(message) {
             farm = null;
-            if (automation.owner === 'dex') automation.owner = null;
+            taskControl.stop();
             stop.hidden = true;
             region.disabled = false;
             scan.disabled = false;
@@ -8252,7 +8680,7 @@
             status.textContent = message;
         }
         function tick() {
-            if (!farm || document.hidden) return;
+            if (!farm || taskControl.paused || document.hidden) return;
             const save = getSave();
             const state = save?.adv;
             if (!state || state.zone || state.event || state.league || state.tower || state.capture?.on === false) {
@@ -8321,7 +8749,7 @@
                 return;
             }
             farm = {targets: targets.map(target => ({...target, current: target.route})), slot: readySlot, retryAt: 0};
-            automation.owner = 'dex';
+            taskControl.start();
             stop.hidden = false;
             region.disabled = scan.disabled = batch.disabled = true;
             tick();
@@ -8515,10 +8943,15 @@
         slots.append(button, output);
         let timer;
         const report = element('p', '', 'muted');
+        let describeSpin;
+        const taskControl = registerAutoTask(automation, 'slotPlan', report, () => describeSpin(), {
+            message: '本转如已开始仍会结算，继续前不要手动旋转。',
+            changed(paused) { if (!paused) describeSpin(true); },
+        });
         function stop(message) {
             clearInterval(timer);
             timer = null;
-            if (automation.owner === 'slotPlan') automation.owner = null;
+            taskControl.stop();
             button.textContent = '按现有金币推荐倍率';
             report.textContent = message;
         }
@@ -8529,7 +8962,16 @@
             const total = best.spins + best.extra;
             const key = bet => bet + 'x3';
             const counts = {...input.counts};
+            describeSpin = resumed => {
+                if (resumed && pending) pending = Date.now();
+                return {
+                    title: '老虎机', target: '×' + (done < best.spins ? best.bet : 1) + ' 倍计划',
+                    detail: '已结算 ' + fmt(done) + ' 转 · 剩余预算 ' + fmt(budget) + ' 金币',
+                    progress: [done, total],
+                };
+            };
             function tick() {
+                if (taskControl.paused || automation.owner !== 'slotPlan') return;
                 try {
                     const root = document.querySelector('#cs-root');
                     const machine = root?.querySelector('.cs-slots');
@@ -8576,7 +9018,7 @@
                     spin.click();
                 } catch (e) { stop('执行已停止 · ' + e.message); }
             }
-            automation.owner = 'slotPlan';
+            taskControl.start();
             button.textContent = '停止执行';
             timer = setInterval(tick, 250);
             tick();
@@ -8866,13 +9308,18 @@
             element('p', '需先完成对应首次捕捉。按当前环境推算未来 30 万次野外判定。自动模式会换章、重开并使用游戏自动捕捉，自动点掉途中闪光捕获卡的「继续」。请保持前台。', 'muted'));
         view.append(box);
         let job, source, bundle, cachedBuild;
+        const taskControl = registerAutoTask(automation, 'targetWild', status, () => ({
+            title: '定向路闪', target: job.target.name, detail: status.textContent,
+        }), {changed(paused) {
+            if (!paused) job.syncAt = 0;
+        }});
         function finish(message) {
             runningPreviews.delete(job);
             job?.controller.abort();
             clearTimeout(job?.timer);
             job?.worker?.terminate();
             if (job?.url) URL.revokeObjectURL(job.url);
-            if (automation.owner === 'targetWild') automation.owner = null;
+            taskControl.stop();
             job = null;
             select.disabled = read.disabled = false;
             run.textContent = '自动获取';
@@ -8924,7 +9371,7 @@
             const task = job = {target, auto, controller: new AbortController(), pending: true, retry: 0};
             select.disabled = read.disabled = true;
             run.textContent = '停止';
-            if (auto) automation.owner = 'targetWild';
+            if (auto) taskControl.start();
             else runningPreviews.add(task);
             info.textContent = '';
             cardNote.textContent = last.textContent = '';
@@ -8979,7 +9426,7 @@
             } catch (e) { if (job === task) finish(e.message); }
         }
         function tick() {
-            if (!job?.auto || job.pending || document.hidden) return;
+            if (!job?.auto || job.pending || taskControl.paused || document.hidden) return;
             try {
                 if (automation.owner !== 'targetWild') return finish('定向获取已停止。');
                 const {target, plan} = job;
@@ -10599,10 +11046,26 @@
             ['捕获与收集', [[1, '指定神兽捕获', 'target'], [3, '特殊获取', 'star'], [4, '超级石获取', 'stone'], [6, '图鉴补全', 'book']]],
             ['预测与交换', [[0, '孵蛋预测', 'egg'], [7, '路闪与游戏城', 'game'], [9, '世界交换预测', 'swap']]],
         ];
-        function control(action, icon, label) {
-            const button = element('button', undefined, 'nav-icon');
+        const taskIndex = {elite: 8, trade: 9, roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
+        const shorts = {elite:'配队', trade:'交换', roamer:'神兽', underground:'通道', special:'特殊获取',
+            mega:'超级石', league:'刷联盟', dex:'图鉴', slotPlan:'老虎机', targetWild:'路闪'};
+        const pinKey = 'pokecatch-plugin.favorites.v1';
+        let pins = [2, 8, 4], editing = false, expanded = false;
+        try {
+            const stored = JSON.parse(localStorage.getItem(pinKey));
+            if (Array.isArray(stored) && stored.every(id => isCounter(id) && id < views.length)) {
+                pins = Array.from(new Set(stored)).slice(0, 3);
+            }
+        } catch {}
+        function action(id, label, handler, cls = 'home-link') {
+            const button = element('button', label, cls);
             button.type = 'button';
-            button.dataset.nav = action;
+            button.dataset.nav = id;
+            if (handler) button.addEventListener('click', handler);
+            return button;
+        }
+        function control(id, icon, label) {
+            const button = action(id, undefined, null, 'nav-icon');
             button.title = label;
             button.setAttribute('aria-label', label);
             button.append(panelIcon(icon));
@@ -10620,74 +11083,252 @@
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
         const settings = element('div', undefined, 'plugin-settings');
-        const choices = [], badges = [];
-        const taskIndex = {elite: 8, trade: 9, roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
-        let lastRaw, empty = '';
-        function updateBadges() {
-            if (panel.hidden || menu.hidden || document.hidden) return;
+        const choices = [], badges = [], tails = [], sections = [];
+        const task = element('section', undefined, 'home-job');
+        const line = element('div', undefined, 'home-line');
+        const state = element('span', '', 'home-state');
+        const fraction = element('span');
+        line.append(state, fraction);
+        const center = element('div', undefined, 'home-line');
+        const primary = element('div');
+        const label = element('strong');
+        const goal = element('div', '', 'home-sub');
+        primary.append(label, goal);
+        const pause = action('pause', '暂停', () => {
+            const owner = automation.owner;
+            if (owner && owner === task.dataset.owner) {
+                const job = automation.jobs[owner];
+                if (job?.read().canPause) job.toggle();
+            }
+            update();
+        }, 'home-outlined');
+        center.append(primary, pause);
+        const progress = element('div', undefined, 'home-meter');
+        const fill = element('span');
+        progress.append(fill);
+        const detail = element('div', '', 'home-sub');
+        const controls = element('div', undefined, 'home-line');
+        const more = action('queue', '查看队列', () => {
+            queue.hidden = !queue.hidden;
+            more.setAttribute('aria-expanded', String(!queue.hidden));
+            more.textContent = queue.hidden ? '查看队列' : '收起队列';
+        });
+        const jump = action('task', '任务详情', () => {
+            if (task.dataset.owner === automation.owner) show(taskIndex[automation.owner]);
+            else update();
+        });
+        jump.append(panelIcon('right'));
+        const queue = element('ol', undefined, 'home-queue');
+        controls.append(more, jump);
+        task.append(line, center, progress, detail, controls, queue);
+        const pinHeader = element('div', undefined, 'home-line home-title');
+        const edit = action('pins', '编辑', () => {
+            editing = !editing;
+            pinMessage.textContent = '';
+            drawMenu();
+            if (!editing) menu.scrollTop = 0;
+        });
+        pinHeader.append(element('strong', '常用功能'), edit);
+        const pinMessage = element('div', '', 'home-sub');
+        pinMessage.setAttribute('role', 'status');
+        const favorites = element('div', undefined, 'menu-group favorites');
+        const otherHead = element('div', undefined, 'home-line home-title');
+        const expand = action('more', '', () => { expanded = !expanded; drawMenu(); });
+        otherHead.append(element('strong', '其他功能'), expand);
+        const other = element('div', undefined, 'home-other');
+        menu.append(task, pinHeader, pinMessage, favorites, otherHead, other);
+        const footer = element('div', undefined, 'home-under');
+        const timing = element('div');
+        const info = element('div', '', 'home-sub');
+        timing.append(element('strong','地下通道'), info);
+        const below = action('progress', '看进度', () => {
+            show(2);
+            views[2].querySelector('[data-ug-page="progress"]')?.click();
+        }, 'home-outlined');
+        footer.append(timing, below);
+        function redrawPin(id) {
+            if (pins.includes(id)) pins = pins.filter(i => i !== id);
+            else if (pins.length < 3) pins.push(id);
+            else {
+                pinMessage.textContent = '最多置顶 3 项。请先点上方已置顶的功能移除。';
+                menu.scrollTop = 0;
+                return;
+            }
+            pinMessage.textContent = '';
+            try { localStorage.setItem(pinKey, JSON.stringify(pins)); }
+            catch { pinMessage.textContent = '本次选择仅在当前页面有效。'; }
+            drawMenu();
+        }
+        function drawMenu() {
+            edit.textContent = editing ? '完成' : '编辑';
+            edit.setAttribute('aria-pressed', String(editing));
+            if (!pinMessage.textContent && (editing || !pins.length)) pinMessage.textContent = editing ?
+                '点已置顶项移除，点其他项添加。最多 3 项。' : '点「编辑」添加常用功能。';
+            pinMessage.hidden = !pinMessage.textContent;
+            favorites.replaceChildren(...pins.map(i => choices[i]));
+            for (const {group, ids} of sections) {
+                const items = ids.filter(id => !pins.includes(id));
+                group.hidden = !items.length;
+                for (const id of items) group.append(choices[id]);
+            }
+            expand.textContent = (expanded ? '收起' : '展开') + ' ' + (choices.length - pins.length) + ' 项';
+            expand.hidden = editing;
+            other.hidden = !editing && !expanded;
+            expand.setAttribute('aria-expanded', String(!other.hidden));
+            for (const [i, button] of choices.entries()) {
+                const pinned = pins.includes(i);
+                tails[i].replaceChildren(panelIcon(editing ? (pinned ? 'close' : 'star') : 'right'));
+                button.setAttribute('aria-pressed', String(editing && pinned));
+                if (editing) badges[i].textContent = pinned ? '已置顶' : '添加';
+            }
+            update();
+        }
+        function writeText(node, text) {
+            if (node.textContent !== text) node.textContent = text;
+        }
+        let previousQueue;
+        function updateTask(owner, job) {
+            task.hidden = !owner || editing;
+            if (task.hidden) return;
+            if (task.dataset.owner !== owner) {
+                task.dataset.owner = owner;
+                queue.hidden = true;
+                more.textContent = '查看队列';
+                more.setAttribute('aria-expanded', 'false');
+            }
+            const paused = Boolean(job?.paused);
+            task.classList.toggle('paused', paused);
+            writeText(state, paused ? '已暂停' : owner === 'underground' ? '派遣中' : '运行中');
+            writeText(label, job?.title || choices[taskIndex[owner]]?.title || '当前任务');
+            writeText(goal, job?.target || '');
+            writeText(detail, job?.detail || '');
+            pause.hidden = !job?.canPause;
+            writeText(pause, paused ? '继续' : '暂停');
+            const [done, total] = job?.progress ?? [];
+            progress.hidden = !(Number.isFinite(done) && Number.isFinite(total) && total > 0);
+            writeText(fraction, progress.hidden ? '' : '进度 ' + done + ' / ' + total);
+            if (!progress.hidden) fill.style.width = Math.max(0, Math.min(100, 100 * done / total)) + '%';
+            const entries = job?.queue ?? [];
+            more.hidden = !entries.length;
+            if (!entries.length) queue.hidden = true;
+            const signature = JSON.stringify(entries);
+            if (signature !== previousQueue) {
+                previousQueue = signature;
+                queue.replaceChildren(...entries.map(text => element('li', text)));
+            }
+        }
+        // Only read the local trip list when the home screen is visible.
+        let lastRaw, slots, idle;
+        function tripStatus() {
+            let badge = '';
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
-                if (raw !== lastRaw) {
-                    lastRaw = raw;
+                if (lastRaw !== raw) {
                     const under = JSON.parse(raw)?.under;
-                    empty = '';
-                    if (under && Array.isArray(under.slots ?? [])) {
-                        const idle = 1 + Math.min(3, under.extra || 0) - (under.slots?.length || 0);
-                        empty = idle > 0 ? idle + ' 坑空闲' : '已派满';
-                    }
+                    slots = under && Array.isArray(under.slots ?? []) ? (under.slots ?? []).filter(Boolean) : null;
+                    idle = slots && Math.max(0, 1 + Math.min(3, isCounter(under.extra) ? under.extra : 0) - slots.length);
+                    lastRaw = raw;
                 }
-            } catch { empty = ''; }
-            const states = {2: empty};
-            for (const job of runningPreviews) {
-                const index = taskIndex[job.feature] ?? 7;
-                states[index] = '模拟中';
+                if (slots) {
+                    const now = undergroundNow();
+                    const ready = slots.filter(s => s.recalled != null || (Number.isFinite(s.end) && s.end <= now)).length;
+                    const times = slots.filter(s => s.recalled == null && Number.isFinite(s.end) && s.end > now).map(s => s.end);
+                    badge = idle ? idle + ' 坑空闲' : '已派满';
+                    const parts = [];
+                    if (ready) parts.push(ready + ' 队待领取');
+                    if (times.length) {
+                        const mins = Math.ceil((Math.min(...times) - now) / 60000);
+                        parts.push('下队约 ' + (mins >= 60 ? Math.floor(mins / 60) + ' 小时 ' : '') +
+                            (mins % 60 ? mins % 60 + ' 分钟' : '') + '后结束');
+                    }
+                    if (slots.length > ready + times.length) parts.push('部分进度待确认');
+                    writeText(info, parts.join(' · ') || '暂无出发队伍 · ' + badge);
+                    footer.hidden = editing;
+                    return badge;
+                }
+            } catch {}
+            footer.hidden = true;
+            return badge;
+        }
+        let knownOwner = '';
+        function update() {
+            if (document.hidden) return;
+            const owner = automation.owner;
+            const home = !panel.hidden && !menu.hidden;
+            const job = (home || panel.hidden) && owner ? automation.jobs[owner]?.read() : null;
+            if (panel.hidden) {
+                const preview = runningPreviews.values().next().value;
+                const pair = job?.progress;
+                const suffix = job?.paused ? '已暂停' : owner === 'underground' ? '派遣中' :
+                    pair?.[1] > 0 ? pair[0] + '/' + pair[1] : '运行中';
+                const text = owner ? (shorts[owner] || '任务') + ' · ' + suffix :
+                    preview ? (shorts[preview.feature] || '插件') + ' · 模拟中' : 'pokecatch插件';
+                automation.launch?.(text, owner ? (job?.paused ? 'paused' : 'running') : preview ? 'working' : '');
             }
-            if (automation.owner) states[taskIndex[automation.owner]] = automation.owner === 'underground' ? '派遣中' : '运行中';
-            badges.forEach((badge, i) => {
-                const text = states[i] || '';
-                if (badge.textContent !== text) badge.textContent = text;
-            });
+            if (!home) return;
+            if (!owner) knownOwner = '';
+            else if (knownOwner !== owner) { knownOwner = owner; menu.scrollTop = 0; }
+            updateTask(owner, job);
+            const states = {2: tripStatus()};
+            if (editing) return;
+            try {
+                const last = localStorage.getItem('pokecatch-plugin.last-battle');
+                if (last && last.length <= 24) states[8] = '上次 ' + last;
+            } catch {}
+            for (const run of runningPreviews) states[taskIndex[run.feature] ?? 7] = '模拟中';
+            if (owner) states[taskIndex[owner]] = job?.paused ? '已暂停' : owner === 'underground' ? '派遣中' : '运行中';
+            badges.forEach((badge, i) => writeText(badge, states[i] || ''));
         }
         function show(index) {
             const home = index === 'home';
+            if (editing) { editing = false; pinMessage.textContent = ''; drawMenu(); }
             menu.hidden = config.hidden = logo.hidden = !home;
+            footer.hidden = true;
             settings.hidden = index !== 'settings';
             back.hidden = home;
             title.textContent = home ? 'PokéCatch' : index === 'settings' ? '设置' : choices[index].title;
             views.forEach((view, i) => {
-                view.hidden = i !== index;
+                view.hidden = home || i !== index;
                 choices[i].setAttribute('aria-pressed', String(i === index));
             });
             panel.classList.toggle('compact', !home && index !== 2);
+            panel.classList.toggle('home', home);
             if (!panel.hidden) panel.focus({preventScroll: true});
-            if (home) updateBadges();
+            if (home) { if (automation.owner) menu.scrollTop = 0; update(); }
             if (index === 4) readMegaStones();
         }
-        for (const [label, items] of groups) {
+        for (const [name, items] of groups) {
             const group = element('div', undefined, 'menu-group');
-            group.append(element('h3', label));
-            for (const [index, name, icon] of items) {
-                const choice = element('button');
-                choice.type = 'button';
-                choice.dataset.view = String(index);
-                choice.title = name;
+            group.append(element('h3', name));
+            for (const [i, text, icon] of items) {
+                const button = element('button');
+                button.type = 'button';
+                button.dataset.view = String(i);
+                button.title = text;
                 const badge = element('span', '', 'menu-badge');
-                choice.append(panelIcon(icon), element('span', name), badge, panelIcon('right'));
-                choice.addEventListener('click', () => show(index));
-                group.append(choice);
-                choices[index] = choice;
-                badges[index] = badge;
-                views[index].classList.add('feature');
-                views[index].setAttribute('aria-label', name);
+                const tail = element('span', undefined, 'menu-tail');
+                button.append(panelIcon(icon), element('span', text), badge, tail);
+                button.addEventListener('click', () => editing ? redrawPin(i) : show(i));
+                choices[i] = button;
+                badges[i] = badge;
+                tails[i] = tail;
+                views[i].classList.add('feature');
+                views[i].setAttribute('aria-label', text);
             }
-            menu.append(group);
+            sections.push({group, ids:items.map(([i]) => i)});
+            other.append(group);
         }
         config.addEventListener('click', () => show('settings'));
         back.addEventListener('click', () => show('home'));
-        panel.append(header, menu, settings, ...views);
+        panel.append(header, menu, footer, settings, ...views);
         show('home');
-        new MutationObserver(updateBadges).observe(panel, {attributes: true, attributeFilter: ['hidden']});
-        setInterval(updateBadges, 2000);
+        drawMenu();
+        automation.onPanelToggle = () => {
+            if (!panel.hidden && automation.jobs[automation.owner]) show('home');
+            update();
+        };
+        document.addEventListener('visibilitychange', update);
+        setInterval(update, 1200);
         return choices;
     }
 
@@ -10757,6 +11398,54 @@
             .menu-badge:empty { display:none; }
             .nav-icon:hover, .ug-tabs button:hover, .menu-group button:hover, .ug-picks button:hover, [data-sim-bay]:hover { background:#284443; }
             .menu-group button:active, .nav-icon:active { background:#30534c; }
+            .launcher { white-space:nowrap; max-width:calc(100vw - 20px); }
+            .launcher[data-status]:not([data-status=""]) { border-radius:20px; background:#19413a; color:#adefd3; padding-inline:12px; }
+            .launcher[data-status=paused] { color:#ffcf90; background:#3c3021; }
+            .launcher[data-status=working] { color:#b7d3ff; background:#203249; }
+            .launcher[data-status]:not([data-status=""])::before, .home-state::before {
+                content:''; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor;
+                margin:0 7px 1px 0; box-shadow:0 0 0 4px #83d9bf10; }
+            .panel.home { height:auto; }
+            .home .plugin-menu { flex:0 1 auto; padding-bottom:10px; }
+            .home .menu-group button { min-height:44px; gap:8px; }
+            .home .menu-group button:only-of-type { border-radius:11px; }
+            .menu-tail { flex:none; margin-left:auto; }
+            .home .menu-group .menu-tail svg { color:#94afaf; }
+            .home .menu-badge { flex:0 1 auto; margin-left:auto; max-width:48%; font-size:12px; color:#adc9c4;
+                background:none; text-align:right; padding:0; line-height:1.4; }
+            .home .menu-badge:not(:empty) + .menu-tail { margin-left:0; }
+            .home-line, .home-under { display:flex; align-items:center; justify-content:space-between; gap:9px; }
+            .home-title { margin:7px 1px 2px; color:var(--dim); font-size:13px; }
+            .home-title strong { font-weight:600; }
+            .home-link, .home-outlined { display:inline-flex; gap:4px; align-items:center; flex:none;
+                color:var(--mint); background:transparent; font-weight:500; min-height:36px; }
+            .home-link { padding:0 3px; border:0; font-size:12px; }
+            .home-outlined { font-size:13px; font-weight:600; padding:5px 14px; }
+            .home-link:hover, .home-outlined:hover { background:#ffffff10; }
+            .home-link svg { width:14px; }
+            .home-sub { color:#b2cbc5; font-size:12px; line-height:1.55; }
+            .home-sub[role] { margin:0 0 9px; }
+            .home-under { padding:10px 15px; border-top:1px solid var(--line); background:#192f31; flex:none; }
+            .home-under strong { font-weight:600; font-size:14px; }
+            .home-job { background:linear-gradient(115deg,#20483f,#1a3937); border:1px solid #356357;
+                margin-top:14px; border-radius:12px; padding:12px 13px 4px; }
+            .home-job > :first-child { font-size:12px; color:#b8d1c9; margin-bottom:8px; }
+            .home-job strong { display:block; font-size:16px; line-height:1.4; margin-bottom:3px; }
+            .home-job > .home-sub:not(:empty) { margin-top:7px; }
+            .home-job .home-state { color:var(--mint); }
+            .home-job.paused .home-state { color:#ffce86; }
+            .home-job.paused > .home-sub { color:#ffdcab; }
+            .home-meter { height:6px; margin:12px 0 8px; background:#0f2124; border-radius:6px; overflow:hidden; }
+            .home-meter span { display:block; height:100%; background:var(--mint); border-radius:6px; }
+            .home-queue { font-size:13px; margin:2px 0 8px; border-top:1px solid #41605d; padding:7px 0 0 21px; }
+            .home-queue li { margin:5px 0; }
+            .home-job [data-nav=task] { margin-left:auto; }
+            @media(max-height:380px) { .home-under { padding-block:4px; } }
+            @media(max-width:354px) {
+                .home .menu-group button { padding:0 8px; gap:6px; }
+                .home-job,.home-under { padding-inline:10px; }
+                .home .menu-badge { max-width:41%; font-size:11px; }
+            }
             .plugin-settings .hourly-refresh { padding:14px; background:var(--card); border-radius:11px; }
             .hourly-refresh input { width:17px; height:17px; flex:none; }
             .feature.underground, .ug-team { display:flex; flex-direction:column; min-height:0; padding:0; overflow:hidden; flex:1; }
@@ -10878,7 +11567,7 @@
         const megaView = element('section');
         const leagueView = element('section');
         const dexView = element('section');
-        const automation = {owner: null};
+        const automation = {owner: null, jobs: Object.create(null)};
         const readMegaStones = mountMegaStones(megaView, automation);
         const encounterView = element('section');
         const eliteView = element('section');
@@ -10897,9 +11586,10 @@
         mountEncounterForecast(encounterView, automation);
         mountEliteSimulation(eliteView);
         mountWorldTrade(tradeView);
+        mountBattleLog();
         mountElitePicker();
 
-        mountLauncher(host, panel, launcher);
+        mountLauncher(host, panel, launcher, automation);
         mountPokemonBadges();
 
         button.addEventListener('click', () => {
