@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.70
+// @version      1.3.71
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.71', '插件主页改为三组功能，进入功能后单独显示，顶部可返回或收起。挂机刷新移到设置。地下通道分为配队派遣、队伍进度、晶洞预测，坑位和阵容合并显示，底部固定已选队数、预计收益和派遣按钮。'],
         ['1.3.70', '适配游戏 6c8ff59690 的孵蛋预测（含本地和服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。超级石首领时段和刷取队列计入自然雨雪与连续开放时间，修复游走增益延长战斗时漏报结冰洛托姆和首领的问题。更新世界交换对成交、退回和神秘异色目标重选规则的读取方式。同步验证精英配队、地区图鉴、定向路闪和推币机预测。'],
         ['1.3.69', '适配游戏 b8edcb9121 的孵蛋预测（含本地和服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。配队同步新版简体中文资源。世界交换适配成交、退回和神秘异色目标重选，按预测时间计算新地区异色评分，修正跨日预报。同步验证精英配队、地区图鉴、定向路闪、超级石和推币机预测。'],
         ['1.3.68', '适配游戏 8ac72a5812 和 b88fc5fa8a 的孵蛋预测（含本地与服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测和地下通道召回。更新多主题配队与精英配队所用的战斗计时器和简体中文资源，适配世界交换的成交、退回及神秘异色目标重选，同步验证地区图鉴、定向路闪、超级石和推币机预测。'],
@@ -420,7 +421,7 @@
         toggle.type = 'checkbox';
         const caption = element('span');
         setting.append(toggle, caption);
-        panel.querySelector('.plugin-menu').after(setting);
+        panel.querySelector('.plugin-settings').append(setting);
         try { toggle.checked = sessionStorage.getItem(refreshKey) === '1'; } catch {}
         let elapsed = 0;
         let lastTick = null;
@@ -1973,12 +1974,12 @@
     }
 
     function mountGeodeForecast(view) {
-        const group = element('details');
+        const group = element('div', undefined, 'ug-forecast');
         const refresh = element('button', '读取晶洞预测');
         refresh.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        group.append(element('summary', '晶洞预测'), refresh, output);
+        group.append(refresh, output);
         view.append(group);
 
         const describe = ({to, type}, build) => `${to === 4 ?
@@ -2020,6 +2021,7 @@
                 output.append(element('p', error.message, 'notice'));
             }
         });
+        return refresh;
     }
 
     function summarizeUndergroundLoot(floors, count, build) {
@@ -3848,7 +3850,7 @@
                 element('p', `共初筛 ${tested} 套，按决选胜场优先推荐，另用 80 场验证。模拟结果仅供参考。`, 'muted'));
         }
         async function start(target, {autoEquip = false, retried = false, refreshLoans = false} = {}) {
-            const job = {controller: new AbortController()};
+            const job = {controller: new AbortController(), feature: 'elite'};
             active = job;
             runningPreviews.add(job);
             recommendation = null;
@@ -4129,10 +4131,25 @@
             priority.append(option);
         }
         priority.setAttribute('aria-label', '地下通道配队目标');
-        const hint = () => output.replaceChildren(element('p',
-            '仅用今日可派的 100 级成员。模拟不扣次数，每派一队扣 1 次。', 'muted'));
+        priority.hidden = true;
+        const modes = element('div', undefined, 'ug-modes');
+        modes.setAttribute('role', 'group');
+        modes.setAttribute('aria-label', '地下通道配队目标');
+        for (const [key, title] of Object.entries(choices)) {
+            const mode = element('button', title);
+            mode.type = 'button';
+            mode.dataset.priority = key;
+            mode.addEventListener('click', () => {
+                if (priority.disabled || priority.value === key) return;
+                priority.value = key;
+                priority.dispatchEvent(new Event('change'));
+            });
+            modes.append(mode);
+        }
+        const hint = () => output.replaceChildren();
         const modeHint = element('p', '', 'muted');
         function explainMode() {
+            for (const mode of modes.children) mode.setAttribute('aria-pressed', String(mode.dataset.priority === priority.value));
             modeHint.textContent = priority.value === 'time'
                 ? '按每小时碎片等值选队。模拟本波时尽量派满空坑，减少收队轮数。'
                 : '按每趟碎片等值选队。模拟本波时可留空坑，临近重置会建议多派。';
@@ -4142,8 +4159,10 @@
         pricing.append(element('summary', '分波和碎片等值怎么算？'),
             element('p', '每趟等值 = 直接掉落的碎片 + 晶洞折算价值。宝石从普通到至尊按 100、170、340、1,000、5,000 碎片估值。计入连续升档和当前奖池，传说不会升为至尊。', 'muted'),
             element('p', '只有直接掉落的碎片能入账。至尊宝石用参考价，柜台暂不出售。糖果、金币、化石和超级石不折算。每小时等值按模拟总收益除以总耗时计算。', 'muted'));
-        const toolbar = element('div', undefined, 'toolbar');
-        toolbar.append(priority, button);
+        pricing.firstElementChild.after(element('p', '仅用今日可派的 100 级成员。模拟不扣次数，每派一队扣 1 次。', 'muted'), modeHint);
+        const toolbar = element('div', undefined, 'toolbar ug-toolbar');
+        toolbar.append(priority, button, modes);
+        const pits = element('div', undefined, 'ug-grid');
         const loanBox = element('div', undefined, 'ug-loans');
         const board = element('div', undefined, 'ug-board');
         const wave = element('div', undefined, 'ug-wave');
@@ -4152,12 +4171,14 @@
         toggleAll.type = 'button';
         const resetPicks = element('button', '恢复推荐');
         resetPicks.type = 'button';
-        const tools = element('div', undefined, 'toolbar');
-        tools.append(sendWave, toggleAll, resetPicks);
-        wave.append(total, tools);
+        const tools = element('div', undefined, 'ug-picks');
+        tools.append(toggleAll, resetPicks);
+        wave.append(total, sendWave);
         wave.hidden = true;
         pricing.append(element('p', '收益优先会比较各洞单独配队的平均等值，先派高于平均的队，至少一队。两种模式都按巴黎午夜重置时间预排，最后一波只需在重置前出发。后续洞窟随机，预排用时可能变化。', 'muted'));
-        view.append(toolbar, modeHint, board, status, wave, loanBox, output, pricing);
+        const scroll = element('div', undefined, 'ug-scroll');
+        scroll.append(board, toolbar, status, pits, tools, loanBox, output, pricing);
+        view.append(scroll, wave);
         let running = null;
         let readyRows = [];
         const pickedRows = () => readyRows.filter(row => savedPlan?.picked?.includes(row.bay));
@@ -4169,19 +4190,22 @@
 
         function updateActions() {
             const rows = pickedRows();
-            for (const action of board.querySelectorAll('button[data-sim-bay]')) action.disabled = !!running;
-            wave.hidden = !readyRows.length || !!savedPlan?.focus;
+            for (const mode of modes.children) mode.disabled = !!running;
+            for (const action of pits.querySelectorAll('button, input')) action.disabled = !!running;
+            wave.hidden = !readyRows.length;
+            tools.hidden = wave.hidden || !!savedPlan?.focus || readyRows.length < 2;
             sendWave.hidden = wave.hidden;
             sendWave.disabled = !!running || !rows.length;
-            sendWave.textContent = '派遣本波（' + rows.length + ' 队）';
+            sendWave.replaceChildren(savedPlan?.focus ? '只派这队' : '派遣 ' + rows.length + ' 队', panelIcon('arrow'));
             toggleAll.disabled = !!running || rows.length === readyRows.length;
             resetPicks.disabled = !!running;
             const duration = Math.max(0, ...rows.map(row => row.duration));
             const value = rows.reduce((sum, row) => sum + row.shardValue, 0);
-            const pits = rows.map(row => row.bay + 1).sort().join('、');
-            total.textContent = rows.length ? '本波派 ' + pits + ' 号坑 · 约 ' + whole(value) +
-                ' 碎片等值 · 最慢约 ' + minutesText(duration) : '本波未选队伍';
-            for (const action of recommendations.querySelectorAll('button, input')) action.disabled = !!running;
+            const selected = rows.map(row => row.bay + 1).sort().join('、');
+            const summary = rows.length ? '派遣 ' + selected + ' 号坑 · 最慢约 ' + minutesText(duration) : '请勾选要派遣的队伍';
+            total.title = sendWave.title = summary;
+            total.replaceChildren(element('strong', '已选 ' + rows.length + ' 队'),
+                element('span', rows.length ? '约 ' + whole(value) + ' 碎片等值' : '请先勾选队伍', 'muted'));
         }
 
         function finish(run) {
@@ -4194,6 +4218,7 @@
             for (const helper of run.helpers || []) helper.terminate();
             if (run.url) URL.revokeObjectURL(run.url);
             running = null;
+            if (!run.sending && output.querySelector('details')) pricing.before(output);
             button.textContent = label;
             refreshPlan(true);
         }
@@ -4251,8 +4276,9 @@
         toggleAll.addEventListener('click', () => selectBays(readyRows.map(row => row.bay)));
         resetPicks.addEventListener('click', () => selectBays(savedPlan.suggested));
 
-        function teamCard(row, first) {
+        function teamCard(row, simulate) {
             const group = element('section', undefined, 'ug-card');
+            group.dataset.bay = String(row.bay);
             const head = element('div', undefined, 'ug-head');
             const title = element('label');
             const box = element('input');
@@ -4265,28 +4291,38 @@
                 else selected.delete(row.bay);
                 selectBays(selected);
             });
-            const tag = savedPlan.focus ? '单独模拟' : box.checked ? (first ? '优先派这一队' : '本波派遣') : '本波留空';
             group.setAttribute('data-picked', String(box.checked));
             if (!savedPlan.focus) title.append(box);
-            title.append(element('strong', '坑 ' + (row.bay + 1) + ' · ' + UNDERGROUND_THEME_NAMES[row.theme]));
-            head.append(title, element('span', tag, box.checked ? 'egg-shiny' : 'muted'));
+            title.append(element('strong', (row.bay + 1) + ' 号坑 · ' + UNDERGROUND_THEME_NAMES[row.theme]));
+            head.append(title, simulate);
+            const names = element('p', undefined, 'ug-names');
+            row.team.forEach((mon, i) => {
+                if (i) names.append(' · ');
+                names.append(mon.name);
+                if (mon.loan) names.append(element('span', '借'));
+            });
+            const metrics = element('div', undefined, 'ug-metrics');
+            const time = element('span');
+            time.append(panelIcon('time'), minutesText(row.duration));
+            const hourly = priority.value === 'time';
+            const metric = element('span');
+            metric.append(element('b', whole(hourly ? row.hourlyValue : row.shardValue)), hourly ? ' 等值/小时' : ' 碎片等值');
+            metrics.append(element('span', row.from + ' → ' + row.mean.toFixed(1) + ' 层'), metric, time);
             const more = element('details');
-            const from = row.from + ' → ' + row.mean.toFixed(1) + ' 层';
-            const metric = priority.value === 'time' ? whole(row.hourlyValue) + ' 等值/小时' : whole(row.shardValue) + ' 碎片等值';
-            more.append(element('summary', from + ' · ' + metric),
-                ...yieldDetails(row), element('p', depths(row)), element('p', '到 150 层 ' + row.reached150 + '/' + row.trials +
+            more.open = !!pits.querySelector('[data-bay="' + row.bay + '"] > details')?.open;
+            more.append(element('summary', '收益与队员详情'), element('p', members(row)));
+            const guest = row.team.find(mon => mon.loan);
+            if (guest) more.append(element('p', '借自 ' + guest.loan.source + ' · 今日可借 1 次 · 模拟时金币、碎片和道具 +' +
+                Math.round(guest.loan.bonus * 100) + '%（已计入）', 'egg-shiny'));
+            more.append(...yieldDetails(row), element('p', depths(row)), element('p', '到 150 层 ' + row.reached150 + '/' + row.trials +
                 ' 次 · 到 200 层 ' + row.reached200 + '/' + row.trials + ' 次', 'muted'));
             const sendOne = element('button', '只派这队');
             sendOne.type = 'button';
+            sendOne.dataset.sendOne = String(row.bay);
             sendOne.setAttribute('aria-label', '派遣这队 · ' + describe(row));
             sendOne.addEventListener('click', () => sendSaved([row]));
-            const foot = element('div', undefined, 'ug-head');
-            foot.append(element('span', '约 ' + minutesText(row.duration), 'muted'), sendOne);
-            group.append(head, element('p', members(row)));
-            const guest = row.team.find(mon => mon.loan);
-            if (guest) group.append(element('p', '借自 ' + guest.loan.source + ' · 今日可借 1 次 · 模拟时金币、碎片和道具 +' +
-                Math.round(guest.loan.bonus * 100) + '%（已计入）', 'egg-shiny'));
-            group.append(more, foot);
+            if (!savedPlan.focus) more.append(sendOne);
+            group.append(head, names, metrics, more);
             return group;
         }
 
@@ -4366,6 +4402,7 @@
                 if (problem) {
                     readyRows = [];
                     lastBuild = null;
+                    pits.replaceChildren();
                     loanBox.replaceChildren();
                     recommendations.replaceChildren();
                     // A visible game counter can still be displayed, but cannot
@@ -4399,14 +4436,18 @@
                 const under = save?.under;
                 const attempts = save && undergroundAttempts(save, undergroundNow(), build);
                 if (!under || !attempts || (under.slots != null && !Array.isArray(under.slots))) {
-                    board.replaceChildren();
+                    pits.replaceChildren();
+                    board.replaceChildren(element('p', '暂未读取到可用的地下通道，请先确认已解锁探险。', 'muted'));
                     loanBox.replaceChildren();
                     recommendations.replaceChildren();
                     return;
                 }
                 const slots = under.slots || [];
                 const {size, occupied} = bayLayout(under);
-                const grid = element('div', undefined, 'ug-grid');
+                const grid = document.createDocumentFragment();
+                const renderGrid = () => {
+                    if (force || pits.textContent !== grid.textContent) pits.replaceChildren(grid);
+                };
                 const shown = new Set(slots.map(slot => slot.theme));
                 const open = new Map();
                 let changed = false;
@@ -4421,8 +4462,10 @@
                     }
                     const state = slot ? (slot.recalled != null || slot.end <= undergroundNow() ? '待领取' : '已派遣') :
                         !known ? '待确认' : !attempts.remaining ? '次数已用完' : '空闲';
-                    const cell = element('div', undefined, slot || !known ? 'muted' : '');
-                    cell.append(element('strong', '坑 ' + (bay + 1) + ' · ' + (name || '未知')), element('span', state));
+                    const cell = element('div', undefined, 'ug-empty');
+                    const nameplate = element('div');
+                    nameplate.append(element('strong', (bay + 1) + ' 号坑 · ' + (name || '未知')), element('span', state, 'muted'));
+                    cell.append(nameplate);
                     if (open.has(bay) && attempts.remaining) {
                         const simulate = element('button', '单独模拟');
                         simulate.type = 'button';
@@ -4435,10 +4478,14 @@
                     }
                     grid.append(cell);
                 }
-                const heading = element('p', '今日剩余 ' + attempts.remaining + '/' + attempts.limit + ' 趟 · ' +
-                    (size - slots.length) + '/' + size + ' 坑空闲');
+                const heading = element('div', undefined, 'ug-counts');
+                const trips = element('span', '今日剩余 ');
+                trips.append(element('b', attempts.remaining + '/' + attempts.limit), ' 趟');
+                const free = element('span', '空闲坑位 ');
+                free.append(element('b', (size - slots.length) + '/' + size));
+                heading.append(trips, free);
                 const desc = element('div');
-                desc.append(heading, grid);
+                desc.append(heading);
                 const ends = slots.filter(slot => slot.recalled == null && Number.isFinite(slot.end)).map(slot => slot.end);
                 if (ends.length && Math.max(...ends) > undergroundNow()) {
                     const latest = new Date(Math.max(...ends)).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false});
@@ -4446,9 +4493,13 @@
                 }
                 if (open.size < size - slots.length) desc.append(element('p', '有洞名尚未确认，请打开游戏的地下通道探险页后再模拟。', 'muted'));
                 if (board.textContent !== desc.textContent) board.replaceChildren(desc);
-                if (!savedPlan) return;
+                if (!savedPlan) {
+                    renderGrid();
+                    return;
+                }
                 const focus = savedPlan.focus;
                 if (focus && (open.get(focus.bay) !== focus.theme || !attempts.remaining)) {
+                    renderGrid();
                     savedPlan = null;
                     persistPlan();
                     recommendations.replaceChildren();
@@ -4508,10 +4559,16 @@
                         fragment.append(element('p', '有队员正在战斗，出发时请在游戏里确认是否让它离队。', 'notice'));
                     }
                 }
-                for (const row of [...readyRows].sort((a, b) => a.bay - b.bay)) fragment.append(teamCard(row, row === first));
+                for (const row of readyRows) {
+                    const cell = grid.children[row.bay];
+                    const simulate = cell?.querySelector('[data-sim-bay]');
+                    if (simulate) cell.replaceWith(teamCard(row, simulate));
+                }
+                renderGrid();
                 if (force || recommendations.textContent !== fragment.textContent) recommendations.replaceChildren(fragment);
             } catch {
                 readyRows = [];
+                pits.replaceChildren();
                 board.replaceChildren();
                 recommendations.textContent = '暂时无法核对存档，请稍后再试。';
             } finally {
@@ -4542,12 +4599,15 @@
             readyRows = [];
             status.hidden = true;
             recommendations.replaceChildren();
-            updateActions();
+            refreshPlan(true);
             hint();
             try { sessionStorage.removeItem(cacheKey); } catch {}
             try { localStorage.setItem(priorityKey, priority.value); } catch {}
         });
-        new MutationObserver(() => { lastRaw = null; refreshPlan(); }).observe(view, {attributes: true, attributeFilter: ['hidden']});
+        const visibility = new MutationObserver(() => { lastRaw = null; refreshPlan(); });
+        for (const node of [view, view.closest('.feature'), view.closest('.panel')]) {
+            if (node) visibility.observe(node, {attributes: true, attributeFilter: ['hidden']});
+        }
         document.addEventListener('visibilitychange', () => { lastRaw = null; refreshPlan(); });
         setInterval(() => refreshPlan(), 2000);
 
@@ -4576,7 +4636,7 @@
             if (running || !rows.length) return;
             const current = savedPlan;
             await ensureFriends();
-            if (running || !current || current !== savedPlan || view.hidden || document.hidden) return;
+            if (running || !current || current !== savedPlan || view.hidden || document.hidden || !view.getClientRects().length) return;
             refreshPlan(true);
             if (!savedPlan || savedPlan !== current || rows.some(row => !readyRows.includes(row))) {
                 status.hidden = false;
@@ -4604,7 +4664,7 @@
                 status.textContent = '请先停止其他自动任务，再派遣。';
                 return;
             }
-            const run = {controller: new AbortController(), sending: !!saved};
+            const run = {controller: new AbortController(), sending: !!saved, feature: 'underground'};
             if (saved) automation.owner = 'underground';
             running = run;
             priority.disabled = true;
@@ -4637,6 +4697,8 @@
             readyRows = [];
             recommendations.replaceChildren();
             refreshPlan(true);
+            scroll.scrollTop = 0;
+            toolbar.after(output);
             button.textContent = '停止模拟';
             output.replaceChildren(element('p', '正在读取存档和战斗规则…', 'muted'));
             try {
@@ -4716,7 +4778,7 @@
                         const count = data.plan.length;
                         const reason = count >= results.length ? '' : count >= data.attempts ?
                             ' · 已按今日剩余次数安排' : ' · 其余主题缺少可组合的成员';
-                        output.append(element('p', '本屏共配出 ' + count + ' 队，队员不重复' + reason +
+                        comparison.append(element('p', '本屏共配出 ' + count + ' 队，队员不重复' + reason +
                             '。每队验证 ' + best.trials + ' 次，已计起始层加成和跳层损失。至尊计入总数，均为平均预估，不含里程碑和重复石板兑换。', 'muted'));
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                     }
@@ -4774,15 +4836,35 @@
     }
 
     function mountUnderground(view, automation) {
-        const preview = element('details');
+        view.classList.add('underground');
+        const tabs = element('nav', undefined, 'ug-tabs');
+        tabs.setAttribute('aria-label', '地下通道功能');
+        const team = element('div', undefined, 'ug-team');
+        const preview = element('div', undefined, 'ug-scroll');
+        const geode = element('div', undefined, 'ug-scroll');
         const refresh = element('button', '读取队伍进度');
         refresh.type = 'button';
         const output = element('div', undefined, 'output');
         output.setAttribute('role', 'status');
-        mountUndergroundTeams(view, automation);
-        preview.append(element('summary', '已出发队伍的进度与掉落'), refresh, output);
-        view.append(preview);
-        mountGeodeForecast(view);
+        preview.append(refresh, output);
+        const predict = mountGeodeForecast(geode);
+        const pages = {team, progress: preview, geode};
+        function selectPage(key) {
+            for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.ugPage === key));
+            for (const [id, page] of Object.entries(pages)) page.hidden = id !== key;
+            if (key === 'progress') refresh.click();
+            if (key === 'geode') predict.click();
+        }
+        for (const [key, text] of [['team', '配队派遣'], ['progress', '队伍进度'], ['geode', '晶洞预测']]) {
+            const tab = element('button', text);
+            tab.type = 'button';
+            tab.dataset.ugPage = key;
+            tab.addEventListener('click', () => selectPage(key));
+            tabs.append(tab);
+        }
+        view.append(tabs, team, preview, geode);
+        selectPage('team');
+        mountUndergroundTeams(team, automation);
 
         function renderSlot(slot, index, now, build) {
             const group = element('details');
@@ -5088,28 +5170,32 @@
         } catch {}
         function layout(pointer) {
             const viewport = window.visualViewport;
-            const left = (viewport?.offsetLeft ?? 0) + 8, top = (viewport?.offsetTop ?? 0) + 8;
-            const width = (viewport?.width ?? innerWidth) - 16, height = (viewport?.height ?? innerHeight) - 16;
+            const style = getComputedStyle(host);
+            const safeTop = parseFloat(style.getPropertyValue('--safe-top')) || 0;
+            const safeBottom = parseFloat(style.getPropertyValue('--safe-bottom')) || 0;
+            const left = (viewport?.offsetLeft ?? 0) + 8, top = (viewport?.offsetTop ?? 0) + 8 + safeTop;
+            const width = Math.max(0, (viewport?.width ?? innerWidth) - 16);
+            const height = Math.max(0, (viewport?.height ?? innerHeight) - 16 - safeTop - safeBottom);
             const rect = launcher.getBoundingClientRect();
             const dx = Math.max(0, width - rect.width), dy = Math.max(0, height - rect.height);
             if (pointer) position = {
                 x: clamp(pointer.clientX - drag.offsetX - left, dx) / (dx || 1),
                 y: clamp(pointer.clientY - drag.offsetY - top, dy) / (dy || 1)
             };
-            let x = rect.left, y = rect.top;
-            if (position) {
-                x = left + clamp(position.x * dx, dx);
-                y = top + clamp(position.y * dy, dy);
-                Object.assign(host.style, {left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto'});
-            }
+            const x = left + clamp(position ? position.x * dx : dx - 6, dx);
+            const y = top + clamp(position ? position.y * dy : dy - 6, dy);
+            Object.assign(host.style, {left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto'});
             if (panel.hidden) return;
             const above = y - top - 6, below = top + height - y - rect.height - 6;
-            const panelWidth = Math.min(420, width);
+            const panelWidth = Math.min(398, width);
+            // A launcher dragged into the middle must not halve the available height.
+            const floating = Math.max(above, below) < Math.min(440, height - 4);
+            const panelHeight = Math.min(586, floating ? height : Math.max(above, below));
             Object.assign(panel.style, {
                 width: panelWidth + 'px', left: (left + clamp(x + rect.width - panelWidth - left, width - panelWidth) - x) + 'px',
-                top: above >= below ? 'auto' : 'calc(100% + 6px)',
-                bottom: above >= below ? 'calc(100% + 6px)' : 'auto',
-                maxHeight: Math.max(0, above, below) + 'px'
+                top: floating ? (top + (height - panelHeight) / 2 - y) + 'px' : above >= below ? 'auto' : 'calc(100% + 6px)',
+                bottom: floating || above < below ? 'auto' : 'calc(100% + 6px)',
+                maxHeight: Math.max(0, panelHeight) + 'px'
             });
         }
         launcher.title = '点击展开或收起，拖动可移动位置';
@@ -5131,6 +5217,7 @@
             launcher.setAttribute('aria-expanded', String(!panel.hidden));
             launcher.textContent = panel.hidden ? 'pokecatch插件' : '收起插件';
             layout();
+            if (!panel.hidden) panel.focus({preventScroll: true});
         }
         function finish(event) {
             if (event.pointerId !== drag?.id) return;
@@ -5147,6 +5234,15 @@
         launcher.addEventListener('click', event => {
             if (suppressClick && event.detail) return;
             toggle();
+        });
+        panel.querySelector('[data-nav="close"]').addEventListener('click', () => {
+            if (!panel.hidden) toggle();
+            launcher.focus({preventScroll: true});
+        });
+        panel.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            event.stopPropagation();
+            panel.querySelector('[data-nav="close"]').click();
         });
         window.addEventListener('resize', () => layout());
         window.visualViewport?.addEventListener('resize', () => layout());
@@ -7765,6 +7861,136 @@
         });
     }
 
+    // Line icons are local to the shadow root and inherit the current theme.
+    const PANEL_ICONS = {
+        compass:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M16 8l-2.5 5.5L8 16l2.5-5.5Z',
+        gear:'M10 2h4l.8 2.4 2 .9 2.4-1 2 3.5-1.8 2v3.9l1.8 2-2 3.5-2.4-.9-2 1L14 22h-4l-.8-2.7-2-1-2.4.9-2-3.5 1.8-2V9.8l-1.8-2 2-3.5 2.4 1 2-.9Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+        close:'M6 6l12 12M18 6 6 18',
+        right:'m9 6 6 6-6 6',
+        left:'m15 6-6 6 6 6',
+        arrow:'M4 12h16m-6-6 6 6-6 6',
+        cave:'M2 20 6 8l6-5 6 5 4 12h-7l-1-5-2-2-2 2-1 5H2Z',
+        shield:'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6zM8 12l3 3 5-6',
+        cup:'M7 3h10v6a5 5 0 0 1-10 0V3ZM7 5H3c0 4 1 6 5 6m9-6h4c0 4-1 6-5 6m-4 3v6m-5 1h10',
+        target:'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM12 1v5m0 12v5M1 12h5m12 0h5m-9 0a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+        star:'M10 3c1 6 3 8 9 9-6 1-8 3-9 9-1-6-3-8-9-9 6-1 8-3 9-9Zm9-1v6m-3-3h6',
+        stone:'M3 9l4-6h10l4 6-9 12ZM3 9h18m-9 12L8 9l4-6 4 6-4 12',
+        book:'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
+        egg:'M20 14a8 8 0 0 1-16 0C4 9 9 2 12 2s8 7 8 12ZM9 10l1-1m4 7 1-1',
+        game:'M6 6h12q3 0 4 10 0 5-6-1H8q-6 6-6 1Q3 6 6 6Zm0 5h4M8 9v4m8-1h.1m1.9-2h.1',
+        swap:'M3 8h17l-4-4M21 16H4l4 4',
+        time:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+    };
+
+    function panelIcon(name) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', PANEL_ICONS[name]);
+        svg.append(path);
+        return svg;
+    }
+
+    function mountNavigation(panel, views, automation, readMegaStones) {
+        const groups = [
+            ['探索与挑战', [[2, '地下通道', 'cave'], [8, '神兽精英配队', 'shield'], [5, '刷联盟', 'cup']]],
+            ['捕获与收集', [[1, '指定神兽捕获', 'target'], [3, '特殊获取', 'star'], [4, '超级石获取', 'stone'], [6, '图鉴补全', 'book']]],
+            ['预测与交换', [[0, '孵蛋预测', 'egg'], [7, '路闪与游戏城', 'game'], [9, '世界交换预测', 'swap']]],
+        ];
+        function control(action, icon, label) {
+            const button = element('button', undefined, 'nav-icon');
+            button.type = 'button';
+            button.dataset.nav = action;
+            button.title = label;
+            button.setAttribute('aria-label', label);
+            button.append(panelIcon(icon));
+            return button;
+        }
+        const header = element('header', undefined, 'plugin-header');
+        const back = control('home', 'left', '返回功能列表');
+        const logo = element('span', undefined, 'plugin-logo');
+        logo.append(panelIcon('compass'));
+        const title = element('h2');
+        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
+        const config = control('settings', 'gear', '设置');
+        const close = control('close', 'close', '收起插件');
+        header.append(back, logo, title, element('span', 'v' + version, 'plugin-version'), config, close);
+        const menu = element('nav', undefined, 'plugin-menu');
+        menu.setAttribute('aria-label', '插件功能');
+        const settings = element('div', undefined, 'plugin-settings');
+        const choices = [], badges = [];
+        const taskIndex = {roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
+        let lastRaw, empty = '';
+        function updateBadges() {
+            if (panel.hidden || menu.hidden || document.hidden) return;
+            try {
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (raw !== lastRaw) {
+                    lastRaw = raw;
+                    const under = JSON.parse(raw)?.under;
+                    empty = '';
+                    if (under && Array.isArray(under.slots ?? [])) {
+                        const idle = 1 + Math.min(3, under.extra || 0) - (under.slots?.length || 0);
+                        empty = idle > 0 ? idle + ' 坑空闲' : '已派满';
+                    }
+                }
+            } catch { empty = ''; }
+            const states = {2: empty};
+            for (const job of runningPreviews) {
+                const index = job.feature === 'elite' ? 8 : job.feature === 'underground' ? 2 : 7;
+                states[index] = '模拟中';
+            }
+            if (automation.owner) states[taskIndex[automation.owner]] = automation.owner === 'underground' ? '派遣中' : '运行中';
+            badges.forEach((badge, i) => {
+                const text = states[i] || '';
+                if (badge.textContent !== text) badge.textContent = text;
+            });
+        }
+        function show(index) {
+            const home = index === 'home';
+            menu.hidden = config.hidden = logo.hidden = !home;
+            settings.hidden = index !== 'settings';
+            back.hidden = home;
+            title.textContent = home ? 'PokéCatch' : index === 'settings' ? '设置' : choices[index].title;
+            views.forEach((view, i) => {
+                view.hidden = i !== index;
+                choices[i].setAttribute('aria-pressed', String(i === index));
+            });
+            panel.classList.toggle('compact', !home && index !== 2);
+            if (!panel.hidden) panel.focus({preventScroll: true});
+            if (home) updateBadges();
+            if (index === 4) readMegaStones();
+        }
+        for (const [label, items] of groups) {
+            const group = element('div', undefined, 'menu-group');
+            group.append(element('h3', label));
+            for (const [index, name, icon] of items) {
+                const choice = element('button');
+                choice.type = 'button';
+                choice.dataset.view = String(index);
+                choice.title = name;
+                const badge = element('span', '', 'menu-badge');
+                choice.append(panelIcon(icon), element('span', name), badge, panelIcon('right'));
+                choice.addEventListener('click', () => show(index));
+                group.append(choice);
+                choices[index] = choice;
+                badges[index] = badge;
+                views[index].classList.add('feature');
+                views[index].setAttribute('aria-label', name);
+            }
+            menu.append(group);
+        }
+        config.addEventListener('click', () => show('settings'));
+        back.addEventListener('click', () => show('home'));
+        panel.append(header, menu, settings, ...views);
+        show('home');
+        new MutationObserver(updateBadges).observe(panel, {attributes: true, attributeFilter: ['hidden']});
+        setInterval(updateBadges, 2000);
+        return choices;
+    }
+
     function mount() {
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', mount, {once: true});
@@ -7776,43 +8002,122 @@
         const root = host.attachShadow({mode: 'open'});
         const style = element('style', `
             :host { all: initial; position: fixed; right: 14px; bottom: 14px; z-index: 2147483000;
-                bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+                --safe-top:env(safe-area-inset-top, 0px); --safe-bottom:env(safe-area-inset-bottom, 0px);
                 display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
                 max-height: calc(100vh - 28px);
                 max-height: calc(100dvh - 28px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
                 color-scheme: dark; }
-            .panel { position: absolute; box-sizing: border-box; padding: 12px 13px; border: 1px solid #41605d;
-                width: min(420px, calc(100vw - 28px));
-                min-height: 0; overflow: auto; overscroll-behavior: contain;
-                border-radius: 12px; background: #142523; color: #e5f1ee;
-                box-shadow: 0 8px 24px #0008; font: 13px/1.55 system-ui, sans-serif; }
-            .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-            button, select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid #539087; }
-            button { background: #a9ecce; color: #10251e; font-weight: 650; cursor: pointer; }
-            .launcher { padding: 4px 8px; font: 600 12px/1.5 system-ui, sans-serif;
-                flex: none; min-height: 36px; color: #e5f1ee; background: #142523;
-                touch-action: none; user-select: none; -webkit-user-select: none; }
-            [hidden] { display: none !important; }
-            .plugin-version { display: inline-block; margin-bottom: 8px; padding: 1px 7px;
-                border-radius: 5px; color: #b6f5d6; background: #245043;
-                font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
-            .plugin-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 6px; margin-bottom: 10px; }
-            .plugin-menu button { text-align: left; }
-            .ug-board { margin: 8px 0; }
-            .ug-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
-            .ug-grid > div, .ug-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
-            .ug-grid > div { background: #203835; padding: 5px 7px; border-radius: 5px; font-size: 12px; align-content: start; }
-            .ug-grid span { color: #b4cbc3; }
-            .ug-grid button { width: 100%; min-height: 32px; padding: 4px; background: #285646; color: #b6f5d6; }
-            .ug-grid button:disabled { cursor: default; opacity: .55; }
-            .ug-card { margin: 7px 0; padding: 8px 10px; border: 1px solid #3f5b55; border-radius: 8px; overflow-wrap: anywhere; }
-            .ug-card[data-picked=true] { border-color: #71cba7; background: #1b322e; }
-            .ug-card label { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; }
-            .ug-card input { width: 17px; height: 17px; margin: 0; accent-color: #a9ecce; }
-            .ug-wave button:disabled, .ug-card button:disabled { cursor: default; opacity: .55; }
-            .ug-wave button + button, .ug-head button { color: #a9ecce; background: transparent; }
-            .ug-wave button { padding: 5px 6px; }
+            .panel { --mint:#92ecc6; --dim:#a5beba; --line:#2e4547; --card:#1b3032;
+                position:absolute; display:flex; flex-direction:column; width:min(398px,calc(100vw - 16px));
+                min-height:0; overflow:hidden; border:1px solid #345453; border-radius:18px; background:#132427;
+                box-shadow:0 12px 34px #0008; color:#eef8f7; font:14px/1.45 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+                overflow-wrap:anywhere; }
+            .panel:not(.compact) { height:586px; }
+            .panel.compact > .feature, .panel.compact > .plugin-settings { flex:0 1 auto; }
+            .panel, .panel * { box-sizing:border-box; min-width:0; }
+            .panel svg { display:block; flex:none; width:18px; height:18px; stroke:currentColor; stroke-width:1.75;
+                stroke-linecap:round; stroke-linejoin:round; fill:none; pointer-events:none; }
+            .panel :is(input,button,select) { max-width:100%; accent-color:var(--mint); }
+            .panel button:disabled { opacity:.5; cursor:default; }
+            .panel :focus-visible { outline:2px solid var(--mint); outline-offset:-2px; }
+            .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+            button, select { font:inherit; font-size:13px; min-height:36px; padding:5px 10px; border-radius:8px; border:1px solid #476b66; }
+            button { background:#92ecc6; color:#0d372e; font-weight:650; cursor:pointer; touch-action:manipulation; }
+            .launcher { padding:4px 8px; font:600 12px/1.5 system-ui,sans-serif; flex:none; min-height:36px;
+                color:#e5f1ee; background:#142523; touch-action:none; user-select:none; -webkit-user-select:none; }
+            [hidden] { display:none !important; }
+            .plugin-header, .ug-head, .ug-empty, .ug-wave, .ug-counts, .ug-metrics, .ug-picks {
+                display:flex; align-items:center; justify-content:space-between; gap:6px; }
+            .plugin-header { flex:none; height:56px; padding:0 11px 0 15px; gap:7px; border-bottom:1px solid var(--line); }
+            .plugin-header h2 { font-size:16px; margin:0; line-height:1.2; }
+            .plugin-logo:not([hidden]) + h2 { font-size:18px; letter-spacing:.35px; }
+            .plugin-logo { display:inline-flex; background:var(--mint); color:#144339; border-radius:9px; padding:4px; }
+            .panel .plugin-version { margin-right:auto; color:var(--dim); white-space:nowrap; font:12px/1.4 "Segoe UI",sans-serif; }
+            .nav-icon, .menu-group button, .ug-tabs button, .ug-modes button, .ug-picks button, [data-sim-bay] {
+                display:flex; justify-content:center; align-items:center; border:none; background:none; color:inherit; padding:0; font-weight:500; }
+            .nav-icon { width:34px; height:38px; color:#bfd2d1; flex:none; }
+            [data-nav=home] { width:29px; margin-left:-8px; color:var(--mint); }
+            .feature, .plugin-menu, .plugin-settings, .ug-scroll { flex:1; min-height:0; overflow:auto; padding:13px 15px;
+                overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#507270 transparent; }
+            .feature > :is(button,select) { margin:0 6px 7px 0; vertical-align:middle; }
+            .feature > .toolbar { margin-bottom:10px; }
+            .plugin-menu { padding-top:0; }
+            .menu-group { --accent:var(--mint); }
+            .menu-group:nth-child(2) { --accent:#ffcd84; }
+            .menu-group:nth-child(3) { --accent:#a9c5ff; }
+            .menu-group h3 { margin:12px 2px 5px; color:var(--dim); font-size:12px; font-weight:600; letter-spacing:.8px; }
+            .menu-group button { justify-content:flex-start; width:100%; background:var(--card); gap:11px;
+                min-height:40px; padding:0 11px; border-radius:0; font-size:14px; text-align:left; }
+            .menu-group button:first-of-type { border-radius:11px 11px 0 0; }
+            .menu-group button:last-child { border-radius:0 0 11px 11px; }
+            .menu-group button + button { border-top:1px solid #284043; }
+            .menu-group svg:first-child { color:var(--accent); }
+            .menu-group svg:last-child { margin-left:auto; width:15px; color:#88a4a5; }
+            .menu-badge { flex:none; font-size:11px; color:var(--mint); background:#234a43; padding:2px 6px; border-radius:5px; }
+            .menu-badge:empty { display:none; }
+            .nav-icon:hover, .ug-tabs button:hover, .menu-group button:hover, .ug-picks button:hover, [data-sim-bay]:hover { background:#284443; }
+            .menu-group button:active, .nav-icon:active { background:#30534c; }
+            .plugin-settings .hourly-refresh { padding:14px; background:var(--card); border-radius:11px; }
+            .hourly-refresh input { width:17px; height:17px; flex:none; }
+            .feature.underground, .ug-team { display:flex; flex-direction:column; min-height:0; padding:0; overflow:hidden; flex:1; }
+            .ug-tabs, .ug-modes { display:flex; flex:none; gap:5px; }
+            .ug-tabs { padding:0 13px; border-bottom:1px solid var(--line); }
+            .ug-tabs button, .ug-modes button { flex:1; color:var(--dim); }
+            .ug-tabs button { min-height:42px; margin-bottom:-1px; border-radius:0; border-bottom:2px solid transparent; }
+            .ug-tabs button[aria-pressed=true] { color:var(--mint); font-weight:650; border-color:var(--mint); }
+            .ug-team .ug-scroll { padding-top:0; }
+            .ug-toolbar + .output:not(:empty) { margin:6px 0; color:var(--dim); font-size:13px; }
+            .feature:not(.underground) > details { padding:5px 10px; background:var(--card); border-radius:9px; }
+            .feature:not(.underground) > details > summary { padding:5px 0; }
+            .plugin-settings .hourly-refresh { margin-bottom:0; }
+            .ug-toolbar { flex-wrap:nowrap; gap:8px; margin:10px 0; }
+            .ug-modes { order:-1; flex:1; border-radius:9px; padding:3px; background:#0e1b1d; gap:0; }
+            .ug-modes button { min-height:31px; }
+            .ug-modes button[aria-pressed=true] { background:#30534c; color:#e1fff3; border-radius:6px; font-weight:600; }
+            .ug-toolbar > button, .ug-card button[data-send-one] { border-color:#476b66; background:transparent; color:var(--mint); }
+            .ug-counts, .ug-metrics { flex-wrap:wrap; color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+            .ug-counts { margin:10px 1px; }
+            .ug-counts b { font-size:14px; color:#ebf7f5; margin-left:4px; }
+            .ug-card, .ug-empty, .ug-forecast .output > section { background:var(--card); border-radius:12px; padding:7px 11px;
+                border:1px solid #344e50; margin:7px 0; }
+            .ug-empty .muted { margin-left:10px; }
+            .ug-card[data-picked=true] { background:#1b3533; border-color:#64b599; }
+            .ug-card label { display:inline-flex; align-items:center; gap:7px; min-height:32px; }
+            .ug-card label:has(input) { cursor:pointer; }
+            .ug-card input { width:16px; height:16px; margin:0; flex:none; }
+            .panel [data-sim-bay], .ug-picks button { min-height:32px; padding:0 4px; color:var(--mint); font-size:12px; flex:none; }
+            .panel .ug-names { margin:4px 0; color:#eaf5f2; font-size:13px; }
+            .ug-names span { margin-left:3px; color:var(--mint); font-size:11px; }
+            .ug-metrics { margin-top:6px; color:#c3d9d6; gap:3px; }
+            .ug-metrics span:last-child { display:flex; align-items:center; gap:4px; }
+            .ug-metrics b { color:#ffda94; font-size:14px; }
+            .panel .ug-metrics svg { width:13px; height:13px; }
+            .ug-scroll details { margin:0; font-size:13px; }
+            .ug-scroll summary { display:flex; align-items:center; gap:8px; list-style:none; font-size:12px; min-height:32px; color:var(--dim); }
+            .ug-scroll summary::-webkit-details-marker { display:none; }
+            .ug-scroll summary::before { content:''; width:5px; height:5px; transform:rotate(45deg);
+                border-right:1.5px solid; border-top:1.5px solid; margin:0 3px; flex:none; }
+            .ug-scroll details[open] > summary::before { transform:rotate(135deg); }
+            .ug-picks { justify-content:flex-end; }
+            .ug-wave { flex:none; min-height:66px; padding:6px 15px; background:#192f31; border-top:1px solid var(--line); }
+            .ug-wave p { margin:0; }
+            .ug-wave .muted { display:block; }
+            .ug-wave button { display:flex; align-items:center; justify-content:center; gap:6px; min-height:40px; min-width:120px; font-size:14px; }
+            @media(max-width:350px) {
+                .plugin-header { padding:0 7px 0 12px; gap:5px; }
+                .plugin-header h2 { font-size:15px; }
+                .feature:not(.underground), .ug-scroll, .plugin-menu { padding-inline:10px; }
+                .menu-group button { gap:7px; }
+                .ug-card, .ug-empty { padding:6px 8px; }
+                .ug-metrics { font-size:11px; }
+                .ug-modes button { font-size:12px; }
+                .ug-wave { padding-inline:9px; }
+            }
+            @media(max-height:480px) {
+                .plugin-header { height:42px; }
+                .ug-tabs button { min-height:34px; }
+                .ug-wave { min-height:50px; padding-block:3px; }
+            }
             .mega-stone { padding: 5px 0; border-bottom: 1px solid #41605d; }
             .mega-stone .toolbar { margin-bottom: 7px; }
             .mega-stone button:disabled { cursor: default; opacity: .5; }
@@ -7825,7 +8130,6 @@
             .special-target { display: flex; align-items: center; justify-content: space-between; gap: 8px;
                 padding: 6px 0; border-bottom: 1px solid #41605d; overflow-wrap: anywhere; }
             .special-target button { flex-shrink: 0; }
-            .plugin-menu button[aria-pressed="true"] { outline: 2px solid #a9ecce; outline-offset: 2px; }
             select { color: #e5f1ee; background: #213a36; }
             p { margin: 6px 0; }
             details { margin: 6px 0; }
@@ -7846,6 +8150,7 @@
         panel.id = 'forecast-panel';
         panel.setAttribute('aria-label', 'pokecatch插件');
         panel.hidden = true;
+        panel.tabIndex = -1;
         const launcher = element('button', 'pokecatch插件', 'launcher');
         launcher.type = 'button';
         launcher.setAttribute('aria-controls', panel.id);
@@ -7875,29 +8180,11 @@
         const dexView = element('section');
         const automation = {owner: null};
         const readMegaStones = mountMegaStones(megaView, automation);
-        const menu = element('nav', undefined, 'plugin-menu');
-        menu.setAttribute('aria-label', '插件功能');
         const encounterView = element('section');
         const eliteView = element('section');
         const tradeView = element('section');
         const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView, eliteView, tradeView];
-        const choices = ['孵蛋预测', '指定神兽捕获', '地下通道模拟', '特殊获取', '超级石获取', '刷联盟', '图鉴补全', '路闪与游戏城', '神兽精英配队', '世界交换预测'].map((label, index) => {
-            const choice = element('button', label);
-            choice.type = 'button';
-            choice.setAttribute('aria-pressed', 'false');
-            views[index].hidden = true;
-            choice.addEventListener('click', () => {
-                views.forEach((view, item) => {
-                    view.hidden = item !== index;
-                    choices[item].setAttribute('aria-pressed', String(item === index));
-                });
-                if (views[index] === megaView) readMegaStones();
-            });
-            menu.append(choice);
-            return choice;
-        });
-        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
-        panel.append(element('span', 'v' + version, 'plugin-version'), menu, ...views);
+        const choices = mountNavigation(panel, views, automation, readMegaStones);
         root.append(style, panel, launcher);
         document.body.append(host);
         mountMegaRewardDismissal();
