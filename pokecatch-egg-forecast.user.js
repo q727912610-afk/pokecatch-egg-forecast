@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.79
+// @version      1.3.80
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.80', '运行中的任务队列支持在同一标签页刷新后自动续跑。开启 30 分钟刷新后，队列运行时也会计时，遇到投球、闪光战斗、首领挑战或模拟计算会延后。返回普通冒险后核对账号、队列和存档，跳过已完成目标。手动暂停、停止或只添加未启动的队列不会自动运行。'],
         ['1.3.79', '新增地下通道必带、预留与禁用，跨功能任务队列、闪光图鉴助手、挂机收益统计、每日待办与限时提醒、阵容收藏。保留精英配队实战胜率对照。提醒需手动开启，任务队列刷新后需手动启动，地下通道仍由你确认派遣。'],
         ['1.3.78', '首页支持置顶 3 项、查看自动任务进度和队列、暂停与继续。收起后显示任务状态，首页可直接查看地下通道待领取队伍和下次结束时间。精英配队增加五阶重打和异色团体战切换、好友借用开关、推荐队与原队胜率对照、同队实战记录和还原原队。'],
         ['1.3.77', '精英配队在胜率旁显示挑战模式、首领血量和速度，可展开查看攻防。修正首领催眠和冰冻冷却、持续伤害、天气、反击及蓄力招式，纠正借用宝可梦的闪光加成和同一好友每日 3 只限制。胜率只统计击败首领，不包含捕获。'],
@@ -420,6 +421,12 @@
             sessionStorage.removeItem(key);
         } catch {}
         let returning = started > 0 && Date.now() >= started && Date.now() - started < timeout;
+        const plan = automation.taskQueue;
+        const resumedAt = plan?.takeReturn(returning, timeout);
+        if (resumedAt) {
+            started = resumedAt;
+            returning = true;
+        }
         let readySince = 0;
         const clicked = new WeakSet();
         const refreshKey = 'pokecatch-plugin.hourly-refresh';
@@ -434,11 +441,23 @@
         let elapsed = 0;
         let lastTick = null;
         let unloading = false;
+        // Standalone jobs still block refreshing. A running queue can save its place.
+        function blocksRefresh() {
+            return plan?.restoring || plan?.requesting || (automation.owner && !plan?.canReload());
+        }
+        function markReturn() {
+            try {
+                if (automation.owner && !plan?.saveReturn(false)) return false;
+                sessionStorage.setItem(key, String(Date.now()));
+                return true;
+            } catch { return false; }
+        }
         function updateCaption() {
             const remaining = Math.max(0, Math.ceil((refreshInterval - elapsed) / 60000));
             let text = '前台挂机满30分钟自动刷新';
             if (toggle.checked) {
-                if (automation.owner) text += ' · 自动任务运行中，已暂停';
+                if (plan?.restoring) text += ' · 等待队列恢复';
+                else if (blocksRefresh()) text += ' · 自动任务占用，计时暂停';
                 else if (runningPreviews.size) text += ' · 模拟计算中，已暂停';
                 else if (remaining) text += ` · 剩余 ${remaining} 分钟`;
                 else text += ' · 等待可刷新';
@@ -448,14 +467,14 @@
         function tickRefresh() {
             const now = performance.now();
             if (lastTick !== null) elapsed += now - lastTick;
-            const playing = toggle.checked && !automation.owner && !runningPreviews.size && !document.hidden &&
+            const playing = toggle.checked && !blocksRefresh() && !runningPreviews.size && !document.hidden &&
                 !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled') &&
                 document.querySelector('.screen.active, .sleep-fx');
             lastTick = playing ? now : null;
             updateCaption();
             if (!playing || elapsed < refreshInterval || unloading ||
                 document.querySelector('#modal-root.open, #screen-trade.active, #enemy-slot .enemy.in-ball')) return;
-            try { sessionStorage.setItem(key, String(Date.now())); } catch { return; }
+            if (!markReturn()) return;
             unloading = true;
             location.reload();
         }
@@ -471,17 +490,19 @@
 
         function check() {
             tickRefresh();
-            if (unloading || document.hidden || automation.owner || runningPreviews.size) return;
+            if (unloading) return;
+            if (resumedAt && returning && !plan.checkReturn(timeout)) returning = false;
+            if (document.hidden || (automation.owner && !plan?.canReload()) || runningPreviews.size || plan?.requesting) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
             if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
+                if (!markReturn()) return;
                 started = Date.now();
-                try { sessionStorage.setItem(key, String(started)); } catch {}
                 clicked.add(reload);
                 reload.click();
                 return;
             }
-            if (!returning || Date.now() - started >= timeout) return;
+            if (!returning || automation.owner || Date.now() - started >= timeout) return;
             const title = document.querySelector('.title-fx .ti-menu > button.ti-go');
             const recap = dialog?.querySelector(':scope.oc-modal > .modal-actions.solo > button.gold:only-child');
             const label = title?.textContent.trim();
@@ -492,10 +513,13 @@
                 clicked.add(resume);
                 resume.click();
             }
-            if (dialog || title || document.querySelector('.cu-veil, body.launching, body.titled') ||
+            if (dialog || title || document.querySelector('.title-fx, .cu-veil, body.launching, body.titled, #modal-root.open') ||
                 !document.querySelector('#screen-adventure.active')) readySince = 0;
             else if (!readySince) readySince = Date.now();
-            else if (Date.now() - readySince >= 3000) returning = false;
+            else if (Date.now() - readySince >= 1200 && plan?.restoring) {
+                plan.resume();
+                returning = plan.restoring;
+            } else if (Date.now() - readySince >= 3000) returning = false;
         }
         check();
         document.addEventListener('visibilitychange', check);
@@ -576,10 +600,12 @@
         const toolbar = element('div', undefined, 'toolbar');
         const status = element('p', '', 'muted');
         const list = element('div');
-        const hint = element('p', '在超级石获取、特殊获取、图鉴补全或指定神兽捕获里点「加入任务队列」。按顺序执行，已完成项会移除。刷新后需手动开始。', 'muted');
+        const hint = element('p', '在超级石获取、特殊获取、图鉴补全或指定神兽捕获里点「加入任务队列」。按顺序执行，已完成项会移除。运行中在本标签页刷新会自动续跑，暂停或停止后不会自动开始。', 'muted');
         status.setAttribute('role', 'status');
         let key = '', raw = null, items = [], active = null, unlock, requesting = false;
         let confirmClear = 0, badData = false;
+        const returnKey = 'pokecatch-plugin.queue-return.v1';
+        let restoring = null;
 
         function button(label, action) {
             const control = element('button', label);
@@ -598,7 +624,7 @@
         const stop = button('停止队列', () => halt('已停止，保留未完成的任务。'));
         const skip = button('跳过当前', skipCurrent);
         const clear = button('清空', () => {
-            if (active || requesting || !items.length && !badData) return;
+            if (active || requesting || restoring || !items.length && !badData) return;
             if (Date.now() > confirmClear) {
                 confirmClear = Date.now() + 3500;
                 clear.textContent = '确认清空';
@@ -618,6 +644,76 @@
         function local() {
             try { return JSON.parse(localStorage.getItem(SAVE_KEY)); }
             catch { return null; }
+        }
+        // Keep only a single-use handoff in this tab. A saved list alone never starts a job.
+        function canReload() {
+            return !!active && active.owner === automation.owner && automation.jobs[active.owner]?.paused === false;
+        }
+        function ordinaryAdventure(save) {
+            const adv = save?.adv;
+            return save?.team?.length && adv && !adv.zone && !adv.league && !adv.tower && !adv.event &&
+                !adv.pending && !adv.battle?.enemies?.some(enemy => enemy?.shiny) &&
+                document.querySelector('#screen-adventure.active') &&
+                !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled, #screen-trade.active, #enemy-slot .enemy.in-ball');
+        }
+        function saveReturn(leaving) {
+            if (!canReload()) return false;
+            const save = local();
+            if (!key || !raw || account(save) !== key || localStorage.getItem(key) !== raw) return false;
+            if (!leaving && (!ordinaryAdventure(save) || runningPreviews.size)) return false;
+            const state = handlers[active.owner].checkpoint?.();
+            sessionStorage.setItem(returnKey, JSON.stringify({key, raw, at:Date.now(), state}));
+            return true;
+        }
+        window.addEventListener('pagehide', event => {
+            if (event.persisted) return;
+            try {
+                sessionStorage.removeItem(returnKey);
+                if (restoring) sessionStorage.setItem(returnKey, JSON.stringify(restoring));
+                else saveReturn(true);
+            } catch { /* A manual reload with unavailable storage leaves the list stopped. */ }
+        });
+        function takeReturn(automatic, timeout) {
+            try {
+                const stored = sessionStorage.getItem(returnKey);
+                sessionStorage.removeItem(returnKey);
+                if (!stored || (!automatic && performance.getEntriesByType?.('navigation')[0]?.type !== 'reload')) return;
+                const entry = JSON.parse(stored);
+                const age = Date.now() - entry.at;
+                if (!Number.isFinite(entry.at) || age < 0 || age >= timeout ||
+                    typeof entry.key !== 'string' || !entry.key.startsWith('pokecatch-plugin.queue.v1.') ||
+                    !entry.raw || typeof entry.raw !== 'string') return;
+                restoring = entry;
+                return entry.at;
+            } catch { /* Missing or invalid handoff: require a manual start. */ }
+        }
+        function checkReturn(timeout) {
+            if (!restoring) return false;
+            try {
+                const age = Date.now() - restoring.at;
+                const trainer = account(local());
+                if (age < 0 || age >= timeout) halt('等待游戏加载超时，请手动开始队列。');
+                else if (automation.owner) halt('已开始其他任务，取消自动续跑。');
+                else if ((trainer && trainer !== restoring.key) || localStorage.getItem(restoring.key) !== restoring.raw)
+                    halt('账号或队列已变化，取消自动续跑。');
+            } catch { halt('无法核对存档，请手动开始队列。'); }
+            return !!restoring;
+        }
+        function resume() {
+            if (!restoring) return;
+            try {
+                const save = local();
+                if (!account(save) || !ordinaryAdventure(save) || document.querySelector('#modal-root.open')) return;
+                const game = gameBuild();
+                if (!game.build) return;
+                if (game.problem) return halt('游戏版本尚未核对，未自动续跑。');
+                sync(save);
+                if (badData || key !== restoring.key || raw !== restoring.raw || !items.length)
+                    return halt('队列已变化，取消自动续跑。');
+                const {state} = restoring;
+                restoring = null;
+                launch(state);
+            } catch (error) { halt('队列恢复失败 · ' + error.message); }
         }
         function notice(text) {
             status.textContent = text;
@@ -657,7 +753,7 @@
             return items.filter(item => !handlers[item.owner]?.done(item.config, save));
         }
         function add(item) {
-            if (active || requesting) throw Error('任务队列运行中，请先停止再编辑。');
+            if (active || requesting || restoring) throw Error('任务队列运行中，请先停止再编辑。');
             const save = local();
             sync(save);
             if (!key) throw Error('未能确认当前训练家，请先进入游戏。');
@@ -673,7 +769,7 @@
             return '已加入任务队列第 ' + items.length + ' 项 · ' + item.label;
         }
         function edit(item, delta) {
-            if (active || requesting) return;
+            if (active || requesting || restoring) return;
             const index = items.indexOf(item);
             if (index < 0) return;
             const next = items.slice();
@@ -693,7 +789,7 @@
                 up.disabled = i === 0;
                 down.disabled = i === items.length - 1;
                 controls.append(up, down, remove);
-                controls.hidden = !!active || requesting;
+                controls.hidden = !!active || requesting || !!restoring;
                 const prefix = (i + 1) + '. ' + titles[item.owner] + ' · ';
                 let label;
                 if (item.label.length > 36) {
@@ -710,11 +806,16 @@
         }
         function update() {
             const job = active && automation.jobs[active.owner]?.read();
-            start.hidden = clear.hidden = !!active;
+            start.hidden = clear.hidden = !!active || !!restoring;
             start.disabled = requesting || !items.length || !!automation.owner || !!badData;
             clear.disabled = requesting || !items.length && !badData;
             if (Date.now() > confirmClear) clear.textContent = '清空';
-            stop.hidden = pause.hidden = skip.hidden = !active;
+            stop.hidden = !active && !restoring;
+            pause.hidden = skip.hidden = !active;
+            if (restoring) {
+                const text = '等待游戏加载并回到普通冒险，随后自动续跑。';
+                if (status.textContent !== text) status.textContent = text;
+            }
             pause.disabled = !job?.canPause;
             pause.textContent = job?.paused ? '继续' : '暂停';
             if (job) {
@@ -723,6 +824,7 @@
             }
         }
         function halt(message) {
+            restoring = null;
             const current = active;
             active = null;
             if (current && automation.owner === current.owner) handlers[current.owner].cancel();
@@ -760,12 +862,13 @@
                 else queueMicrotask(advance);
             } catch (error) { halt(error.message); }
         }
-        function advance() {
+        function advance(checkpoint) {
             try {
                 if (automation.owner || active) throw Error('请先停止其他自动任务。');
                 const save = local();
                 if (!key || key !== account(save) || localStorage.getItem(key) !== raw)
                     throw Error('账号或队列变化，已停止。');
+                const head = items[0];
                 const next = pending(save);
                 if (next.length !== items.length) write(next);
                 if (!items.length) return halt('任务队列已完成。');
@@ -773,22 +876,22 @@
                     save.adv.league || document.hidden) throw Error('请配置队伍并回到普通冒险，再开始队列。');
                 const current = active = items[0];
                 draw();
-                handlers[current.owner].run(current.config, save);
+                handlers[current.owner].run(current.config, save, current === head ? checkpoint : null);
                 if (active !== current) return;
                 if (automation.owner !== current.owner) throw Error('无法启动该项，请重新核对条件。');
                 update();
             } catch (error) { halt('队列已停止 · ' + error.message); }
         }
-        function launch() {
-            if (active || requesting || automation.owner || !items.length) return;
+        function launch(checkpoint) {
+            if (active || requesting || restoring || automation.owner || !items.length) return;
             if (sync(local())) return notice('账号或队列变化，请核对后再次开始。');
-            if (!navigator.locks?.request) return advance();
+            if (!navigator.locks?.request) return advance(checkpoint);
             requesting = true;
             draw();
             navigator.locks.request(key, {ifAvailable: true}, lock => {
                 requesting = false;
                 if (!lock) return halt('本账号的队列已在另一个页面运行。');
-                return new Promise(resolve => { unlock = resolve; advance(); });
+                return new Promise(resolve => { unlock = resolve; advance(checkpoint); });
             }).catch(() => { requesting = false; halt('无法锁定本机队列，请关闭其他游戏页面后再试。'); });
         }
         function refresh() {
@@ -796,7 +899,7 @@
                 if (!active && !requesting) {
                     const save = local();
                     sync(save);
-                    if (save?.adv && !badData) {
+                    if (!restoring && save?.adv && !badData) {
                         const next = pending(save);
                         if (next.length !== items.length) write(next);
                     }
@@ -804,7 +907,10 @@
                 update();
             } catch (error) { halt('队列读取失败 · ' + error.message); }
         }
-        automation.taskQueue = {add, guard, ended, read: () => ({
+        automation.taskQueue = {add, guard, ended, canReload, saveReturn, takeReturn, checkReturn, resume,
+            get restoring() { return !!restoring; },
+            get requesting() { return requesting; },
+            read: () => ({
             count: items.length, running: !!active, paused: !!active && !!automation.jobs[active.owner]?.paused,
             owner: active?.owner,
         })};
@@ -1165,7 +1271,7 @@
             }
 
             function beginTarget(entry) {
-                return { ...entry, restartPending: false, started: false, nextAttemptAt: 0 };
+                return { ...entry, restartPending: false, started: !!entry.tracking, nextAttemptAt: 0 };
             }
 
             function removeCaptured(save) {
@@ -1433,16 +1539,20 @@
             }
             (automation.queueHandlers ??= Object.create(null)).roamer = {
                 done: (config, save) => config.length && config.every(row => wasCaptured(save, row.id)),
-                run(config, save) {
+                checkpoint: () => target?.started && target.zoneId == null && target.startChapter == null && !target.restartPending
+                    ? {tracking:target.id} : null,
+                run(config, save, checkpoint) {
                     if (!Array.isArray(config) || !config.length || document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')
                         || !document.querySelector('#screen-adventure.active')) throw Error('请回到普通冒险并处理游戏弹窗。');
                     const options = scanMap(save);
                     const list = config.filter(row => !wasCaptured(save, row.id)).map(row => {
                         const entry = options?.get(row.id);
-                        const chapter = entry?.chapters?.find(c => Number(c.value) === row.startChapter);
-                        if (!entry || entry.zoneId !== row.zoneId || (row.startChapter != null && !chapter))
+                        const tracking = checkpoint?.tracking === row.id;
+                        const startChapter = tracking ? null : row.startChapter;
+                        const chapter = entry?.chapters?.find(c => Number(c.value) === startChapter);
+                        if (!entry || entry.zoneId !== row.zoneId || (startChapter != null && !chapter))
                             throw Error('神兽或起始章节当前不可进入。');
-                        return {...entry, startChapter:row.startChapter, chapterLabel:chapter?.label ?? entry.location};
+                        return {...entry, tracking, startChapter, chapterLabel:chapter?.label ?? entry.location};
                     });
                     if (!list.length) throw Error('无法确认神兽目标。');
                     prior = {queue, available};
@@ -1850,12 +1960,14 @@
                 const target = findTarget(key);
                 return target && specialWarehouse(save)?.has(target.id);
             },
-            run(key) {
+            checkpoint: () => ({site:activeSite}),
+            run(key, snapshot, checkpoint) {
                 const target = findTarget(key);
                 if (!target || !supported()) throw Error('当前游戏版本无法确认特殊目标。');
                 const {save, now} = inspect();
                 const result = specialAvailability(target, save, now, warehouse);
                 if (!result.destination) throw Error(target.name + ' · ' + (result.reason || '可用条件已变化。'));
+                if (checkpoint?.site && checkpoint.site !== result.destination.site) throw Error('今日热点已更换，请重新读取。');
                 scanned = true;
                 start(target);
             },
@@ -8405,7 +8517,8 @@
         queueControls.append(schedule);
         (automation.queueHandlers ??= Object.create(null)).mega = {
             done: (config, save) => config.length && config.every(row => hasMegaStone(save, row.key, row.variant)),
-            run(config, save) {
+            checkpoint: () => queue.map(task => ({key:task.stone.key, variant:task.variant, waitUntil:task.waitUntil})),
+            run(config, save, checkpoint) {
                 const {build} = gameBuild();
                 if (!MEGA_ROUTE_BUILDS.has(build) || !megaLeagueDone(save)) throw Error('请确认游戏版本并通关卡洛斯联盟。');
                 const stones = missingMegaStones(save);
@@ -8421,6 +8534,16 @@
                     return {stone, variant:row.variant, chapter, label, areas, when, kind:route.kind, waitUntil:0};
                 });
                 if (!list.length) throw Error('刷石目标已变化。');
+                if (Array.isArray(checkpoint)) {
+                    // Preserve the current rotation and temporary waits without trusting stored routes.
+                    const order = new Map(checkpoint.map((task, i) => [task.key + ':' + task.variant, i]));
+                    const rank = task => order.get(task.stone.key + ':' + task.variant) ?? checkpoint.length;
+                    list.sort((a, b) => rank(a) - rank(b));
+                    for (const task of list) {
+                        const until = checkpoint[rank(task)]?.waitUntil;
+                        if (Number.isFinite(until) && until <= Date.now() + 60000) task.waitUntil = until;
+                    }
+                }
                 prior = queue;
                 queue = list;
                 startQueue();
@@ -13195,7 +13318,7 @@
             else if (knownOwner !== owner) { knownOwner = owner; menu.scrollTop = 0; }
             updateTask(owner, job);
             const q = automation.taskQueue?.read();
-            const states = {2: tripStatus(), 10:q?.count ? q.count + ' 项' : '',11:automation.dailyBadge || '',13:automation.incomeBadge};
+            const states = {2: tripStatus(), 10:automation.taskQueue?.restoring ? '等待续跑' : q?.count ? q.count + ' 项' : '',11:automation.dailyBadge || '',13:automation.incomeBadge};
             quick.hidden = editing || !!owner;
             writeText(qCount, states[10]);
             writeText(qAlert, automation.reminder || '');
@@ -13529,7 +13652,6 @@
         root.append(style, panel, launcher);
         document.body.append(host);
         mountMegaRewardDismissal();
-        mountUpdateReentry(panel, automation);
         mountRoamer(roamerView, automation);
         mountUnderground(undergroundView, automation);
         mountSpecial(specialView, automation);
@@ -13543,6 +13665,7 @@
 
         mountLauncher(host, panel, launcher, automation);
         mountTaskQueue(planView, automation);
+        mountUpdateReentry(panel, automation);
         mountDailyPlanner(dailyView, automation, automation.openView);
         mountShinyHelper(shinyView, automation.openView);
         mountIncome(incomeView, automation);
