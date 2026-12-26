@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.72
+// @version      1.3.73
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.73', '修复手机 Edge 地下通道模拟因计算线程被浏览器拦截而停止的问题。辅助线程失败时自动单线程重试，线程不可用时改用本地兼容估算并明确标注。保留单坑、整波、好友借用、收益和省时模式，派遣仍需手动确认。'],
         ['1.3.72', '适配游戏 c66a5bfb29 的孵蛋预测（含本地与服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。世界交换预测同步部分未收集异色报价的保留概率（从 5% 调至 15%），适配成交、退回和神秘异色目标重选。同步核验精英配队、地区图鉴、定向路闪、超级石和推币机预测。'],
         ['1.3.71', '插件主页改为三组功能，进入功能后单独显示，顶部可返回或收起。挂机刷新移到设置。地下通道分为配队派遣、队伍进度、晶洞预测，坑位和阵容合并显示，底部固定已选队数、预计收益和派遣按钮。'],
         ['1.3.70', '适配游戏 6c8ff59690 的孵蛋预测（含本地和服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。超级石首领时段和刷取队列计入自然雨雪与连续开放时间，修复游走增益延长战斗时漏报结冰洛托姆和首领的问题。更新世界交换对成交、退回和神秘异色目标重选规则的读取方式。同步验证精英配队、地区图鉴、定向路闪和推币机预测。'],
@@ -2614,8 +2615,8 @@
         return names[id] || runtime.Game.DEX[id]?.name || '#' + id;
     }
 
-    // Runs in a dedicated worker. The game's engine gets only temporary storage and a copy of the save.
-    function runUndergroundTeamWorker(loadEngine) {
+    // The same team search can use either a dedicated worker or a private in-memory channel.
+    function runUndergroundTeamWorker(loadEngine, channel = self, checkpoint, runtime) {
         const themeSlots = (ug, config, under) => {
             const slots = ug.slots();
             const bays = Array.from({length: ug.slotsMax()}, (_, index) => index);
@@ -2916,7 +2917,7 @@
                 : right.shardValue - left.shardValue || right.hourlyValue - left.hourlyValue || right.mean - left.mean;
         }
 
-        self.onmessage = async ({data: {raw, now, names, helper, ports = [], priority, friends, focus}}) => {
+        channel.onmessage = async ({data: {raw, now, names, helper, ports = [], priority, friends, focus}}) => {
             try {
                 const byYield = compareYield(priority);
                 const snapshot = JSON.parse(raw);
@@ -2924,7 +2925,7 @@
                 if (!snapshot?.adv || !Array.isArray(collection) || (snapshot.fmt !== undefined && snapshot.fmt !== 2)) {
                     throw Error('找不到可用的冒险进度或宝可梦存档。');
                 }
-                const a = {
+                const a = runtime || {
                     Clock: {now: () => now}, dispatchEvent() {}, addEventListener() {},
                     CandyRun: {run: () => a.Game.S.candy?.run},
                 };
@@ -2932,12 +2933,13 @@
                 const document = {documentElement: {lang: 'fr'}, querySelector: () => null};
                 let randomState = 0;
                 const randomMath = Object.create(Math);
-                randomMath.random = () => {
+                const random = () => {
                     randomState = (Math.imul(1664525, randomState) + 1013904223) >>> 0;
                     return randomState / 4294967296;
                 };
+                Object.defineProperty(randomMath, 'random', {value: random});
                 const translate = (text, values) => text.replace(/\{([^}]+)\}/g, (key, name) => values?.[name] ?? key);
-                loadEngine(a, translate, setTimeout, () => 0, storage, document, {hostname: ''}, randomMath);
+                if (!runtime) loadEngine(a, translate, setTimeout, () => 0, storage, document, {hostname: ''}, randomMath);
                 const game = a.Game;
                 const adventure = a.Adventure;
                 const ug = a.Underground;
@@ -2951,7 +2953,7 @@
                     '指定坑已占用或主题已变化，请重新选择空闲坑。');
                 const loans = loanRoster(a, friends, names || {}, now);
                 const available = game.S.mons.concat(loans.mons).filter(mon => mon?.level === 100 && game.DEX[mon.id] && mon.uid && !ug.why(mon));
-                if (!helper) self.postMessage({type: 'loans', info: loans.info});
+                if (!helper) channel.postMessage({type: 'loans', info: loans.info});
                 if (available.length < 3) throw Error(`今天可派遣的 100 级宝可梦只有 ${available.length} 只，至少需要 3 只。`);
                 if (available.filter(mon => !mon.lent).length < 2)
                     throw Error('每队最多借 1 只，至少需要 2 只自己的可用 100 级宝可梦。');
@@ -2975,6 +2977,7 @@
                 }
                 const estimateYield = expeditionYield(a, game, ug);
                 async function simulate(team, theme, from, trial) {
+                    if (checkpoint) await checkpoint();
                     const seed = `preview:${game.S.under?.n ?? 0}:${trial}`;
                     const result = await ug.simulate(team, theme, from, seed);
                     if (result.steps > 200000 && !result.floors) throw Error('战斗模拟超出限制。');
@@ -3046,7 +3049,7 @@
                     loan: mon.lent ? loans.info.rows.find(row => row.uid === mon.uid) : undefined,
                 }));
                 for (const [index, {bay, theme}] of ready.entries()) {
-                    const progress = (tested, totalTeams, phase, step, totalSteps) => self.postMessage({
+                    const progress = (tested, totalTeams, phase, step, totalSteps) => channel.postMessage({
                         type: 'progress', index, total: ready.length, theme: theme.key, tested, totalTeams, phase, step, totalSteps, screenTrials,
                     });
                     progress(0, 0);
@@ -3111,7 +3114,7 @@
                 const best = results[0]?.team ? results[0] : null;
                 if (!best) throw Error('当前存档没有找到可以同时上场的三人队。');
                 const numbers = Object.fromEntries(game.S.mons.concat(loans.mons).map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
-                const report = (plan, reserves) => self.postMessage({type: 'result', best, plan, results, numbers,
+                const report = (plan, reserves) => channel.postMessage({type: 'result', best, plan, results, numbers,
                     unknown: focus ? 0 : pending.length - open.length, attempts: ug.left(), available: available.length,
                     loans: loans.info, resetAt: ug.dayEnds?.(now), reserves: reserves.map(describeTeam)});
                 // One requested bay should get its best team without reserving members for future waves.
@@ -3166,13 +3169,761 @@
                     reserves = after;
                     plan.push(pick);
                     for (const mon of pick.team) reserved.add(mon.uid);
-                    if (plan.length < limit) self.postMessage({type: 'partial', plan});
+                    if (plan.length < limit) channel.postMessage({type: 'partial', plan});
                 }
                 report(plan, reserves);
             } catch (error) {
-                self.postMessage({type: 'error', message: error.message});
+                channel.postMessage({type: 'error', message: error.message});
             }
         };
+    }
+
+    // Parse only data literals from a previously verified game bundle, never executable source.
+    function undergroundPortableData(bundle, save, now) {
+        const invalid = () => { throw Error('无法识别此构建的地下通道数据，请更新插件。'); };
+        const token = /"(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*|![01]|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/iy;
+        let cursor;
+        function atom() {
+            token.lastIndex = cursor;
+            const match = token.exec(bundle);
+            if (!match) invalid();
+            cursor = token.lastIndex;
+            const s = match[0];
+            if (s[0] === '"') return s.includes('\\') ? JSON.parse(s) : s.slice(1, -1);
+            if (s === '!0' || s === 'true') return true;
+            if (s === '!1' || s === 'false') return false;
+            if (s === 'null') return null;
+            return Number.isNaN(+s) ? s : +s;
+        }
+        function read(depth = 0) {
+            if (depth > 32) invalid();
+            const mark = bundle[cursor];
+            if (mark !== '[' && mark !== '{') {
+                let value = atom();
+                if (typeof value === 'number') {
+                    while (bundle[cursor] === '/' || bundle[cursor] === '*') {
+                        const divide = bundle[cursor++] === '/';
+                        const next = atom();
+                        if (typeof next !== 'number') invalid();
+                        value = divide ? value / next : value * next;
+                    }
+                } else if (typeof value === 'string' && mark !== '"') invalid();
+                return value;
+            }
+            cursor++;
+            const array = mark === '[';
+            const end = array ? ']' : '}';
+            const out = array ? [] : Object.create(null);
+            while (bundle[cursor] !== end) {
+                if (array) out.push(read(depth + 1));
+                else {
+                    const key = atom();
+                    if (bundle[cursor++] !== ':') invalid();
+                    out[key] = read(depth + 1);
+                }
+                if (bundle[cursor] === end) break;
+                if (bundle[cursor++] !== ',') invalid();
+            }
+            cursor++;
+            return out;
+        }
+        function after(key, offset = 0) {
+            const at = bundle.indexOf(key, offset);
+            if (at < 0) invalid();
+            return at + key.length;
+        }
+        const at = index => { cursor = index; return read(); };
+        const field = (key, offset) => at(after(key, offset));
+        const base = field('.POKEDEX=');
+        const dex = Object.fromEntries(base.map(mon => [mon.id, mon]));
+        const moves = field('.MOVES=', cursor);
+        const evolutions = field('.EVOLUTIONS=');
+        const types = field('.TYPE_CHART=');
+        const configStart = after('.CONFIG={');
+        const config = {};
+        const keys = 'MAX_LEVEL SHINY_STAT_BONUS SHINY_DEX SIGNATURE_POWER MOVE_POWER_OVERRIDES MOVE_BLACKLIST ' +
+            'MULTI_HIT MULTI_HIT_ODDS ACC_CURVE TEAM_APART TASTES TYPE_EFF_MAX TYPE_EFF_MIN ENEMY_DAMAGE UNDERGROUND ' +
+            'HP_LEVEL_MAX HP_LEVEL_SCALE HP_BOOST LEVEL_GAP CRIT_CHANCE CRIT_MULT DRAIN MAX_ROUNDS ' +
+            'EXP_CANDIES ONLINE_TRADE FRIENDS MOVE_LEVELS MOVE_FLOOR_FROM MOVE_RECHARGE MOVE_GAP_MAX MOVE_STEP';
+        for (const key of keys.split(' ')) config[key] = field(',' + key + ':', configStart);
+        config.WORLDBOSS = {UNLOCK: field('UNLOCK:', after('WORLDBOSS:{', configStart))};
+        config.PENSION = {ONE_ONLY: field('ONE_ONLY:', configStart)};
+        config.RAID = {LENT: field(',LENT:', configStart)};
+        const status = field('=', after('.STATUS=function(){const '));
+        const regions = field('REGIONS:', after('.STORY={')).filter(row => row.dex);
+        const limits = new Map(KALOS_GEODE_REGIONS.map(row => [row.key, row]));
+        for (const row of regions) if (save.travel?.to?.includes(row.key)) row.open = true;
+        const regionDone = key => {
+            const row = limits.get(key);
+            return !!row && (save.adv?.unlocked > row.chapter || !!save.adv?.badges?.includes(row.badge));
+        };
+        const story = {REGIONS: regions, regionUnlocked(key, adv = save.adv) {
+            return !!regions.find(r => r.key === key)?.open && adv?.unlocked >= limits.get(key)?.fallbackFrom;
+        }};
+
+        const unown = dex[201];
+        for (let i = 1; i < 28; i++) dex[20100 + i] = {...unown, id: 20100 + i, num: 201};
+        for (const spec of field('=', after('.SPECIALS=function(){const '))) {
+            const {id, base} = spec;
+            dex[id] = {...dex[base], ...spec, name: spec.label || spec.name, num: base, unique: true};
+        }
+        const kalos = after('.KALOS={');
+        const megas = field('megas:', kalos);
+        const variants = field('forms:', kalos);
+        const formsStart = after('.FORMS=function(){const ');
+        const extra = field('=', formsStart), own = field('=', cursor);
+        const list = [];
+        const formStart = cursor;
+        const formData = bundle.slice(cursor, after('...t.KALOS', cursor));
+        for (const match of formData.matchAll(/\{id:\d+,base:\d+,slug:|\.\.\.\[\["/g)) {
+            const index = formStart + match.index;
+            if (match[0][0] === '{') { list.push(at(index)); continue; }
+            const rows = at(index + 3);
+            const pattern = bundle.slice(cursor, cursor + 420);
+            const start = +pattern.match(/\bid:(\d+)\+/)?.[1];
+            const statsIndex = pattern.indexOf('stats:{');
+            const stats = statsIndex >= 0 ? at(cursor + statsIndex + 6) : null;
+            rows.forEach(([id, label, type, move], i) => {
+                const key = start + i;
+                if (start === 47901) list.push({id:key, base:479, form:'Forme ' + label, types:['electric',type], single:true, move, stats});
+                else if (start === 49301) list.push({id:key, base:493, form:label, types:[id], single:true, plate:id});
+                else if (start === 64901) list.push({id:key, base:649, form:'Module ' + label, types:['bug','steel'], single:true, techno:type});
+                else if (start === 58501) {
+                    list.push({id:key, base:585, form:'Forme ' + label, types:dex[585].types, evo:[{to:key+100,level:34}]},
+                        {id:key+100, base:586, form:'Forme ' + label, types:dex[586].types});
+                } else invalid();
+            });
+        }
+        list.push(...variants, ...megas.filter(row => dex[row.base]).map(row => ({...row, mega:true, kalos:true, region:'kalos'})));
+        const byId = new Map(list.map(row => [row.id, row]));
+        const singles = new Set(list.filter(row => row.single).map(row => row.base));
+        const forms = {
+            LIST:list, isMega:id=>!!byId.get(id)?.mega, isForm:id=>byId.has(id), baseOf:id=>byId.get(id)?.base ?? id,
+            tagOf:id=>byId.get(id)?.tag, regionOf:id=>byId.get(id)?.region, ownLearn:id=>!!own[id],
+            single:id=>singles.has(forms.baseOf(id)) ? forms.baseOf(id) : null
+        };
+        const regionOfDex = id => {
+            const number = dex[id]?.num ?? id;
+            return forms.regionOf(id) || regions.find(row => row.dex[0] <= number && number <= row.dex[1])?.key;
+        };
+        for (const row of list) {
+            const source = dex[row.base];
+            const mon = dex[row.id] = {...source, ...row, num: row.base};
+            let learn = own[row.id] || source.learn;
+            if (row.plate || row.techno) {
+                const key = row.plate ? 'judgment' : 'techno-blast';
+                const type = row.plate || row.techno, variant = key + '-' + type;
+                moves[variant] = {...moves[key], type};
+                learn = learn.map(([level, id]) => [level, id === key ? variant : id]);
+            }
+            mon.learn = [...learn, ...(extra[row.id] || []), ...[row.move, ...(row.moves || [])].filter(Boolean).map(key => [50, key])]
+                .filter(([, key]) => moves[key]);
+            if (row.evo) evolutions[row.id] = row.evo;
+        }
+        for (const id of config.PENSION.ONE_ONLY) if (dex[id]) dex[id].unique = true;
+        for (const m of bundle.slice(kalos, formsStart).matchAll(/\.EVOLUTIONS\[(\d+)\]=\[\.\.\..+?\|\|\[\],(\{to:\d+[^}]*\})\]/g)) {
+            (evolutions[m[1]] ||= []).push(at(kalos + m.index + m[0].indexOf(m[2])));
+        }
+        // Separate later evolutions that are available only via a special encounter.
+        const tweaks = after('.MOVE_POWER_OVERRIDES[', after('.SaveWire='));
+        const family = field('=', after('{learn:!0}),', tweaks));
+        for (const [key, targets] of Object.entries(family)) {
+            const next = evolutions[key]?.filter(row => !targets.includes(row.to));
+            if (next?.length) evolutions[key] = next;
+            else delete evolutions[key];
+        }
+        const additions = field('=', after('}const ', cursor));
+        for (const [id, rows] of Object.entries(additions)) dex[id].learn = [...dex[id].learn, ...rows.filter(([, key]) => moves[key])];
+        for (const mon of Object.values(dex)) {
+            if (mon.mega) continue;
+            const species = forms.baseOf(mon.id);
+            if (species === 671) mon.learn = mon.learn.filter(([, key]) => key !== 'moonblast');
+            if (species === 669) mon.learn = mon.learn.concat([[36,'giga-drain'],[54,'energy-ball']]);
+        }
+        const keep = field('=', after(');const ', after('"energy-ball"', cursor)));
+        const inheritLast = new Set(field('new Set(', cursor));
+        const banned = field('=', cursor), presets = field('=', cursor);
+        const parents = {};
+        for (const [id, rows] of Object.entries(evolutions)) for (const {to} of rows) parents[to] ??= +id;
+        for (const [id, rows] of Object.entries(family)) for (const to of rows) parents[to] ??= +id;
+        const familyRoot = id => parents[id] ? familyRoot(parents[id]) : id;
+        const users = {};
+        for (const mon of Object.values(dex)) {
+            const root = familyRoot(forms.baseOf(mon.id));
+            for (const [, key] of mon.learn) (users[key] ||= new Set()).add(root);
+        }
+        const power = key => {
+            const m = config.MULTI_HIT[key];
+            const count = m === '2-5' ? config.MULTI_HIT_ODDS.reduce((v, p, i) => v + p * (i + 2), 0) : m || 1;
+            return config.MOVE_POWER_OVERRIDES[key] ?? (Array.isArray(m) ? m.reduce((a,b) => a+b, 0) : (moves[key]?.power || 0) * count);
+        };
+        for (const mon of Object.values(dex)) {
+            const id = mon.id, base = forms.baseOf(id);
+            const learn = mon.learn.filter(([, k]) => !banned[id]?.includes(k)).map(([lv, k]) => [lv, k, id]);
+            const seen = new Set(mon.learn.map(pair => pair[1]));
+            let cursor = mon.mega || (!parents[id] && !own[id]) ? base : id;
+            for (let from = parents[cursor]; from && dex[from] && !inheritLast.has(id); from = parents[from]) {
+                for (const [lv, k] of dex[from].learn) if (!seen.has(k)) {
+                    seen.add(k);
+                    learn.push([lv, k, from]);
+                }
+            }
+            const score = k => power(k) * (moves[k].cat === 'phys' ? mon.stats.atk : mon.stats.spa);
+            const normal = k => power(k) > 0 && !config.MOVE_BLACKLIST.includes(k) && config.MOVE_POWER_OVERRIDES[k] == null;
+            const best = {};
+            for (const pair of learn) if (pair[0] && power(pair[1]) >= config.MOVE_FLOOR_FROM)
+                pair[0] = Math.max(pair[0], config.MOVE_LEVELS.find(([p]) => p >= power(pair[1]))[1]);
+            const sorted = learn.filter(([lv,k]) => lv && normal(k)).sort((a,b) => a[0] - b[0] || score(a[1]) - score(b[1]));
+            const removed = new Set();
+            for (const pair of sorted) {
+                const k = pair[1], type = moves[k].type;
+                if (score(k) <= (best[type] || 0) && users[k].size > 1 && !keep[id]?.includes(k)) removed.add(pair);
+                best[type] = Math.max(best[type] || 0, score(k));
+            }
+            mon.learnAll = learn.filter(row => !removed.has(row) && !config.MOVE_RECHARGE.includes(row[1]));
+            if (inheritLast.has(id)) for (const row of dex[parents[id]]?.learnAll || []) {
+                if (!mon.learnAll.some(pair => pair[1] === row[1])) mon.learnAll.push(row.slice());
+            }
+            for (const [k, level] of Object.entries(presets[id] || (mon.mega && presets[base]) || {})) {
+                const row = mon.learnAll.find(pair => pair[1] === k);
+                if (!row) mon.learnAll.push([level,k,id]);
+                else if (!mon.mega) row[0] = level;
+            }
+            mon.learnAll.sort((a,b) => a[0] - b[0]);
+        }
+        const ug = config.UNDERGROUND;
+        const guards = {}, wild = {};
+        const limit = Math.max(151,...regions.filter(row => !row.follows && regionDone(row.key)).map(row => row.dex[1]));
+        const [first,last] = regions.find(row => row.key === 'sinnoh').dex;
+        const sum = mon => Object.values(mon.stats).reduce((a,b) => a+b, 0);
+        for (const theme of ug.THEMES) {
+            const pool = (low, high) => base.filter(mon => mon.id >= low && mon.id <= high &&
+                !mon.legendary && !mon.mythical && !mon.baby && !mon.unique && mon.types.some(type => theme.types.includes(type)) &&
+                !evolutions[mon.id]?.some(evo => evo.to <= high && dex[evo.to]));
+            const native = pool(first, last).sort((a,b) => sum(b) - sum(a)).slice(0,ug.GUARD_POOL).map(m => m.id);
+            const common = pool(1, limit).map(m => m.id);
+            guards[theme.key] = native.length ? native : common;
+            wild[theme.key] = common.length ? common : native;
+        }
+        return {dex, moves, types, forms, config, story, evolutions, guards, wild, items:ug.LOOT.ITEMS, status, regionDone, regionOfDex};
+    }
+
+    // The compatibility calculator consumes numeric tables from the verified build.
+    // It never executes the downloaded bundle or touches the game's live objects.
+    function undergroundPortableStats(data, save) {
+        const {config, dex, forms, moves, types} = data;
+        const ug = config.UNDERGROUND;
+        const gains = config.TASTES;
+        const ranks = mon => Math.min(ug.RANK_MAX, Math.max(0, Math.floor(Number(mon.rank) || 0)));
+        const owned = new Set(save.mons.map(mon => mon.uid));
+        const quests = new Set(config.ONLINE_TRADE?.QUEST || []);
+        const shiny = new Set();
+        for (const [key, row] of Object.entries(save.dex || {})) {
+            if (Array.isArray(row) ? row[3] : row?.shiny) shiny.add(Number(key));
+        }
+        for (const row of forms.LIST) if (shiny.has(row.id)) shiny.add(row.base);
+        const regionBoost = new Map();
+        const shinyStat = mon => {
+            if (!mon.shiny) return 0;
+            const settings = config.SHINY_DEX;
+            if (!settings?.ON || !owned.has(mon.uid)) {
+                return mon.sb >= 0 ? mon.sb / 100 : config.SHINY_STAT_BONUS || 0;
+            }
+            const region = data.regionOfDex(forms.isMega(mon.id) ? forms.baseOf(mon.id) : mon.id);
+            if (regionBoost.has(region)) return regionBoost.get(region);
+            const range = data.story.REGIONS.find(r => r.key === region)?.dex;
+            let count = 0, got = 0;
+            if (range) for (let id = range[0]; id <= range[1]; id++) {
+                const row = dex[id];
+                if (!row || row.legendary || row.mythical || quests.has(id)) continue;
+                count++;
+                if (shiny.has(id)) got++;
+            }
+            const value = count ? Math.floor(got * settings.STEPS / count) * (settings.MAX / settings.STEPS) : 0;
+            regionBoost.set(region, value);
+            return value;
+        };
+        const matchup = (type, defending) => {
+            const row = types[type];
+            let factor = 1;
+            for (const key of defending) factor *= row?.[key] ?? 1;
+            return Math.min(config.TYPE_EFF_MAX ?? 4, Math.max(config.TYPE_EFF_MIN ?? 0, factor));
+        };
+        const blocked = new Set(config.MOVE_BLACKLIST || []);
+        const [low, high, minAcc] = config.ACC_CURVE;
+        const levelMoves = new Map();
+        const moveSet = (mon, entry) => {
+            const key = [mon.id, mon.level, (mon.ban || []).join(','), Boolean(mon.learn)].join(':');
+            if (levelMoves.has(key)) return levelMoves.get(key);
+            const all = [];
+            for (const [level, name] of entry.learnAll || entry.learn || []) {
+                const move = moves[name];
+                if (!move || level > mon.level || blocked.has(name)) continue;
+                const hits = config.MULTI_HIT?.[name];
+                let power = move.power || 0;
+                if (Array.isArray(hits)) power = hits.reduce((sum, v) => sum + v, 0);
+                else if (hits === '2-5') power *= config.MULTI_HIT_ODDS.reduce((sum, p, i) => sum + p * (i + 2), 0);
+                else if (typeof hits === 'number') power *= hits;
+                power = (!mon.learn ? config.SIGNATURE_POWER?.[name] : null) ?? config.MOVE_POWER_OVERRIDES?.[name] ?? power;
+                if (!(power > 0)) continue;
+                const acc = 100 - (100 - minAcc) * Math.max(0, Math.min(1, (power - low) / (high - low)));
+                all.push({key: name, type: move.type, special: move.cat !== 'phys', power, acc});
+            }
+            const allowed = mon.ban?.length ? all.filter(move => !mon.ban.includes(move.key)) : all;
+            const rows = allowed.length ? allowed : all;
+            if (!rows.length) rows.push({key: 'struggle', type: 'normal', power: 50, special: false, acc: 100});
+            levelMoves.set(key, rows);
+            return rows;
+        };
+        const cache = new Map();
+        function base(mon) {
+            const key = mon.uid || mon.id + ':' + mon.level + ':' + (mon.rank || 0);
+            if (cache.has(key)) return cache.get(key);
+            const entry = dex[mon.id];
+            if (!entry?.stats) throw Error('缺少编号 ' + mon.id + ' 的能力数据。');
+            const level = mon.level;
+            const multiplier = (1 + shinyStat(mon)) * ug.RANK_STAT ** ranks(mon);
+            const stat = name => {
+                const raw = Math.floor(2 * entry.stats[name] * level / 100);
+                if (name === 'hp') return Math.floor((raw + level + 10) * multiplier);
+                let taste = 1;
+                if (mon.taste) {
+                    const x = Math.min(1, Math.max(0, Number(mon.taste.up?.[name]) || 0) / gains.MAX);
+                    taste += gains.CAP * (x + (1 - gains.LIN) * x * (1 - x));
+                    if (mon.taste.h === name) taste -= gains.DIS0;
+                }
+                return Math.floor((raw + 5) * multiplier * taste);
+            };
+            const result = {hp: stat('hp'), atk: stat('atk'), spa: stat('spa'), def: stat('def'),
+                spd: stat('spd'), spe: stat('spe'), types: entry.types, options: moveSet(mon, entry)};
+            cache.set(key, result);
+            return result;
+        }
+        function stats(mon, foe) {
+            const own = base(mon), entry = dex[mon.id];
+            const enemy = foe && (foe.types ? foe : base(foe));
+            let score = -1, move;
+            for (const option of own.options) {
+                const category = option.special ? 'spa' : 'atk';
+                const stab = own.types.includes(option.type) ? 1.5 : 1;
+                let hit = entry.stats[category] * option.power;
+                if (enemy) {
+                    const defense = Math.max(1, (option.special ? enemy.spd : enemy.def) || 1);
+                    hit = ((2 * mon.level / 5 + 2) * option.power * own[category] / defense / 50 + 2) *
+                        matchup(option.type, enemy.types);
+                }
+                const expected = hit * stab * option.acc / 100;
+                if (expected > score) { score = expected; move = option; }
+            }
+            return {...own, move, score};
+        }
+        function counterParts(mon, opponent) {
+            const ours = stats(mon, opponent);
+            const reply = stats(opponent, mon);
+            const hp = Math.floor(ours.hp * 2.75);
+            return {value: ours.score * hp / Math.max(1, hp / 10, reply.score)};
+        }
+        return {stats, matchup, counterParts, ranks};
+    }
+
+    // Independent, turn-based estimate for the no-Worker path. Each preview
+    // uses the same plan seeds as a normal run. Damage and status effects
+    // are approximated and never applied to the player's actual monsters.
+    function undergroundPortableBattle(data, save, stats, matchup) {
+        const {config, guards, wild} = data;
+        const rules = config.UNDERGROUND;
+        const ranks = rules.FOE_RANKS, extra = rules.EXTRA_FIGHTS;
+        const enemyCache = new Map(), allies = new WeakMap();
+        const player = (save.trainer?.since ?? '') + ':' + (save.trainer?.id ?? '');
+
+        function dice(seed, purpose) {
+            const key = player + '|away|under|' + seed + '|' + purpose + '|';
+            // SFC32, with a separate stream for the route and the battles.
+            let [a, b, c, d] = [0, 1, 2, 3].map(i => (hashRoll(key + i) * 4294967296) | 0);
+            return () => {
+                const next = (a + b + d++) | 0;
+                a = b ^ (b >>> 9);
+                b = Math.imul(c, 9);
+                c = ((c >>> 11 | c << 21) + next) | 0;
+                return (next >>> 0) / 4294967296;
+            };
+        }
+
+        function traits(mon, multiplier = 1) {
+            const base = stats(mon);
+            const hpScale = Math.min(config.HP_LEVEL_MAX ?? 2.5, 1 + mon.level / 100 * (config.HP_LEVEL_SCALE ?? 1.5));
+            const hp = Math.floor(Math.floor(base.hp * multiplier) * hpScale * (config.HP_BOOST ?? 1.1));
+            return {mon, hp, id: mon.id, level: mon.level, types: base.types,
+                atk: base.atk * multiplier, def: base.def * multiplier, spa: base.spa * multiplier,
+                spd: base.spd * multiplier, spe: base.spe * multiplier};
+        }
+        function foe(id, floor, rank, guard) {
+            const level = Math.min(100, Math.round(rules.LV0 + (floor - 1) * rules.STEP));
+            const deep = ranks ? Math.max(0, floor - ranks.FROM - ranks.EVERY * rules.RANK_MAX) : 0;
+            const key = (((id * 101 + level) * 10 + rank) * 2 + Number(guard)) * 10000 + deep;
+            let result = enemyCache.get(key);
+            if (!result) {
+                const factor = (1 + deep * (ranks?.AFTER || 0)) * (guard ? rules.GUARD_MULT : 1);
+                result = traits({id, level, rank, foe: true}, factor);
+                enemyCache.set(key, result);
+            }
+            return result;
+        }
+        function fighter(mon) {
+            if (!allies.has(mon)) allies.set(mon, {...traits(mon), duels: new WeakMap()});
+            const info = allies.get(mon);
+            return {info, health: info.hp, missed: false, status: '', turns: 0};
+        }
+        function attack(user, target) {
+            const move = stats(user.mon, target).move;
+            const special = move.special;
+            const ratio = special ? user.spa / target.spd : user.atk / target.def;
+            const affinity = user.types.includes(move.type) ? 1.5 : 1;
+            const type = move.typeless ? 1 : affinity * matchup(move.type, target.types);
+            const gap = (config.LEVEL_GAP ?? 1.06) ** (user.level - target.level);
+            const base = (0.4 * user.level + 2) * (move.power || 0) * ratio / 50 + 2;
+            const damage = move.power ? gap * base * type : 0;
+            const accuracy = (move.acc ?? 100) / 100;
+            const turns = damage > 0 ? Math.max(1, target.hp / Math.max(1, Math.floor(damage * .925) * accuracy)) : 1000;
+            let utility;
+            const learn = data.dex[user.id].learnAll ?? data.dex[user.id].learn;
+            for (let i = learn.length - 1; i >= 0; i--) {
+                const [level, key] = learn[i], effect = data.status?.[key];
+                if (!effect || level > user.level || user.mon.ban?.includes(key)) continue;
+                const option = data.moves[key];
+                if (!option || option.power || !matchup(option.type, target.types)) continue;
+                if (immunity[effect[0]]?.some(type => target.types.includes(type))) continue;
+                utility = [effect[0], Math.min(75, option.acc || effect[1])];
+                break;
+            }
+            return {damage, accuracy, turns, special, utility, effect: data.status?.[move.key], drain: config.DRAIN?.[move.key]};
+        }
+        function pairing(user, target) {
+            let result = user.duels.get(target);
+            if (!result) {
+                const outward = attack(user, target), inward = attack(target, user);
+                result = {outward, inward, score: inward.turns / outward.turns};
+                user.duels.set(target, result);
+            }
+            return result;
+        }
+        const immunity = {burn: ['fire'], freeze: ['ice'], poison: ['poison', 'steel'], paralysis: ['electric']};
+        function hit(user, target, move, random, power) {
+            const ailment = user.status;
+            if (ailment) {
+                if (--user.turns <= 0) user.status = '';
+                if (ailment === 'sleep' || (ailment === 'paralysis' && random() < .25)) return;
+                if (ailment === 'freeze') {
+                    if (random() > .2) return;
+                    user.status = '';
+                }
+                if (ailment === 'confusion' && random() < .33) {
+                    user.health -= Math.max(1, Math.floor(user.info.hp * .05));
+                    return;
+                }
+            }
+            const useStatus = move.utility && !target.status && move.damage * .85 * power < target.health &&
+                random() < (config.STATUS_MOVE_CHANCE ?? .30);
+            const miss = !useStatus && !user.missed && random() > move.accuracy;
+            user.missed = miss;
+            if (useStatus) {
+                if (random() * 100 < move.utility[1]) {
+                    const status = move.utility[0];
+                    target.status = status;
+                    target.turns = status === 'paralysis' || status === 'confusion' ? 3 : status === 'sleep' ? 1 + Math.floor(random() * 3) : 5;
+                }
+            } else if (!miss && move.damage) {
+                let mult = random() < (config.CRIT_CHANCE ?? 1 / 24) ? config.CRIT_MULT ?? 1.5 : 1;
+                if (ailment === (move.special ? 'poison' : 'burn')) mult *= .75;
+                if (target.status === (move.special ? 'freeze' : 'sleep')) mult /= .75;
+                const damage = Math.floor(move.damage * mult * (.85 + .15 * random()));
+                target.health -= Math.max(1, Math.round(power * damage));
+                if (move.drain) user.health = Math.min(user.info.hp, user.health + Math.ceil(user.info.hp * move.drain));
+                if (move.effect && target.health > 0 && !target.status && random() * 100 < move.effect[1]) {
+                    const status = move.effect[0];
+                    if (!immunity[status]?.some(type => target.info.types.includes(type))) {
+                        target.status = status;
+                        target.turns = status === 'paralysis' ? 3 : status === 'sleep' ? 1 + Math.floor(random() * 3) : 5;
+                    }
+                }
+            }
+            if (target.health > 0 && (ailment === 'burn' || ailment === 'poison')) user.health -= Math.floor(user.info.hp / 8);
+        }
+
+        function simulate(team, theme, from, seed) {
+            const route = dice(seed, 'plan'), random = dice(seed, 'fight');
+            const key = theme.key ?? theme, pool = wild[key], keepers = guards[key];
+            if (!pool?.length || !keepers?.length) throw Error('缺少当前坑位的敌人资料。');
+            const party = team.map(fighter);
+            const wall = (rules.WALL_FROM?.[from] ?? rules.WALL_MS) / rules.STEP_MS;
+            const power = config.ENEMY_DAMAGE?.trainer ?? .9;
+            let alive = party.length, steps = 0, delay = 0, floors = 0;
+            function heal() {
+                steps++;
+                alive = party.length;
+                for (const ally of party) {
+                    ally.health = ally.info.hp;
+                    ally.status = '';
+                }
+            }
+            function fight(info) {
+                const enemy = {info, health: info.hp, missed: false, status: '', turns: 0};
+                steps++;
+                for (let round = 0; round < (config.MAX_ROUNDS ?? 200) && alive; ) {
+                    let ally, duel;
+                    for (const unit of party) {
+                        if (unit.health <= 0) continue;
+                        const pair = pairing(unit.info, info);
+                        if (!duel || pair.score > duel.score || (pair.score === duel.score && random() < .5)) {
+                            ally = unit;
+                            duel = pair;
+                        }
+                    }
+                    let stale = 0;
+                    while (ally.health > 0 && enemy.health > 0 && round++ < (config.MAX_ROUNDS ?? 200)) {
+                        const speed = unit => unit.info.spe * (unit.status === 'paralysis' ? .25 : 1);
+                        const ours = speed(ally), theirs = speed(enemy);
+                        const lead = ours > theirs || (ours === theirs && random() < .5);
+                        const before = ally.health + enemy.health;
+                        for (let i = 0; i < 2 && ally.health > 0 && enemy.health > 0; i++) {
+                            steps++;
+                            if ((i === 0) === lead) hit(ally, enemy, duel.outward, random, 1);
+                            else hit(enemy, ally, duel.inward, random, power);
+                        }
+                        stale = before === ally.health + enemy.health ? stale + 1 : 0;
+                        if (stale >= (config.STALL_ROUNDS ?? 8)) return;
+                    }
+                    if (ally.health <= 0 && --alive) steps++;
+                    if (enemy.health <= 0) return;
+                }
+            }
+            for (let floor = from; floor <= rules.FLOORS && steps < 200000; floor++) {
+                const before = alive;
+                const tier = ranks && floor >= ranks.FROM ? (floor - ranks.FROM) / ranks.EVERY : -1;
+                const high = Math.min(rules.RANK_MAX, Math.floor(tier) + 1);
+                const encounter = () => {
+                    const id = pool[Math.floor(route() * pool.length)];
+                    const rank = tier < 0 ? 0 : tier >= rules.RANK_MAX || route() < tier % 1 ? high : high - 1;
+                    fight(foe(id, floor, rank, false));
+                };
+                encounter();
+                if (extra && floor > extra.FROM) {
+                    const count = extra.MAX * Math.min(1, (floor - extra.FROM) / (extra.TO - extra.FROM));
+                    const n = Math.floor(count) + (count % 1 && route() < count % 1 ? 1 : 0);
+                    for (let i = 0; alive && i < n; i++) encounter();
+                }
+                if (!alive) break;
+                if (route() < rules.CAMP) heal();
+                if (rules.GUARD_EVERY && floor % rules.GUARD_EVERY === 0) {
+                    heal();
+                    fight(foe(keepers[Math.floor(route() * keepers.length)], floor, high, true));
+                    if (!alive) break;
+                }
+                delay += rules.FLOOR_EXTRA + wall * rules.WALL_SLOW[before];
+                floors = floor;
+            }
+            return {floors, steps, end: Math.round(steps + delay)};
+        }
+        return {simulate, guardsOf: key => guards[key]};
+    }
+
+    function undergroundPortableRuntime(bundle, raw, now, build) {
+        const save = JSON.parse(raw);
+        if (save.fmt === 2) {
+            const regions = save.mz?.r || [];
+            save.mons = save.mz?.m?.map(entry => Array.isArray(entry) ? {
+                uid: entry[0], id: entry[1], level: entry[2], xp: entry[3], reg: regions[entry[4]],
+                shiny: false, ...entry[7],
+            } : entry);
+        }
+        if (!Array.isArray(save.mons) || !save.adv || !save.under) throw Error('找不到地下通道存档。');
+        const attempts = undergroundAttempts(save, now, build);
+        if (!attempts) throw Error('本机存档还未解锁地下通道。');
+        if (!attempts.remaining) throw Error('今日探险次数已用完。');
+        const data = undergroundPortableData(bundle, save, now);
+        const {config, dex, forms, story, regionOfDex, regionDone} = data;
+        const {stats, matchup, ranks, counterParts} = undergroundPortableStats(data, save);
+        const battle = undergroundPortableBattle(data, save, stats, matchup);
+        const dayKey = date => {
+            const {year, month, day} = parisDateParts(date);
+            return year + '-' + month + '-' + day;
+        };
+        const today = dayKey(now);
+        const dayEnds = () => {
+            let start = now, end = now + 26 * 3600000;
+            while (end - start > 1) {
+                const mid = Math.floor((end + start) / 2);
+                if (dayKey(mid) === today) start = mid;
+                else end = mid;
+            }
+            return end;
+        };
+        const under = save.under;
+        const used = under.day === today && under.used;
+        const busy = new Set((save.candy?.run?.mons || []).map(row => row.src));
+        for (const slot of under.slots || []) {
+            for (const uid of slot.team ?? slot.mons?.map(mon => mon.uid) ?? []) busy.add(uid);
+        }
+        const rules = config.UNDERGROUND;
+        const base = id => forms.baseOf(id) ?? id;
+        const regionUnlocked = key => {
+            const area = KALOS_GEODE_REGIONS.find(region => region.key === key);
+            return !!area && save.adv.unlocked >= area.fallbackFrom && (key === 'kanto' || !!save.travel?.to?.includes(key));
+        };
+        const own = new Map(save.mons.map(mon => [mon.uid, mon]));
+        const runtime = {
+            CONFIG: config, FORMS: forms, EVOLUTIONS: data.evolutions || {},
+            STORY: {REGIONS: story.REGIONS, regionUnlocked},
+            TASTES: {valid: taste => typeof taste?.h === 'string' && Object.hasOwn(config.TASTES.FLAVORS, taste.h)},
+            Mega: {open: () => !!story.REGIONS.find(row => row.key === 'kalos' && !row.wip)},
+            Game: {
+                S: save, DEX: dex, regionOfDex, regionDone, rankOf: ranks, load() {},
+                getMon: uid => own.get(uid) || runtime.FriendLend?.mon(uid),
+                isLegend: id => !!(dex[id]?.legendary || dex[id]?.mythical),
+                isMegaMon: mon => forms.isMega(mon.id),
+                beingOf: mon => forms.isMega(mon.id) ? 'mega' : forms.single(mon.id) || (mon.shiny ? 's:' : 'm:') + mon.id,
+                teamApart: (left, right) => config.TEAM_APART.some(([id, excluded]) =>
+                    left.id === id && excluded.includes(right.id) || right.id === id && excluded.includes(left.id)),
+                can: mon => !!save.link && ((save.link.to === 'sinnoh') !== (mon.reg === save.link.to)),
+                famIds: id => [id, base(id), ...forms.LIST.filter(f => f.base === id).map(f => f.id)],
+            },
+            Adventure: {
+                counterParts,
+                counterTeam: (options, count) => options.slice().sort((a, b) => b.value - a.value)
+                    .slice(0, count).map(row => row.uid),
+            },
+            Underground: {
+                ...battle, dayKey, dayEnds, unlocked: () => true, left: () => attempts.remaining,
+                slots: () => under.slots || [], slotsMax: () => Math.max((under.slots || []).length, 1 + Math.min(3, under.extra || 0)),
+                why: mon => !!used?.[mon.uid] || busy.has(mon.uid) || runtime.Game.can(mon),
+                starts: () => [1, ...rules.START_FLOORS.filter(floor => floor <= (under.best || 0))],
+                bonusOf: from => rules.START_BONUS?.[from] || 1,
+                gemKinds: () => geodePool(save, build).pools,
+            },
+        };
+        return runtime;
+    }
+
+    // A browser may accept the Worker constructor and still reject the Blob URL
+    // asynchronously. Only an explicit CSP denial is remembered for this page.
+    let undergroundWorkerBlocked = false;
+    function startUndergroundPreview(run, native, bundle, input, receive) {
+        const {signal} = run.controller;
+        let batch, url, startup;
+        function dispose() {
+            clearTimeout(startup);
+            const workers = batch;
+            batch = null;
+            for (const worker of workers || []) worker.terminate();
+        }
+        function blocked(event) {
+            if (event.disposition === 'report' || !['worker-src', 'child-src', 'script-src'].includes(event.effectiveDirective) ||
+                !event.blockedURI?.startsWith('blob')) return;
+            undergroundWorkerBlocked = true;
+            if (batch && !batch.started) estimate();
+        }
+        document.addEventListener('securitypolicyviolation', blocked);
+        signal.addEventListener('abort', () => {
+            document.removeEventListener('securitypolicyviolation', blocked);
+            dispose();
+            if (url) URL.revokeObjectURL(url);
+        }, {once: true});
+
+        const sleep = () => new Promise(resolve => setTimeout(resolve, 0));
+        async function estimate() {
+            if (signal.aborted || run.identity.approximate) return;
+            dispose();
+            run.identity.approximate = true;
+            receive({type: 'retry', message: '计算线程不可用，正在切换到本地兼容估算…'});
+            try {
+                await sleep();
+                if (signal.aborted) return;
+                const runtime = undergroundPortableRuntime(bundle, input.raw, input.now, run.identity.build);
+                let last = performance.now();
+                async function checkpoint() {
+                    if (performance.now() - last >= 12) {
+                        await sleep();
+                        last = performance.now();
+                    }
+                    if (signal.aborted) throw Error('模拟已停止。');
+                }
+                const channel = {postMessage(message) {
+                    if (!signal.aborted) receive(message);
+                }};
+                runUndergroundTeamWorker(null, channel, checkpoint, runtime);
+                await channel.onmessage({data: input});
+            } catch (error) {
+                if (!signal.aborted) receive({type: 'error', message: '本地兼容估算未完成。' + error.message});
+            }
+        }
+        function launch(helperCount, retried) {
+            if (signal.aborted) return;
+            if (undergroundWorkerBlocked || typeof Worker !== 'function') return estimate();
+            const workers = [];
+            batch = workers;
+            const current = () => batch === workers && !signal.aborted;
+            function retry(event) {
+                event?.preventDefault?.();
+                if (!current()) return;
+                dispose();
+                if (retried || undergroundWorkerBlocked) return estimate();
+                receive({type: 'retry', message: '计算线程启动失败，正在改用单线程重试…'});
+                // Give the browser a turn to report a worker-src denial.
+                setTimeout(() => launch(0, true), 0);
+            }
+            function createWorker() {
+                const worker = new Worker(url);
+                workers.push(worker);
+                worker.onerror = worker.onmessageerror = retry;
+                return worker;
+            }
+            const ports = [];
+            try {
+                if (!url) {
+                    const engine = undergroundEngineSource(bundle);
+                    const source = `${simulationName}\n${loanRoster}\n(${runUndergroundTeamWorker})(function (${native.scope ?? 'a'}, e, ${native.timer}, ${native.interval ?? 'uo'}, localStorage, document, location, Math) {\n${engine}\n});\nself.postMessage({type:"ready"});`;
+                    url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+                }
+                const main = createWorker();
+                startup = setTimeout(retry, 15000);
+                main.onmessage = ({data}) => {
+                    if (!current()) return;
+                    if (data.type !== 'ready') {
+                        if (data.type === 'loans' || data.type === 'progress') clearTimeout(startup);
+                        receive(data);
+                        return;
+                    }
+                    workers.started = true;
+                    let waiting = helperCount;
+                    const submit = () => {
+                        if (!current()) return;
+                        try { main.postMessage({...input, ports}, ports); }
+                        catch { retry(); }
+                    };
+                    if (!waiting) return submit();
+                    try {
+                        for (let i = 0; i < helperCount; i++) {
+                            const helper = createWorker();
+                            helper.onmessage = ({data}) => {
+                                if (!current()) return;
+                                if (data.type === 'error') return retry();
+                                if (data.type !== 'ready') return;
+                                try {
+                                    const {port1, port2} = new MessageChannel();
+                                    const {raw, now, friends, focus} = input;
+                                    helper.postMessage({raw, now, friends, focus, helper: port2}, [port2]);
+                                    ports.push(port1);
+                                    if (--waiting === 0) submit();
+                                } catch { retry(); }
+                            };
+                        }
+                    } catch { retry(); }
+                };
+            } catch { retry(); }
+        }
+        const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad/i.test(navigator.userAgent);
+        const cores = navigator.hardwareConcurrency || 2;
+        launch(mobile || typeof MessageChannel !== 'function' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0, false);
     }
 
     const LEGEND_MEGA_BUILDS = new Set(['34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29']);
@@ -4180,7 +4931,9 @@
         wave.hidden = true;
         pricing.append(element('p', '收益优先会比较各洞单独配队的平均等值，先派高于平均的队，至少一队。两种模式都按巴黎午夜重置时间预排，最后一波只需在重置前出发。后续洞窟随机，预排用时可能变化。', 'muted'));
         const scroll = element('div', undefined, 'ug-scroll');
-        scroll.append(board, toolbar, status, pits, tools, loanBox, output, pricing);
+        const estimated = element('p', '兼容估算 · 浏览器未能启用计算线程，层数、耗时和收益可能与游戏有偏差。', 'notice');
+        estimated.hidden = true;
+        scroll.append(board, toolbar, estimated, status, pits, tools, loanBox, output, pricing);
         view.append(scroll, wave);
         let running = null;
         let readyRows = [];
@@ -4193,6 +4946,7 @@
 
         function updateActions() {
             const rows = pickedRows();
+            estimated.hidden = !(savedPlan?.approximate || running?.identity?.approximate);
             for (const mode of modes.children) mode.disabled = !!running;
             for (const action of pits.querySelectorAll('button, input')) action.disabled = !!running;
             wave.hidden = !readyRows.length;
@@ -4215,11 +4969,8 @@
             if (running !== run) return;
             runningPreviews.delete(run);
             run.controller.abort();
-            run.worker?.terminate();
             priority.disabled = false;
             if (run.sending && automation.owner === 'underground') automation.owner = null;
-            for (const helper of run.helpers || []) helper.terminate();
-            if (run.url) URL.revokeObjectURL(run.url);
             running = null;
             if (!run.sending && output.querySelector('details')) pricing.before(output);
             button.textContent = label;
@@ -4736,17 +5487,18 @@
                 const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
                 if (hash !== native.hash) throw Error('战斗模块校验失败，请刷新游戏后再试。');
                 if (running !== run) return;
-                const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
-                const source = `${simulationName}\n${loanRoster}\n(${runUndergroundTeamWorker})(function (${native.scope ?? 'a'}, e, ${native.timer}, ${native.interval ?? 'uo'}, localStorage, document, location, Math) {\n${engine}\n});`;
-                run.url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
-                run.worker = new Worker(run.url);
-                run.worker.onerror = () => {
+                const bundle = new TextDecoder().decode(bytes);
+                startUndergroundPreview(run, native, bundle, {raw, now, friends, focus, names, priority: run.identity.priority}, data => {
                     if (running !== run) return;
-                    output.replaceChildren(element('p', '浏览器未能运行配队模拟。', 'notice'));
-                    finish(run);
-                };
-                run.worker.onmessage = async ({data}) => {
-                    if (running !== run) return;
+                    if (data.type === 'retry') {
+                        savedPlan = null;
+                        readyRows = [];
+                        recommendations.replaceChildren();
+                        loanBox.replaceChildren();
+                        refreshPlan(true);
+                        output.textContent = data.message;
+                        return;
+                    }
                     if (data.type === 'loans') { showLoans(loanBox, data.info, true); return; }
                     if (data.type === 'partial') {
                         remember(run, data.plan);
@@ -4786,29 +5538,7 @@
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                     }
                     finish(run);
-                };
-                const ports = [];
-                run.helpers = [];
-                const cores = navigator.hardwareConcurrency || 2;
-                const count = typeof MessageChannel === 'undefined' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0;
-                for (let i = 0; i < count; i++) {
-                    const {port1, port2} = new MessageChannel();
-                    let worker;
-                    try {
-                        worker = new Worker(run.url);
-                        worker.onerror = run.worker.onerror;
-                        worker.onmessage = run.worker.onmessage;
-                        worker.postMessage({raw, now, friends, focus, helper: port2}, [port2]);
-                        run.helpers.push(worker);
-                        ports.push(port1);
-                    } catch {
-                        worker?.terminate();
-                        port1.close();
-                        port2.close();
-                        break;
-                    }
-                }
-                run.worker.postMessage({raw, now, friends, focus, names, ports, priority: run.identity.priority}, ports);
+                });
             } catch (error) {
                 if (running !== run) return;
                 output.replaceChildren(element('p', error.message, 'notice'));
