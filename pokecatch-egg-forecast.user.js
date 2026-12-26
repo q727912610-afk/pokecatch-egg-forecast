@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.80
+// @version      1.3.81
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.81', '新增任务条件顺延、挂机记录、无进展检测与恢复、资源保留和结束提醒。地下通道可单坑重算、对比备选队并取消派遣前核对。精英配队增加三档模拟、保留更优原队和按出战顺序区分的新战绩。减少手机重复读取与后台界面刷新，复用有效模拟结果。'],
         ['1.3.80', '运行中的任务队列支持在同一标签页刷新后自动续跑。开启 30 分钟刷新后，队列运行时也会计时，遇到投球、闪光战斗、首领挑战或模拟计算会延后。返回普通冒险后核对账号、队列和存档，跳过已完成目标。手动暂停、停止或只添加未启动的队列不会自动运行。'],
         ['1.3.79', '新增地下通道必带、预留与禁用，跨功能任务队列、闪光图鉴助手、挂机收益统计、每日待办与限时提醒、阵容收藏。保留精英配队实战胜率对照。提醒需手动开启，任务队列刷新后需手动启动，地下通道仍由你确认派遣。'],
         ['1.3.78', '首页支持置顶 3 项、查看自动任务进度和队列、暂停与继续。收起后显示任务状态，首页可直接查看地下通道待领取队伍和下次结束时间。精英配队增加五阶重打和异色团体战切换、好友借用开关、推荐队与原队胜率对照、同队实战记录和还原原队。'],
@@ -436,7 +437,7 @@
         toggle.type = 'checkbox';
         const caption = element('span');
         setting.append(toggle, caption);
-        panel.querySelector('.plugin-settings').append(setting);
+        panel.querySelector('.plugin-settings').prepend(setting);
         try { toggle.checked = sessionStorage.getItem(refreshKey) === '1'; } catch {}
         let elapsed = 0;
         let lastTick = null;
@@ -521,6 +522,13 @@
                 returning = plan.restoring;
             } else if (Date.now() - readySince >= 3000) returning = false;
         }
+        automation.refreshQueue = () => {
+            if (unloading || document.hidden || runningPreviews.size || !plan?.canReload() ||
+                document.querySelector('#modal-root.open') || !markReturn()) return false;
+            unloading = true;
+            location.reload();
+            return true;
+        };
         check();
         document.addEventListener('visibilitychange', check);
         setInterval(check, 1500);
@@ -600,12 +608,132 @@
         const toolbar = element('div', undefined, 'toolbar');
         const status = element('p', '', 'muted');
         const list = element('div');
-        const hint = element('p', '在超级石获取、特殊获取、图鉴补全或指定神兽捕获里点「加入任务队列」。按顺序执行，已完成项会移除。运行中在本标签页刷新会自动续跑，暂停或停止后不会自动开始。', 'muted');
+        const hint = element('p', '在超级石获取、特殊获取、图鉴补全或指定神兽捕获里点「加入任务队列」。按顺序执行，已完成项会移除。开启顺延后暂时无法执行的目标会留在原位，当前任务结束后优先重查较早的目标。运行中在本标签页刷新会自动续跑，暂停或停止后不会自动开始。', 'muted');
         status.setAttribute('role', 'status');
         let key = '', raw = null, items = [], active = null, unlock, requesting = false;
         let confirmClear = 0, badData = false;
         const returnKey = 'pokecatch-plugin.queue-return.v1';
         let restoring = null;
+        const standby = {owner:'queueWait', label:'等待可用任务'};
+        const deferred = new Map();
+        const mode = element('input');
+        mode.type = 'checkbox';
+        mode.checked = true;
+        mode.setAttribute('aria-label', '条件不符时自动顺延');
+        const preference = element('label');
+        preference.style.cssText = 'display:flex;gap:6px;align-items:center;margin:5px 0';
+        preference.append(mode, element('span', '条件不符时自动顺延'));
+        let deferring = false, waitPaused = false, lastGuard = 0;
+        let retryAt = 0;
+        function emit(type, item, message = '') {
+            try { automation.queueEvent?.(type, {owner:item?.owner, label:item?.label || '', message}); }
+            catch { /* Recording cannot interrupt the queue. */ }
+        }
+        function deadline() {
+            let earliest = Infinity;
+            for (const entry of deferred.values()) earliest = Math.min(earliest, entry.at);
+            return earliest;
+        }
+        function nextCheck() {
+            return new Date(Math.max(Date.now(), retryAt)).toLocaleTimeString('zh-CN', {hour12:false});
+        }
+        automation.jobs.queueWait = {
+            get paused() {return waitPaused;},
+            read() {
+                if (active !== standby) return null;
+                return {
+                    title:'任务队列', target:items.length + ' 项等待条件',
+                    detail: waitPaused ? '已暂停核对' : '下次核对 ' + nextCheck() + ' · 回到普通冒险后继续',
+                    queue: items.map(item => item.label + ' · ' + (deferred.get(item)?.message || '等待核对')),
+                    canPause:true, paused:waitPaused,
+                };
+            },
+            toggle() {
+                if (active !== standby || !guard(standby.owner, local())) return false;
+                waitPaused = !waitPaused;
+                if (!waitPaused) retryAt = Math.min(retryAt, Date.now());
+                update();
+                return true;
+            },
+        };
+        function releaseWait() {
+            if (automation.owner === standby.owner) automation.owner = null;
+            if (active === standby) active = null;
+            waitPaused = false;
+            retryAt = 0;
+        }
+        function waitForConditions() {
+            active = standby;
+            automation.owner = standby.owner;
+            const due = deadline();
+            retryAt = items.every(item => deferred.has(item)) && Number.isFinite(due) ? due : Date.now() + 5000;
+            draw();
+            emit('wait', standby, '全部目标等待条件，下次核对 ' + nextCheck());
+        }
+        function wake(force = false) {
+            if (active !== standby || waitPaused || document.hidden || (!force && Date.now() < retryAt)) return;
+            retryAt = Date.now() + 5000;
+            const save = local();
+            if (!guard(standby.owner, save)) return;
+            if (!ordinaryAdventure(save) || document.querySelector('#modal-root.open') || runningPreviews.size) {
+                if (force) notice('请先回到普通冒险并处理弹窗。');
+                return;
+            }
+            if (force) for (const entry of deferred.values()) entry.at = 0;
+            releaseWait();
+            advance();
+        }
+        function rememberWait(item, message, state, delay) {
+            const now = Date.now();
+            const nextHour = 3600000 - undergroundNow() % 3600000 + 1000;
+            const at = now + Math.max(5000, Math.min(delay || 60000, nextHour));
+            const last = deferred.get(item);
+            deferred.set(item, {message, state, at});
+            if (last?.message !== message) emit('defer', item, message);
+        }
+        // Never discard a temporarily unavailable target. Release its child job
+        // before advancing, but retain this account's exclusive browser lock.
+        function defer(id, message, delay) {
+            if (!active || active.owner !== id || !mode.checked || deferring || automation.jobs[id]?.paused) return false;
+            if (!guard(id, local())) return true;
+            const item = active;
+            try {
+                rememberWait(item, message, handlers[id].checkpoint?.(), delay);
+                if (automation.owner === id) {
+                    deferring = true;
+                    try { handlers[id].cancel(); }
+                    finally { deferring = false; }
+                }
+                active = null;
+                queueMicrotask(advance);
+            } catch (error) { halt('无法顺延 · ' + error.message); }
+            return true;
+        }
+        function checkpoint() {
+            const index = items.indexOf(active);
+            const state = index < 0 ? null : handlers[active.owner].checkpoint?.();
+            const waits = [];
+            for (const [item, note] of deferred) {
+                const pos = items.indexOf(item);
+                if (pos >= 0) waits.push({...note, pos});
+            }
+            return {version:2, index, state, waits};
+        }
+        function unpack(saved) {
+            deferred.clear();
+            if (!saved || saved.version !== 2) return {item:items[0], state:saved};
+            if (mode.checked && Array.isArray(saved.waits)) {
+                for (const note of saved.waits) {
+                    const item = items[note?.pos];
+                    if (item && typeof note.message === 'string' && Number.isFinite(note.at) && note.at <= Date.now() + 3602000)
+                        deferred.set(item, note);
+                }
+            }
+            return {item:items[saved.index], state:saved.state};
+        }
+        mode.addEventListener('change', () => {
+            try { if (key) localStorage.setItem(key.replace('queue.v1.', 'defer.v1.'), mode.checked ? '1' : '0'); } catch {}
+        });
 
         function button(label, action) {
             const control = element('button', label);
@@ -621,7 +749,9 @@
             if (active) automation.jobs[active.owner]?.toggle();
             update();
         });
-        const stop = button('停止队列', () => halt('已停止，保留未完成的任务。'));
+        const stop = button('停止队列', () => halt('已停止，保留未完成的任务。', 'stop'));
+        const retry = button('重新核对', () => wake(true));
+        retry.hidden = true;
         const skip = button('跳过当前', skipCurrent);
         const clear = button('清空', () => {
             if (active || requesting || restoring || !items.length && !badData) return;
@@ -632,9 +762,10 @@
             }
             write([]);
             notice('队列已清空。');
+            emit('clear', null, '队列已清空。');
         });
-        toolbar.append(start, pause, stop, skip, clear);
-        view.append(toolbar, status, list, hint);
+        toolbar.append(start, pause, stop, skip, retry, clear);
+        view.append(preference, toolbar, status, list, hint);
 
         function account(save) {
             const trainer = save?.trainer;
@@ -642,7 +773,7 @@
             return 'pokecatch-plugin.queue.v1.' + encodeURIComponent(JSON.stringify([trainer.id, trainer.since]));
         }
         function local() {
-            try { return JSON.parse(localStorage.getItem(SAVE_KEY)); }
+            try { return pcSnapshot(); }
             catch { return null; }
         }
         // Keep only a single-use handoff in this tab. A saved list alone never starts a job.
@@ -661,7 +792,7 @@
             const save = local();
             if (!key || !raw || account(save) !== key || localStorage.getItem(key) !== raw) return false;
             if (!leaving && (!ordinaryAdventure(save) || runningPreviews.size)) return false;
-            const state = handlers[active.owner].checkpoint?.();
+            const state = checkpoint();
             sessionStorage.setItem(returnKey, JSON.stringify({key, raw, at:Date.now(), state}));
             return true;
         }
@@ -680,9 +811,15 @@
                 if (!stored || (!automatic && performance.getEntriesByType?.('navigation')[0]?.type !== 'reload')) return;
                 const entry = JSON.parse(stored);
                 const age = Date.now() - entry.at;
-                if (!Number.isFinite(entry.at) || age < 0 || age >= timeout ||
+                if (!Number.isFinite(entry.at) ||
                     typeof entry.key !== 'string' || !entry.key.startsWith('pokecatch-plugin.queue.v1.') ||
                     !entry.raw || typeof entry.raw !== 'string') return;
+                if (age < 0 || age >= timeout) {
+                    queueMicrotask(() => {
+                        if (!active && account(local()) === entry.key) halt('刷新超时，未完成队列已保留，请手动开始。');
+                    });
+                    return;
+                }
                 restoring = entry;
                 return entry.at;
             } catch { /* Missing or invalid handoff: require a manual start. */ }
@@ -727,6 +864,7 @@
             else localStorage.removeItem(key);
             raw = text;
             items = next;
+            for (const item of deferred.keys()) if (!items.includes(item)) deferred.delete(item);
             badData = false;
             confirmClear = 0;
             draw();
@@ -735,6 +873,11 @@
             const next = account(save);
             const stored = next && localStorage.getItem(next) || null;
             if (next === key && raw === stored) return false;
+            if (next !== key) {
+                try { mode.checked = !next || localStorage.getItem(next.replace('queue.v1.', 'defer.v1.')) !== '0'; }
+                catch { mode.checked = true; }
+            }
+            deferred.clear();
             key = next;
             raw = stored;
             badData = false;
@@ -799,6 +942,8 @@
                 label.style.cssText = 'overflow-wrap:anywhere;padding:4px 0';
                 if (active === item) label.className = 'egg-shiny';
                 row.append(label, controls);
+                const wait = deferred.get(item);
+                if (wait) row.append(element('p', '顺延 · ' + wait.message, 'muted'));
                 list.append(row);
             });
             if (!items.length) list.append(element('p', badData ? '当前配置不可用。' : '还没有待执行的任务。', 'muted'));
@@ -811,7 +956,11 @@
             clear.disabled = requesting || !items.length && !badData;
             if (Date.now() > confirmClear) clear.textContent = '清空';
             stop.hidden = !active && !restoring;
-            pause.hidden = skip.hidden = !active;
+            pause.hidden = !active;
+            skip.hidden = !active || active === standby;
+            retry.hidden = active !== standby;
+            retry.disabled = waitPaused;
+            mode.disabled = !!active || requesting || !!restoring || !key;
             if (restoring) {
                 const text = '等待游戏加载并回到普通冒险，随后自动续跑。';
                 if (status.textContent !== text) status.textContent = text;
@@ -819,19 +968,25 @@
             pause.disabled = !job?.canPause;
             pause.textContent = job?.paused ? '继续' : '暂停';
             if (job) {
-                const text = (job.paused ? '已暂停' : '执行中') + ' · ' + job.target + ' · ' + job.detail;
+                const text = (job.paused ? '已暂停' : active === standby ? '等待中' : '执行中') + ' · ' + job.target + ' · ' + job.detail;
                 if (status.textContent !== text) status.textContent = text;
             }
         }
-        function halt(message) {
+        function halt(message, type = 'error') {
             restoring = null;
             const current = active;
+            if (current === standby) releaseWait();
+            if (current && automation.owner === current.owner) {
+                active = null;
+                handlers[current.owner].cancel();
+            }
             active = null;
-            if (current && automation.owner === current.owner) handlers[current.owner].cancel();
+            deferred.clear();
             unlock?.();
             unlock = null;
             draw();
             notice(message);
+            emit(type, current, message);
         }
         function guard(id, save) {
             if (!active || active.owner !== id) return true;
@@ -842,56 +997,81 @@
             return false;
         }
         function skipCurrent() {
-            if (!active || !guard(active.owner, local())) return;
+            if (!active || active === standby || !guard(active.owner, local())) return;
             const previous = active;
             const paused = automation.jobs[previous.owner].paused;
             active = null;
+            emit('skip', previous, '已跳过当前任务');
             handlers[previous.owner].cancel();
-            write(items.slice(1));
-            if (paused || !items.length) halt('已跳过该项，队列已停止。');
+            write(items.filter(item => item !== previous));
+            if (paused || !items.length) halt('已跳过该项，队列已停止。', 'stop');
             else advance();
         }
         function ended(id, success, message) {
-            if (!active || active.owner !== id) return;
-            if (!success) return halt((message || '当前任务停止。') + ' 队列已停止，可移除首项后重新开始。');
+            if (deferring || !active || active.owner !== id) return;
+            if (!success) return halt((message || '当前任务停止。') + ' 队列已停止，未完成目标已保留。', /^已手动停止|^已停止自动刷石。|^已停止补图鉴。/.test(message || '') ? 'stop' : 'error');
             if (!guard(id, local())) return;
+            const previous = active;
             active = null;
             try {
-                write(items.slice(1));
-                if (!items.length) halt('任务队列已完成。');
+                write(items.filter(item => item !== previous));
+                if (!items.length) halt('任务队列已完成。', 'complete');
                 else queueMicrotask(advance);
             } catch (error) { halt(error.message); }
         }
-        function advance(checkpoint) {
+        function advance(resumeState) {
             try {
                 if (automation.owner || active) throw Error('请先停止其他自动任务。');
                 const save = local();
                 if (!key || key !== account(save) || localStorage.getItem(key) !== raw)
                     throw Error('账号或队列变化，已停止。');
-                const head = items[0];
                 const next = pending(save);
                 if (next.length !== items.length) write(next);
-                if (!items.length) return halt('任务队列已完成。');
+                if (!items.length) return halt('任务队列已完成。', 'complete');
+                if (!resumeState && mode.checked && save?.team?.length && save.adv && !save.adv.tower &&
+                    !save.adv.event && !save.adv.league && (save.adv.zone || document.hidden || save.adv.pending ||
+                    save.adv.battle?.enemies?.some(enemy => enemy?.shiny) || document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')))
+                    return waitForConditions();
                 if (!save?.team?.length || !save.adv || save.adv.zone || save.adv.tower || save.adv.event ||
                     save.adv.league || document.hidden) throw Error('请配置队伍并回到普通冒险，再开始队列。');
-                const current = active = items[0];
-                draw();
-                handlers[current.owner].run(current.config, save, current === head ? checkpoint : null);
-                if (active !== current) return;
-                if (automation.owner !== current.owner) throw Error('无法启动该项，请重新核对条件。');
-                update();
+                // A refresh never interrupts a running item just because a previously
+                // skipped task became eligible while the page was loading.
+                const previous = resumeState?.item;
+                const order = previous && items.includes(previous) && previous !== items[0]
+                    ? [previous, ...items.filter(item => item !== previous)] : items;
+                for (const current of order) {
+                    const wait = deferred.get(current);
+                    if (wait?.at > Date.now()) continue;
+                    const checkpoint = current === resumeState?.item ? resumeState.state : wait?.state;
+                    const reason = mode.checked && handlers[current.owner].wait?.(current.config, save, checkpoint);
+                    if (reason) {
+                        rememberWait(current, reason, checkpoint);
+                        continue;
+                    }
+                    deferred.delete(current);
+                    active = current;
+                    draw();
+                    emit('start', current, '执行队列任务');
+                    handlers[current.owner].run(current.config, save, checkpoint);
+                    if (active !== current) return;
+                    if (automation.owner !== current.owner) throw Error('无法启动该项，请重新核对条件。');
+                    update();
+                    return;
+                }
+                waitForConditions();
             } catch (error) { halt('队列已停止 · ' + error.message); }
         }
         function launch(checkpoint) {
             if (active || requesting || restoring || automation.owner || !items.length) return;
             if (sync(local())) return notice('账号或队列变化，请核对后再次开始。');
-            if (!navigator.locks?.request) return advance(checkpoint);
+            const state = unpack(checkpoint);
+            if (!navigator.locks?.request) return advance(state);
             requesting = true;
             draw();
             navigator.locks.request(key, {ifAvailable: true}, lock => {
                 requesting = false;
                 if (!lock) return halt('本账号的队列已在另一个页面运行。');
-                return new Promise(resolve => { unlock = resolve; advance(checkpoint); });
+                return new Promise(resolve => { unlock = resolve; advance(state); });
             }).catch(() => { requesting = false; halt('无法锁定本机队列，请关闭其他游戏页面后再试。'); });
         }
         function refresh() {
@@ -908,15 +1088,27 @@
             } catch (error) { halt('队列读取失败 · ' + error.message); }
         }
         automation.taskQueue = {add, guard, ended, canReload, saveReturn, takeReturn, checkReturn, resume,
+            defer, stop: message => halt(message || '已停止队列。', message ? 'error' : 'stop'),
+            get allowsDefer() { return mode.checked; },
+            get deferring() { return deferring; },
+            get currentLabel() {return active?.label || '';},
+            get waitingForConditions() {
+                return active === standby || !!handlers[automation.owner]?.waiting?.();
+            },
             get restoring() { return !!restoring; },
             get requesting() { return requesting; },
             read: () => ({
             count: items.length, running: !!active, paused: !!active && !!automation.jobs[active.owner]?.paused,
-            owner: active?.owner,
+            owner: active?.owner, waiting:active === standby,
         })};
         new MutationObserver(() => { if (!view.hidden) refresh(); }).observe(view, {attributes:true, attributeFilter:['hidden']});
         setInterval(() => {
-            if (active && (automation.jobs[active.owner]?.paused || active.owner === 'dex')) guard(active.owner, local());
+            if (active && (automation.jobs[active.owner]?.paused || active.owner === 'dex' || active === standby) &&
+                Date.now() - lastGuard >= 5000) {
+                lastGuard = Date.now();
+                guard(active.owner, local());
+            }
+            if (active === standby) wake();
             if (!view.hidden) update();
         }, 1000);
         window.addEventListener('storage', event => {
@@ -936,7 +1128,7 @@
         const message = options.message || '仅暂停插件操作，游戏仍会继续。';
         function identity() {
             try {
-                const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                const save = pcSnapshot();
                 if (save) return JSON.stringify([save.trainer?.id, save.trainer?.since, gameBuild().build]);
             } catch { /* Keep this task paused until the save is readable. */ }
             return null;
@@ -946,10 +1138,15 @@
             start() {
                 account = identity();
                 automation.owner = id;
+                automation.monitor?.begin(id);
+                if (automation.monitor) automation.monitor.protect(id);
             },
             stop(success = false, message = '') {
                 const owned = automation.owner === id;
-                if (automation.owner === id) automation.owner = null;
+                if (owned) {
+                    automation.monitor?.end(id,success,message);
+                    automation.owner = null;
+                }
                 if (paused) {
                     status.hidden = false;
                     notice.remove();
@@ -964,21 +1161,26 @@
                 return {...info, paused, canPause: paused || info.canPause !== false,
                     detail: paused ? warning || message : info.detail || ''};
             },
-            toggle() {
+            toggle(reason = '') {
                 if (!task.read()?.canPause) return false;
+                if (paused && automation.monitor) {
+                    const blocked = automation.monitor.protectionReason();
+                    if (blocked) { warning = notice.textContent = blocked; return false; }
+                }
                 if (paused && (!account || identity() !== account)) {
                     warning = '存档未就绪、账号或游戏版本已变化，仍保持暂停。请核对后重试或停止任务。';
                     notice.textContent = warning;
                     return false;
                 }
-                warning = '';
+                warning = paused ? '' : reason;
                 paused = !paused;
                 status.hidden = paused;
                 if (paused) {
-                    notice.textContent = '已暂停 · ' + message + '在首页点「继续」恢复。';
+                    notice.textContent = '已暂停 · ' + (warning || message) + '在首页点「继续」恢复。';
                     status.after(notice);
                 } else notice.remove();
                 options.changed?.(paused);
+                automation.monitor?.pause(id, paused, warning);
                 return true;
             },
         };
@@ -1194,7 +1396,7 @@
             addTarget.type = 'button';
             const queueList = element('ol', undefined, 'roamer-queue');
             queueList.setAttribute('aria-label', '捕获队列');
-            let queue = [], prior = null;
+            let queue = [], prior = null, pendingZones = false;
             let available = new Map();
             const settingsStatus = element('p', undefined, 'muted');
             settingsStatus.setAttribute('role', 'status');
@@ -1323,7 +1525,7 @@
                     const raw = localStorage.getItem(SAVE_KEY);
                     if (raw !== lastSaveText) {
                         lastSaveText = raw;
-                        snapshot = raw ? JSON.parse(raw) : null;
+                        snapshot = raw ? pcSnapshot(raw) : null;
                     }
                 } catch {
                     snapshot = null;
@@ -1339,6 +1541,7 @@
                 target = queue.length ? beginTarget(queue[0]) : null;
                 enabled = Boolean(target);
                 if (!enabled) {
+                    if (pendingZones && automation.taskQueue?.defer?.('roamer', '等待其余神兽区域开放')) return;
                     restoreDraft();
                     taskControl.stop(true);
                 }
@@ -1351,7 +1554,7 @@
                 if (!target || taskControl.paused || document.hidden) return;
 
                 const save = readSave();
-                if (automation.taskQueue?.guard('roamer', save) === false) return;
+                if (automation.taskQueue?.guard('roamer', save) === false || automation.monitor?.protect('roamer',save)) return;
                 if (!save) return;
                 if (wasCaptured(save, target.id)) {
                     finishCapture();
@@ -1391,9 +1594,12 @@
                 const result = navigateToRoamer(adventure, target, retryIfHere, state?.chapter);
                 if (result === 'unavailable') {
                     const waiting = target.zoneId != null || starting ? '等待区域可进入' : '位置待核对';
+                    target.unavailable = true;
+                    if (automation.taskQueue?.defer?.('roamer', target.name + ' · ' + waiting)) return;
                     showToggle(`${target.name}：${waiting}`);
                     return;
                 }
+                target.unavailable = false;
                 target.started = true;
                 if (starting) {
                     target.startChapter = null;
@@ -1427,7 +1633,7 @@
                 const captured = matchesMessage(CAPTURE_MESSAGES, name, message);
                 if (!captured && !matchesMessage(fixed ? FIXED_ESCAPE_MESSAGES : ESCAPE_MESSAGES, name, message)) return;
                 const save = readSave();
-                if (automation.taskQueue?.guard('roamer', save) === false) return;
+                if (automation.taskQueue?.guard('roamer', save) === false || automation.monitor?.protect('roamer',save)) return;
                 const enemy = battleEnemy(adventure);
                 const id = battleSpecies(enemy, save);
                 const matchesTarget = id === null ? target.name === name : target.id === id;
@@ -1524,6 +1730,7 @@
             function restoreDraft() {
                 if (!prior) return;
                 ({queue, available} = prior);
+                pendingZones = false;
                 prior = null;
                 removeCaptured(readSave());
             }
@@ -1539,22 +1746,29 @@
             }
             (automation.queueHandlers ??= Object.create(null)).roamer = {
                 done: (config, save) => config.length && config.every(row => wasCaptured(save, row.id)),
+                waiting: () => !!target?.unavailable,
                 checkpoint: () => target?.started && target.zoneId == null && target.startChapter == null && !target.restartPending
                     ? {tracking:target.id} : null,
                 run(config, save, checkpoint) {
                     if (!Array.isArray(config) || !config.length || document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')
                         || !document.querySelector('#screen-adventure.active')) throw Error('请回到普通冒险并处理游戏弹窗。');
                     const options = scanMap(save);
-                    const list = config.filter(row => !wasCaptured(save, row.id)).map(row => {
-                        const entry = options?.get(row.id);
+                    if (!options) throw Error('暂时无法读取章节地图。');
+                    const todo = config.filter(row => !wasCaptured(save, row.id));
+                    const list = todo.map(row => {
+                        const entry = options.get(row.id);
+                        if (!entry && automation.taskQueue?.allowsDefer && Number.isSafeInteger(row.id) &&
+                            (ROAMERS.has(row.id) || Number.isSafeInteger(row.zoneId))) return null;
                         const tracking = checkpoint?.tracking === row.id;
                         const startChapter = tracking ? null : row.startChapter;
                         const chapter = entry?.chapters?.find(c => Number(c.value) === startChapter);
                         if (!entry || entry.zoneId !== row.zoneId || (startChapter != null && !chapter))
                             throw Error('神兽或起始章节当前不可进入。');
                         return {...entry, tracking, startChapter, chapterLabel:chapter?.label ?? entry.location};
-                    });
+                    }).filter(Boolean);
+                    if (!list.length && todo.length && automation.taskQueue?.defer?.('roamer', '等待神兽区域开放')) return;
                     if (!list.length) throw Error('无法确认神兽目标。');
+                    pendingZones = list.length !== todo.length;
                     prior = {queue, available};
                     queue = list;
                     available = options;
@@ -1825,7 +2039,7 @@
         }
         const wild = Boolean(save.adv.gifts?.['egg:636']);
         if (!wild && !save.adv.badges?.includes('Maître Unys')) return {reason: '首次领蛋需要合众冠军徽章'};
-        if (!desertSun(target, save, now)) return {reason: '等待烈日'};
+        if (!desertSun(target, save, now)) return {temporary: true, reason: '等待烈日'};
         if (wild && save.adv.capture?.on === false) return {reason: '请先开启游戏的自动捕捉'};
         return {destination: {...target, id: 636, desertMode: wild ? 'wild' : 'egg'},
             available: wild ? '可尝试捕捉燃烧虫' : '可领取燃烧虫蛋'};
@@ -1846,7 +2060,7 @@
         if (!Number.isInteger(save.adv.unlocked) || save.adv.unlocked < chapter) {
             return {place, progress, reason: '对应章节未解锁'};
         }
-        if (!farming && !isSpecialNight(save, now)) return {place, progress, reason: '等待本地时间20:00进入夜间'};
+        if (!farming && !isSpecialNight(save, now)) return {place, progress, temporary: true, reason: '等待本地时间20:00进入夜间'};
         if (!farming && save.adv.capture?.on === false) return {place, progress, reason: '请先开启游戏的自动捕捉'};
         const destination = {...target, chapter, place, spiritombStage: farming ? 'souls' : repeat ? 'wild' : 'tower'};
         const available = farming ? '刷幽灵系收集灵魂' : repeat ? '寻找野生花岩怪' : '捕捉御灵塔花岩怪';
@@ -1871,12 +2085,12 @@
         if (target.daily) {
             const [site, chapter, place, burmyId = 412] = dailySite(target.daily, now);
             if (HONEY_BURMY_FORMS.has(target.id) && target.id !== burmyId) {
-                return {reason: `今日热点可遇到${HONEY_BURMY_FORMS.get(burmyId)}`, place};
+                return {temporary: true, reason: `今日热点可遇到${HONEY_BURMY_FORMS.get(burmyId)}`, place};
             }
             if (target.daily === 'honey' && target.id === 265 && isSpecialNight(save, now) &&
                 (site === 'Forêt Vestigion' || site === 'Pré de Floraville') &&
                 SPECIAL_CONDITION_BUILDS.has(gameBuild().build)) {
-                return {reason: '此处的刺尾虫只在白天出现', place};
+                return {temporary: true, reason: '此处的刺尾虫只在白天出现', place};
             }
             destination = {...target, site, chapter, place};
         }
@@ -1894,7 +2108,7 @@
         if (target.id > 47900 && !wasCaptured(save, 479)) return {reason: '须先捕获普通洛托姆', place};
         const night = isSpecialNight(save, now);
         if (target.timing && (target.timing === 'night') !== night) {
-            return {reason: target.timing === 'night' ? '需要夜晚' : '需要白天', place};
+            return {temporary: true, reason: target.timing === 'night' ? '需要夜晚' : '需要白天', place};
         }
         if (target.skies) {
             let weather = specialWeather(target, night, now);
@@ -1904,7 +2118,7 @@
                 else if (weather === 'blizzard') weather = 'snow';
             }
             if (!target.skies.includes(weather)) {
-                return {reason: `当前${WEATHER_NAMES[weather] ?? '晴朗'}，需要${target.skies.map(key => WEATHER_NAMES[key]).join('或')}`, place};
+                return {temporary: true, reason: `当前${WEATHER_NAMES[weather] ?? '晴朗'}，需要${target.skies.map(key => WEATHER_NAMES[key]).join('或')}`, place};
             }
         }
         return {destination, place};
@@ -1960,6 +2174,13 @@
                 const target = findTarget(key);
                 return target && specialWarehouse(save)?.has(target.id);
             },
+            wait(key) {
+                const target = findTarget(key);
+                if (!target || !supported()) return '';
+                const {save, now} = inspect();
+                const result = specialAvailability(target, save, now, warehouse);
+                return result.temporary ? result.reason : '';
+            },
             checkpoint: () => ({site:activeSite}),
             run(key, snapshot, checkpoint) {
                 const target = findTarget(key);
@@ -1978,7 +2199,7 @@
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (raw !== lastSaveText) {
-                    saveSnapshot = raw ? JSON.parse(raw) : null;
+                    saveSnapshot = raw ? pcSnapshot(raw) : null;
                     warehouse = specialWarehouse(saveSnapshot);
                     lastSaveText = raw;
                 }
@@ -2027,7 +2248,7 @@
                 const row = element('div', undefined, 'special-target');
                 const dexLabel = !result.acquired && Boolean(save?.dex?.[target.id]) ? '图鉴已解锁' : '';
                 row.append(element('span', [dexLabel, target.name + count, result.progress, result.place ?? target.place, detail, forecast].filter(Boolean).join(' · ')));
-                if (result.destination) {
+                if (result.destination || result.temporary) {
                     const button = element('button', active === target ? (taskControl.paused ? '已暂停' : '运行中') : '开启');
                     button.type = 'button';
                     button.disabled = Boolean(active);
@@ -2038,7 +2259,8 @@
                         ({label:target.name, config:targetKey(target)}), '排队');
                     schedule.setAttribute('aria-label', '加入任务队列 · ' + target.name);
                     schedule.disabled = Boolean(active);
-                    actions.append(button, schedule);
+                    if (result.destination) actions.append(button);
+                    actions.append(schedule);
                     row.append(actions);
                 }
                 list.append(row);
@@ -2076,7 +2298,7 @@
                 return;
             }
             const {save, now} = inspect();
-            if (automation.taskQueue?.guard('special', save) === false) return;
+            if (automation.taskQueue?.guard('special', save) === false || automation.monitor?.protect('special',save)) return;
             const result = specialAvailability(active, save, now, warehouse);
             if (active.id === 442 && spiritombCatchCount(save) > initialSpiritombCount) {
                 stop('花岩怪已捕获，自动重开已停止。', true);
@@ -2088,6 +2310,7 @@
                 return;
             }
             if (result.reason) {
+                if (result.temporary && automation.taskQueue?.defer?.('special', result.reason)) return;
                 stop(`已停止 · ${result.reason}`);
                 return;
             }
@@ -2098,6 +2321,7 @@
             const next = specialAvailability(active, save, now + 4000, warehouse);
             if (next.reason || next.destination?.chapter !== result.destination.chapter
                 || next.destination?.site !== result.destination.site) {
+                if (next.temporary && automation.taskQueue?.defer?.('special', next.reason, 6000)) return;
                 stop('已停止 · 天气、时间或今日地点正在切换，请重新读取。');
                 return;
             }
@@ -3488,7 +3712,7 @@
                 : right.shardValue - left.shardValue || right.hourlyValue - left.hourlyValue || right.mean - left.mean;
         }
 
-        channel.onmessage = async ({data: {raw, now, names, helper, ports = [], priority, friends, focus, locks = []}}) => {
+        channel.onmessage = async ({data: {raw, now, names, helper, ports = [], priority, friends, focus, locks = [], held = []}}) => {
             try {
                 const byYield = compareYield(priority);
                 const snapshot = JSON.parse(raw);
@@ -3565,7 +3789,33 @@
                     must.set(rule.bay, group);
                 }
                 if (must.size > ug.left()) throw Error('必带队伍有 ' + must.size + ' 队，今日只剩 ' + ug.left() + ' 趟。请减少锁定或单独模拟。');
-                available = available.filter(mon => !blocked.has(mon.uid));
+                // A single-bay rerun must leave the other rows dispatchable, including
+                // each lender's remaining daily allowance. Never reserve a whole species.
+                const occupied = new Set(), borrowed = new Map();
+                if (held.length >= ug.left()) throw Error('剩余次数已留给其他坑，未改动原方案。');
+                for (const row of held) {
+                    if (!focus || focus.bay === row.bay || !open.some(hole => hole.bay === row.bay && hole.theme.key === row.theme))
+                        throw Error('其他坑状态已变化，请重新模拟本波。');
+                    for (const member of row.team) {
+                        const mon = roster.get(member.uid);
+                        if (!mon || mon.id !== member.id || occupied.has(member.uid) ||
+                            (mon.lent && member.since !== offers.get(member.uid)?.since))
+                            throw Error(bayName(row.bay) + '的队员已变化，请重新模拟。');
+                        occupied.add(mon.uid);
+                        if (!mon.lent) continue;
+                        const from = mon.lent.from;
+                        const count = (borrowed.get(from) || 0) + 1;
+                        if (count > mon.lent.remaining) throw Error('其他坑的好友借用次数不足，请重新核对。');
+                        borrowed.set(from, count);
+                    }
+                }
+                for (const mon of available) if (mon.lent) {
+                    mon.lent.remaining -= borrowed.get(mon.lent.from) || 0;
+                    if (!mon.lent.remaining) blocked.add(mon.uid);
+                }
+                for (const group of must.values()) if (group.some(mon => occupied.has(mon.uid) || blocked.has(mon.uid)))
+                    throw Error('本坑必带队员与保留方案的成员或好友借用次数冲突。');
+                available = available.filter(mon => !blocked.has(mon.uid) && !occupied.has(mon.uid));
                 if (locks.length && available.length < Math.max(1, must.size) * 3)
                     throw Error('执行禁用和预留后剩 ' + available.length + ' 只可派队员，不足以配满 ' + Math.max(1, must.size) + ' 队。请减少限制或改为单坑模拟。');
                 const need = bay => must.get(bay) || [];
@@ -3743,17 +3993,33 @@
                     }
                     // Reuse the screen in the retest. Keep the final estimate independent
                     // of both selection rounds, including for reserved replacement teams.
+                    // Reassignment can revisit a screened team or start floor. The
+                    // encounter seed and trial sequence are fixed for this bay.
+                    const screened = new Map(), tested = new Map(), verified = new Map();
+                    const keyOf = (team, from) => JSON.stringify([from, ...team.map(mon => mon.uid)]);
                     async function screen(team, from) {
-                        const samples = await sample({team, from}, 0, screenTrials);
-                        return {team, from, samples, ...summarize(samples)};
+                        const key = keyOf(team, from);
+                        if (!screened.has(key)) {
+                            const samples = await sample({team, from}, 0, screenTrials);
+                            screened.set(key, {team, from, samples, ...summarize(samples)});
+                        }
+                        return screened.get(key);
                     }
                     async function retest({team, from, samples}, helpers = ports) {
-                        const extra = await sample({team, from}, screenTrials, retestTrials, helpers);
-                        return {team, from, ...summarize(samples.concat(extra))};
+                        const key = keyOf(team, from);
+                        if (!tested.has(key)) {
+                            const extra = await sample({team, from}, screenTrials, retestTrials, helpers);
+                            tested.set(key, {team, from, ...summarize(samples.concat(extra))});
+                        }
+                        return tested.get(key);
                     }
                     async function evaluate({team, from}) {
-                        const trials = await sample({team, from}, screenTrials + retestTrials, validationTrials);
-                        return {team, from, ...summarize(trials)};
+                        const key = keyOf(team, from);
+                        if (!verified.has(key)) {
+                            const trials = await sample({team, from}, screenTrials + retestTrials, validationTrials);
+                            verified.set(key, {team, from, ...summarize(trials)});
+                        }
+                        return verified.get(key);
                     }
                     const candidates = [];
                     for (const [teamIndex, team] of teams.entries()) {
@@ -3762,7 +4028,7 @@
                             candidates.push(await screen(team, from));
                         }
                     }
-                    searches.set(bay, {theme, screen, retest, evaluate, measured: candidates});
+                    searches.set(bay, {theme, screen, retest, evaluate, measured: candidates, tested});
                     const finalists = [];
                     const selected = shortlist(candidates, nativeTeam, 6);
                     for (const candidate of selected) {
@@ -3779,11 +4045,30 @@
                 if (!best) throw Error(locks.length ? '锁定后无法组成三人队，请核对其他坑的预留、游戏待选队伍及同队限制。' :
                     '当前存档没有找到可以同时上场的三人队。');
                 const numbers = Object.fromEntries(game.S.mons.concat(loans.mons).map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
-                const report = (plan, reserves) => channel.postMessage({type: 'result', best, plan, results, numbers,
-                    unknown: focus ? 0 : pending.length - open.length, attempts: ug.left(), available: available.length,
-                    loans: loans.info, resetAt: ug.dayEnds?.(now), reserves: reserves.map(describeTeam)});
-                // One requested bay should get its best team without reserving members for future waves.
-                if (focus) return report([best], []);
+                async function report(plan, reserves) {
+                    // Compare different lineups on the same 24 independent trials.
+                    // Prefer an alternative that can coexist with every other planned bay.
+                    for (const pick of plan) {
+                        const search = searches.get(pick.bay);
+                        const other = new Set(plan.filter(row => row !== pick).flatMap(row => row.team.map(mon => mon.uid)));
+                        const current = new Set(pick.team.map(mon => mon.uid));
+                        const options = [...search.tested.values()].filter(row => row.team.some(mon => !current.has(mon.uid))).sort(byYield);
+                        const option = options.find(row => row.team.every(mon => free(mon, other))) || options[0];
+                        if (!option) continue;
+                        const alt = await search.evaluate(option);
+                        pick.alternative = {...alt, team:describeTeam(alt.team)};
+                    }
+                    channel.postMessage({type:'result', best, plan, results, numbers,
+                        unknown:focus ? 0 : pending.length - open.length, attempts:ug.left(), available:available.length,
+                        loans:loans.info, resetAt:ug.dayEnds?.(now), reserves:reserves.map(describeTeam)});
+                }
+                if (focus) {
+                    const spent = new Set(best.team.map(mon => mon.uid));
+                    const remaining = held.length ? ug.left() - held.length - 1 : 0;
+                    const spare = available.filter(mon => !assignment.has(mon.uid) && free(mon, spent));
+                    await report([best], reserveTeams(game, spare, remaining));
+                    return;
+                }
                 // Keep the highest-yield original recommendation. Only re-evaluate a theme if a prior
                 // team has taken one of its members. Reuse measurements for identical lineups.
                 const plan = [];
@@ -3859,7 +4144,7 @@
                     if (!row || !group.every(mon => row.team.some(item => item.uid === mon.uid)))
                         throw Error(bayName(bay) + '未满足必带名单，请尝试单独模拟。');
                 }
-                report(plan, reserves);
+                await report(plan, reserves);
             } catch (error) {
                 channel.postMessage({type: 'error', message: error.message});
             }
@@ -5252,12 +5537,132 @@
     }
 
 
+    // New records come only from observed fights. The game's old totals do not encode order.
+    const orderedHistoryKey = 'pokecatch-plugin.elite-log.v1.';
+    function orderedIdentity(data, uids, forms, hp) {
+        return JSON.stringify([data.id, data.foe, data.tier, data.chroma || 0, !!data.replay, hp, uids, forms]);
+    }
+    function readOrderedHistory(owner) {
+        try {
+            const rows = JSON.parse(localStorage.getItem(orderedHistoryKey + owner));
+            return Array.isArray(rows) ? rows : [];
+        } catch { return []; }
+    }
+    function orderedBattleRecord(owner, data, row) {
+        if (!data.bossStats?.hp || !data.forms) return null;
+        const key = orderedIdentity(data, row.uids, row.uids.map(uid => data.forms[uid]), data.bossStats.hp);
+        const hit = readOrderedHistory(owner).find(entry => entry?.key === key);
+        if (!hit || !(hit.total > 0) || !(hit.wins >= 0 && hit.wins <= hit.total)) return null;
+        return {...hit, source:'ordered', note:'仅统计插件在本机核对到的相同模式、形态和队员顺序的实战。' +
+            (data.capture ? '胜利只计击败首领。' : '')};
+    }
+    function battleContext(save) {
+        const zone = save?.adv?.zone, trainer = save?.trainer;
+        if (!trainer || !trainer.id || !zone?.id || !zone.foe || !zone.elite ||
+            !Array.isArray(save.road) || !save.road.length || !save.road.every(uid => typeof uid === 'string' && uid) ||
+            new Set(save.road).size !== save.road.length) return null;
+        const tier = zone.mcap ? 7 : zone.chroma ? 6 : zone.elite;
+        return {
+            owner: (trainer.since || 0) + ':' + trainer.id, id:zone.id, foe:zone.foe,
+            tier, replay:!!zone.again, chroma:zone.chroma || 0, uids:save.road.slice(),
+        };
+    }
+    function logOrderedResult(ctx, table, until) {
+        const {id, tier, uids, owner} = ctx;
+        const room = tier === 7 ? String(id) : id + ':' + tier;
+        const entries = table?.[room];
+        if (!Array.isArray(entries)) return false;
+        const sorted = [...uids].sort();
+        const entry = entries.find(r => r?.u?.length === sorted.length && sorted.every((uid,i) => r.u[i] === uid));
+        const last = entry?.r;
+        if (!entry || last?.boss !== ctx.foe || !(last.hp > 0) || typeof last.won !== 'boolean' ||
+            !(entry.at > 0 && entry.at <= until) || !Number.isSafeInteger(entry.n) || entry.n < 1 ||
+            !Number.isSafeInteger(entry.w) || entry.w < 0 || entry.w > entry.n ||
+            sorted.some((_,i) => !(entry.m?.[i]?.[0] > 0) || entry.m[i][1] !== 100 || entry.m[i][2] !== 1)) return false;
+        const forms = uids.map(uid => entry.m[sorted.indexOf(uid)][0]);
+        const key = orderedIdentity(ctx, uids, forms, last.hp);
+        const prev = ctx.previous;
+        ctx.previous = {key, at:entry.at, n:entry.n, w:entry.w};
+        if (entry.at < ctx.since || (prev && entry.at <= prev.at)) return false;
+        const history = readOrderedHistory(owner);
+        const row = history.find(r => r?.key === key) || {key, total:0, wins:0};
+        if (entry.at <= (row.lastAt || 0)) return false;
+        // The first sample can only prove the last result. A continuous observation
+        // of this same team and mode may cover multiple battles in a single write.
+        const count = prev && prev.key === key ? entry.n - prev.n : 1;
+        const wins = prev && prev.key === key ? entry.w - prev.w : Number(last.won);
+        if (count < 1 || wins < 0 || wins > count || (last.won ? !wins : count === wins)) return false;
+        row.total += count;
+        row.wins += wins;
+        row.lastAt = entry.at;
+        if (last.won && last.ms > 0) row.bestMs = Math.min(last.ms, row.bestMs || Infinity);
+        try {
+            localStorage.setItem(orderedHistoryKey + owner,
+                JSON.stringify([row, ...history.filter(r => r && r.key !== key).slice(0, 149)]));
+            return true;
+        } catch { return false; }
+    }
+    function watchOrderedBattles() {
+        let current, timer, generation = 0;
+        const read = () => {
+            try {
+                const raw = localStorage.getItem(SAVE_KEY);
+                if (!raw || !raw.includes('"zone"')) return null;
+                return battleContext(pcSnapshot(raw));
+            } catch { return null; }
+        };
+        async function sync(ctx, end) {
+            if (!ctx) return;
+            const table = await readBattleHistory(ctx.owner).catch(() => null);
+            if (table && logOrderedResult(ctx, table, Math.min(end, ctx.until ?? Infinity))) {
+                if (battleHistory?.owner === ctx.owner) {
+                    battleHistory.table = table;
+                    battleHistory.readAt = performance.now();
+                }
+                window.dispatchEvent(new Event('pc-battle-record'));
+            }
+        }
+        function endFight(now) {
+            const last = current;
+            current = null;
+            if (last) {
+                last.until = now;
+                // Leave the game time to commit the final result to its own history.
+                setTimeout(() => sync(last, now), 450);
+            }
+        }
+        async function sample(token, since) {
+            if (generation !== token || document.hidden) return;
+            const next = read(), signature = next && JSON.stringify(next);
+            const now = Date.now();
+            if (current && current.signature !== signature) endFight(now);
+            if (!next) return;
+            current ??= {...next, signature, since:since || now};
+            await sync(current, now);
+            if (generation === token && !document.hidden)
+                timer = setTimeout(() => sample(token), 2500);
+        }
+        function restart(delay) {
+            clearTimeout(timer);
+            const token = ++generation, now = Date.now();
+            endFight(now);
+            if (!document.hidden) timer = setTimeout(() => sample(token, now), delay);
+        }
+        document.addEventListener('click', event => {
+            const start = event.target.closest?.('[data-lz-again], [data-zone][data-tier], [data-mr-go], .title-fx .ti-go');
+            if (start && !start.disabled) restart(260);
+        }, true);
+        document.addEventListener('visibilitychange', () => restart(400));
+        restart(500);
+    }
+
     // LegendZones.histOf reads a device-local history. Never open an upgrade or
     // write simulated outcomes into it. Game records are grouped by unordered UID set.
     let battleHistory;
     function mountBattleLog() {
         if (battleHistory) return;
         battleHistory = {owner: '', table: null, readAt: 0, reading: false};
+        watchOrderedBattles();
         document.addEventListener('visibilitychange', () => {
             if (document.hidden || !battleHistory.owner) return;
             battleHistory.readAt = 0;
@@ -5341,10 +5746,12 @@
                 if (cache === battleHistory) window.dispatchEvent(new Event('pc-battle-record'));
             }, 350);
         }
-        return matchingBattleRecord(cache.table, data, row);
+        const exact = orderedBattleRecord(owner, data, row);
+        const combined = matchingBattleRecord(cache.table, data, row);
+        return exact ? {...exact, combined} : combined;
     }
 
-    async function eliteSimulation(engine, {raw, now, names, target, selected, weekly, friends}, report = data => self.postMessage(data)) {
+    async function eliteSimulation(engine, {raw, now, names, target, selected, weekly, friends, depth = 80}, report = data => self.postMessage(data)) {
         const runtime = {Clock: {now: () => now}, UI: {fmt: String}, dispatchEvent() {}, addEventListener() {}};
         const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
         engine(runtime, text => text, () => 0, () => 0, storage,
@@ -5554,12 +5961,32 @@
             }
             return {team, wins, trials, remaining: remaining / trials, steps: steps / trials};
         }
+        const rounds = depth === 500 || depth === 40 ? depth : 80;
+        const fast = rounds === 40, deep = rounds === 500;
         const compare = (left, right) => right.wins - left.wins || left.remaining - right.remaining || left.steps - right.steps;
+        // Keep the local fallback interruptible even during a long final comparison.
+        async function sample(team, count, seed, label, start = null) {
+            let wins = start?.wins || 0, remaining = (start?.remaining || 0) * (start?.trials || 0);
+            let steps = (start?.steps || 0) * (start?.trials || 0), last = 0;
+            const batch = runtime.checkpoint ? 4 : 12;
+            for (let i = start?.trials || 0; i < count; i += batch) {
+                if (runtime.checkpoint) await runtime.checkpoint();
+                if (Date.now() - last > 300) {
+                    report({progress: label + ' · ' + i + '/' + count + ' 场'});
+                    last = Date.now();
+                }
+                const chunk = evaluate(team, Math.min(count - i, batch), seed + i);
+                wins += chunk.wins;
+                remaining += chunk.remaining * chunk.trials;
+                steps += chunk.steps * chunk.trials;
+            }
+            return {team, wins, trials: count, remaining: remaining / count, steps: steps / count};
+        }
         const tested = [];
         const screen = async () => {
             for (const team of [...teams.values()].slice(tested.length)) {
                 if (runtime.checkpoint) await runtime.checkpoint();
-                tested.push(evaluate(team, 4, 0));
+                tested.push(evaluate(team, fast ? 3 : deep ? 7 : 4, 0));
                 if (tested.length % 5 === 0) report({progress: `已初筛 ${tested.length} 套阵容及顺序…`});
             }
         };
@@ -5574,7 +6001,7 @@
         const controls = [];
         for (const {team} of [...tested].sort(compare).slice(0, 5)) {
             if (runtime.checkpoint) await runtime.checkpoint();
-            controls.push(evaluate(team, 30, 100));
+            controls.push(await sample(team, fast ? 12 : deep ? 36 : 30, 100, '正在复试基础阵容'));
         }
         const baseline = controls.sort(compare)[0];
         const specialists = [];
@@ -5631,7 +6058,7 @@
         for (const [index, {team}] of shortlist.entries()) {
             if (runtime.checkpoint) await runtime.checkpoint();
             report({progress: `正在复试第 ${index + 1}/${shortlist.length} 队…`});
-            retests.push(evaluate(team, 20, 140));
+            retests.push(await sample(team, fast ? 10 : deep ? 40 : 20, 140, '正在复试第 ' + (index + 1) + '/' + shortlist.length + ' 队'));
         }
         const finalists = retests.sort(compare).filter(row => row.team !== lead).slice(0, 2);
         finalists.unshift(baseline);
@@ -5640,7 +6067,7 @@
         for (const [index, {team}] of finalists.entries()) {
             if (runtime.checkpoint) await runtime.checkpoint();
             report({progress: `正在决选第 ${index + 1}/${finalists.length} 队…`});
-            results.push(describe(evaluate(team, 100, 200)));
+            results.push(describe(await sample(team, fast ? 40 : deep ? 150 : 100, 200, '正在决选第 ' + (index + 1) + '/' + finalists.length + ' 队')));
         }
         function describe(result) {
             const team = result.team;
@@ -5659,27 +6086,28 @@
         }
         const best = results.sort(compare)[0];
         // Use fresh rolls for the displayed estimate to avoid selection bias.
-        report({progress: '正在用 80 场独立试打验证推荐阵容…'});
-        const check = evaluate(best.uids, 80, 400);
+        const sameOrder = team => team.length === planned.length && team.every((uid, i) => uid === planned[i]);
+        let check = await sample(best.uids, rounds, 400, '验证推荐阵容');
+        let previous;
+        if (comparable) {
+            let before = sameOrder(best.uids) ? check : await sample(planned, rounds, 400, '同条件对比原队');
+            if (before !== check && Math.abs(before.wins - check.wins) * 20 <= rounds) {
+                // Extra trials use identical new seeds for both orders. Do not count old rolls twice.
+                const count = deep ? 700 : rounds * 2;
+                check = await sample(best.uids, count, 400, '差距较小，加测推荐阵容', check);
+                before = await sample(planned, count, 400, '差距较小，加测原阵容', before);
+            }
+            previous = {wins: before.wins, trials: before.trials};
+        }
         Object.assign(best, {wins: check.wins, trials: check.trials, remaining: check.remaining, steps: check.steps});
         const numbers = Object.fromEntries(usable.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
         const alternatives = [];
         for (const [form, uid] of megas) {
             const order = swapMega(best.uids, form, uid);
             if (!order) continue;
-            report({progress: '正在对比' + name(form) + '…'});
-            if (runtime.checkpoint) await runtime.checkpoint();
-            const alt = describe(evaluate(order, 80, 400));
+            const alt = describe(await sample(order, check.trials, 400, '正在对比' + name(form)));
             alt.form = name(form);
             alternatives.push(alt);
-        }
-        const sameOrder = team => team.length === planned.length && team.every((uid, i) => uid === planned[i]);
-        let previous;
-        if (comparable) {
-            const known = [best, ...alternatives].find(row => sameOrder(row.uids));
-            if (!known) report({progress: '正在用相同的 80 场试打对比原阵容…'});
-            const row = known || evaluate(planned, 80, 400);
-            previous = {wins: row.wins, trials: row.trials};
         }
         const forms = {};
         for (const row of [best, ...alternatives]) {
@@ -5688,7 +6116,7 @@
         // Some builds unlock raids at rank V without a prior shiny trial win.
         const directRaid = chroma === 2 && !current.linked && !zones.cxOf?.(id, foe)?.won && zones.eliteBest(id) >= 5;
         const {hp, atk, def, spa, spd, spe} = enemyStats ?? runtime.enemyStats();
-        return {id, recordTrainer: (save.trainer?.since || 0) + ':' + (save.trainer?.id || ''),
+        return {id, depth: rounds, planned: [...planned], recordTrainer: (save.trainer?.since || 0) + ':' + (save.trainer?.id || ''),
             bossStats: {hp, atk, def, spa, spd, spe}, tier, best, alternatives, previous, chroma, foe, replay: !!current.replay, loans: loans.info, megaRaid: !!current.megaRaid,
             catchRate: current.megaRaid && (mcap || chroma === 2) ? config.ELITE.CHROMA.CATCH : null,
             capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
@@ -5707,7 +6135,8 @@
         }
         const borrowed = best.uids.filter(friendUID);
         if (!best.uids.length || best.uids.length > 6 || new Set(best.uids).size !== best.uids.length ||
-            (local && !daily && (!Number.isFinite(best.remaining) || best.trials !== 80)))
+            (local && !daily && (!Number.isFinite(best.remaining) || ![40, 80, 160, 500, 700].includes(best.trials) ||
+                !Number.isInteger(best.wins) || best.wins < 0 || best.wins > best.trials)))
             throw Error('模拟结果不完整，已保留原阵容。');
         if (local && borrowed.length && (!loans?.loaded || lastRefreshFailed))
             throw Error('好友资格尚未确认，已保留原阵容。请刷新好友名单再试。');
@@ -5807,6 +6236,24 @@
     const ELITE_PICKER_BUILDS = new Set(['5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29']);
 
     let elitePreview, openElitePicker, openTeamShelf;
+    // Per-tab only. Never reuse a lineup for a different trainer, build, mode, team or guest pool.
+    const eliteResults = new Map();
+    const eliteResultAge = 5 * 60000;
+    function eliteInputs(save, now, loanKey) {
+        const roster = save.fmt === 2 ? save.mz?.m : save.mons;
+        const under = save.under;
+        return JSON.stringify([gameBuild().build, Math.floor(now / 3600000), currentMegaRaid(now), loanKey,
+            save.trainer, save.autoSwitch, save.team, save.elite, save.dex, save.adv?.badges, save.adv?.unlocked,
+            save.link, save.travel, save.pension?.mons, save.items?.auroraticket, save.gear, save.buddy?.uid,
+            under?.day, under?.used, under?.slots?.map(slot => slot?.mons || slot?.team), save.mz?.r,
+            roster?.map(row => {
+                const packed = Array.isArray(row);
+                const mon = packed ? row[7] || {} : row;
+                if (!mon) return null;
+                return [mon.uid ?? row[0], mon.id ?? row[1], mon.level ?? row[2], mon.reg ?? row[4], mon.home,
+                    mon.rank, mon.shiny, mon.taste, mon.statMult, mon.nickname, mon.move, mon.skill, mon.sb, mon.lent];
+            })]);
+    }
     function mountElitePicker() {
         let dispose;
         document.addEventListener('click', event => {
@@ -5890,7 +6337,17 @@
         variants.hidden = true;
         variants.style.maxWidth = '100%';
         variants.setAttribute('aria-label', '推荐队伍与 Mega 换位对比');
-        const rate = row => `胜率 ${+(100 * row.wins / row.trials).toFixed(2)}%（${row.wins}/${row.trials} 胜）`;
+        const depth = element('select');
+        depth.setAttribute('aria-label', '配队验证场次');
+        depth.style.cssText = 'min-width:0;width:auto;max-width:100%;border:1px solid #476b66;border-radius:8px;padding:5px 7px;color:#e1fff3;background:#1b3032;font:13px/1.4 system-ui;min-height:32px';
+        for (const [n, label] of [[40, '快速'], [80, '标准'], [500, '深度']])
+            depth.append(new Option(label + ' · ' + n + ' 场', String(n)));
+        depth.value = '80';
+        try {
+            const pref = localStorage.getItem('pokecatch-plugin.elite-depth');
+            if (['40', '80', '500'].includes(pref)) depth.value = pref;
+        } catch { /* Use the standard sample when storage is disabled. */ }
+        const rate = row => '胜率 ' + +(100 * row.wins / row.trials).toFixed(2) + '%（' + row.wins + '/' + row.trials + ' 胜）';
         const result = element('div');
         result.style.cssText = 'flex:1 0 100%;min-width:0;line-height:1.4;overflow-wrap:anywhere';
         result.hidden = true;
@@ -5930,9 +6387,10 @@
                 const column = element('div');
                 const value = styled('strong', '', 'font-size:21px;color:#92ecc6;display:block');
                 const note = mini('');
-                column.append(mini(label + ' '), value, note);
+                const heading = mini(label + ' ');
+                column.append(heading, value, note);
                 scores.append(column);
-                return {value, note};
+                return {heading, value, note};
             }
             const sim = score((data.capture ? '击败首领胜率' : '模拟胜率') + ' · ' + current.trials + ' 场');
             sim.value.textContent = percent(current) + '%';
@@ -5943,12 +6401,14 @@
             const history = expand('战绩 · ' + battleName(data), historyText);
             refreshStats = () => {
                 const row = typeof battleRecord === 'function' && battleRecord(data, current);
+                actual.heading.textContent = row?.source === 'game' ? '同成员合计 ' : '同顺序实战胜率 ';
                 actual.value.textContent = row?.total ? +(100 * row.wins / row.total).toFixed(2) + '%' : '—';
                 actual.note.textContent = row?.total ? row.wins + ' 胜 / ' + row.total + ' 场' : '暂无同队记录';
                 historyText.textContent = row?.total ? [row.wins + ' 胜 ' + (row.total - row.wins) + ' 负',
                     row.bestMs > 0 ? '最快 ' + +(row.bestMs / 1000).toFixed(2) + ' 秒' : '',
                     row.lastAt ? '最近 ' + new Date(row.lastAt).toLocaleString('zh-CN') : '',
-                    row.note].filter(Boolean).join(' · ') : (row?.note || '当前模式与队员暂无可读取的本机战绩。');
+                    row.note, row.combined && '游戏同成员合计 ' + row.combined.wins + ' 胜 / ' + row.combined.total + ' 场（包含不同站位）']
+                    .filter(Boolean).join(' · ') : (row?.note || '当前模式与队员暂无可读取的本机战绩。');
             };
             history.addEventListener('toggle', () => { if (history.open) refreshStats?.(); });
             refreshStats();
@@ -5972,7 +6432,8 @@
             if (!current.wins) box.append(mini('首领平均剩余 ' + (current.remaining * 100).toFixed(1) + '% 血量'));
             const members = element('div');
             current.team.forEach((text, i) => members.append(mini((i + 1) + '. ' + text)));
-            members.append(mini('初筛 ' + data.tested + ' 套，另用 80 场验证胜率。可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega'));
+            members.append(mini('初筛 ' + data.tested + ' 套，另用 ' + current.trials + ' 场验证胜率。可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega'));
+            if (current.trials > data.depth) box.append(mini('初次复测差距不超过 5 个百分点，两队已分别加测 ' + (current.trials - data.depth) + ' 场。'));
             const bossStats = mini('攻击 ' + boss.atk + ' · 防御 ' + boss.def + ' · 特攻 ' + boss.spa + ' · 特防 ' + boss.spd);
             box.append(history, expand('出战顺序与借用来源', members), expand('首领能力', bossStats));
             result.replaceChildren(box);
@@ -5995,6 +6456,7 @@
         }
         variants.addEventListener('change', () => {
             if (!recommendation) return;
+            resetForce();
             const data = recommendation.original;
             recommendation = {...recommendation, data: {...data, best: data.alternatives[+variants.value - 1] || data.best}};
             displayRate(recommendation.data);
@@ -6005,11 +6467,16 @@
         function currentLoans(preview) {
             try {
                 const save = JSON.parse(localStorage.getItem(SAVE_KEY));
-                return preview.loanKey === eliteLoanKey(save, undergroundNow(), preview.data.ownOnly ? null : loanSnapshot(save));
+                const now = undergroundNow();
+                const loanKey = eliteLoanKey(save, now, preview.data.ownOnly ? null : loanSnapshot(save));
+                return preview.loanKey === loanKey;
             } catch { return false; }
         }
         const fresh = preview => {
-            if (!preview || Date.now() - preview.at >= 5 * 60000 || !currentLoans(preview)) return false;
+            if (!preview || Date.now() < preview.at || Date.now() - preview.at >= eliteResultAge || !currentLoans(preview)) return false;
+            try {
+                if (preview.inputs !== eliteInputs(JSON.parse(localStorage.getItem(SAVE_KEY)), undergroundNow(), preview.loanKey)) return false;
+            } catch { return false; }
             if (preview.data.megaRaid) {
                 if (currentMegaRaid(undergroundNow())?.boss !== preview.id) return false;
                 try {
@@ -6049,7 +6516,7 @@
         allow.checked = true;
         permission.append(allow, '允许借用好友');
         const controls = styled('div', undefined, flex + ';justify-content:space-between;margin-bottom:4px');
-        controls.append(modes, permission);
+        controls.append(modes, permission, depth);
         const hint = styled('div', undefined, 'font-size:12px;line-height:1.4;opacity:.9;margin-bottom:5px');
         const restore = element('button', '还原原队');
         for (const node of [shinyMode, replayMode, restore]) node.type = 'button';
@@ -6057,6 +6524,14 @@
         restore.hidden = true;
         const buttons = styled('div', undefined, flex + ';margin-bottom:4px');
         buttons.append(run, apply, restore);
+        const force = styled('button', '仍用推荐队', buttonStyle);
+        force.hidden = true;
+        force.type = 'button';
+        let confirmedTeam = null;
+        function resetForce() {
+            force.hidden = true;
+            confirmedTeam = null;
+        }
         const body = element('div');
         const scrollView = inline ? view : body;
         let recommendation, active, cached, undo;
@@ -6074,6 +6549,7 @@
             const item = targetNow();
             controls.hidden = hint.hidden = !item;
             if (!item) return;
+            depth.hidden = !!item.daily;
             modes.hidden = !item.canReplay;
             modes.style.display = modes.hidden ? 'none' : 'flex';
             shinyMode.textContent = currentBase()?.chroma === 1 ? '异色试炼' : '异色团体战';
@@ -6092,9 +6568,10 @@
         }
         function lock(flag) {
             read.disabled = select.disabled = allow.disabled = replayMode.disabled = shinyMode.disabled = flag;
-            variants.disabled = restore.disabled = apply.disabled = flag;
+            force.disabled = depth.disabled = variants.disabled = restore.disabled = apply.disabled = flag;
         }
         function clearRecommendation() {
+            resetForce();
             recommendation = elitePreview = refreshStats = null;
             result.hidden = variants.hidden = true;
             apply.hidden = !inline;
@@ -6110,10 +6587,16 @@
             clearRecommendation();
         });
         allow.addEventListener('change', clearRecommendation);
+        depth.addEventListener('change', () => {
+            try { localStorage.setItem('pokecatch-plugin.elite-depth', depth.value); } catch {}
+            clearRecommendation();
+        });
         const statsChanged = () => refreshStats?.();
         window.addEventListener('pc-battle-record', statsChanged);
         function loadPreview(preview) {
+            resetForce();
             recommendation = preview;
+            if (preview.data.depth) depth.value = String(preview.data.depth);
             useReplay = !!(preview.data.replay && currentBase()?.canReplay);
             if (!preview.data.replay) allow.checked = !preview.data.ownOnly;
             syncControls();
@@ -6126,7 +6609,7 @@
         select.style.cssText = 'max-width:100%;width:100%';
         output.style.cssText = 'font-size:13px;line-height:1.4;overflow-wrap:anywhere;margin:4px 0;max-height:6em;overflow:auto';
         loanBox.style.cssText = 'font-size:13px;line-height:1.45;overflow-wrap:anywhere';
-        body.append(output, variants, result, loanBox);
+        body.append(output, variants, force, result, loanBox);
         if (inline) {
             view.style.cssText = 'display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:flex-start;gap:0;flex:none;max-height:min(41vh,330px);max-height:min(41dvh,330px);overflow:auto;overscroll-behavior:contain;padding:5px 8px;min-width:0;background:#132427;color:#e6f5f1;font:13px/1.4 system-ui,sans-serif';
             body.style.cssText = 'min-height:0;flex:none';
@@ -6140,6 +6623,12 @@
             run.textContent = runLabel;
             view.append(buttons, controls, hint, body);
             inline.loadPreview = loadPreview;
+            inline.keepOriginal = (before, message) => {
+                confirmedTeam = before;
+                force.textContent = recommendation?.data.best.form ? '仍用换位队' : '仍用推荐队';
+                force.hidden = false;
+                inline.status(message);
+            };
             inline.remember = (prior, after, numbers) => {
                 if (sameTeam(prior, after)) return;
                 undo = {prior, after, numbers};
@@ -6170,6 +6659,7 @@
         function sameTeam(a, b) { return a.length === b.length && a.every((id, i) => id === b[i]); }
         restore.addEventListener('click', () => {
             if (active || checking || !undo || !inline || openElitePicker !== inline) return;
+            resetForce();
             if (undo.prior.some(friendUID) && (targetNow()?.replay || !allow.checked)) return;
             if (!sameTeam(lineup(inline.picker), undo.after)) {
                 output.textContent = '队伍已手动调整，已保留当前阵容。';
@@ -6185,16 +6675,14 @@
         });
         const compatible = (preview, open) => matches(preview, open) ||
             (open?.dual && preview.id === open.id && (preview.data.replay || preview.tier === 6) && !preview.data.megaRaid);
-        function equip(preview) {
+        function equip(preview, manually = false) {
             const current = openElitePicker;
             if (!currentLoans(preview)) {
                 output.textContent = '好友名单或资格已变化，请再点一键配队。';
                 return;
             }
             const shown = Number(current?.picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id);
-            if (((preview.tier === 6 || preview.data.megaRaid || preview.data.replay || (preview.data.local && !preview.data.daily)) &&
-                (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
-                (preview.data.daily && shown !== preview.id)) {
+            if (!fresh(preview) || (shown && shown !== (preview.data.daily ? preview.id : preview.data.foe))) {
                 output.textContent = '首领或进度已变化，请重新打开配队页。';
                 return;
             }
@@ -6203,8 +6691,29 @@
                 return;
             }
             try {
-                if (!inline) current.loadPreview(preview);
                 const before = lineup(current.picker);
+                const data = preview.data;
+                if (!inline) current.loadPreview(preview);
+                if (manually && (!confirmedTeam || !sameTeam(confirmedTeam, before))) {
+                    resetForce();
+                    output.textContent = '队伍已变更，保留当前队伍，请重新模拟。';
+                    return;
+                }
+                if (!manually && !data.daily && !sameTeam(before, data.best.uids)) {
+                    const changed = !sameTeam(before, data.planned ?? []);
+                    const weaker = data.previous && data.best.wins * data.previous.trials <= data.previous.wins * data.best.trials;
+                    if (changed || weaker) {
+                        const why = changed ? '当前阵容与模拟时不同' : '推荐队复测胜率未高于原队';
+                        output.textContent = why + '，已保留原队。';
+                        force.textContent = data.best.form ? '仍用换位队' : '仍用推荐队';
+                        confirmedTeam = before;
+                        force.hidden = false;
+                        if (!inline) current.keepOriginal(before, output.textContent);
+                        scrollView.scrollTop = output.scrollTop = 0;
+                        return;
+                    }
+                }
+                resetForce();
                 applyEliteTeam(current.picker, preview.data);
                 current.remember(before, preview.data.best.uids, preview.data.numbers);
                 output.textContent = '已按推荐顺序上阵 · ' + summary(preview.data);
@@ -6212,7 +6721,9 @@
                 scrollView.scrollTop = output.scrollTop = 0;
             } catch (error) { output.textContent = error.message; }
         }
-        apply.addEventListener('click', async () => {
+        apply.addEventListener('click', () => applySelection(false));
+        force.addEventListener('click', () => applySelection(true));
+        async function applySelection(manually) {
             if (active || checking) return;
             const checkedLoans = recommendation && !recommendation.data.ownOnly;
             if (checkedLoans) {
@@ -6225,15 +6736,16 @@
             }
             if (active || !view.isConnected || (inline && openElitePicker !== inline)) return;
             if (!fresh(recommendation)) {
+                resetForce();
                 const target = targetNow();
                 if (target) start(target, {autoEquip: true, refreshLoans: !checkedLoans});
                 else output.textContent = '推荐已过期，请重新模拟。';
                 return;
             }
-            useRecommendation();
-        });
-        function useRecommendation() {
-            if (inline || compatible(recommendation, openElitePicker)) return equip(recommendation);
+            useRecommendation(manually);
+        }
+        function useRecommendation(manually = false) {
+            if (inline || compatible(recommendation, openElitePicker)) return equip(recommendation, manually);
             const {id, tier} = recommendation;
             const stage = tier === 6 ? '[data-lz-chroma]' : '[data-lz-tier="' + tier + '"]' + (recommendation.data.replay ? '' : ':not([data-lz-chroma])');
             const trigger = recommendation.data.megaRaid
@@ -6247,10 +6759,11 @@
             const preview = recommendation;
             elitePreview = preview;
             trigger.click();
-            setTimeout(() => { if (preview === recommendation) equip(preview); }, 0);
+            setTimeout(() => { if (preview === recommendation) equip(preview, manually); }, 0);
         }
         function finish() {
             runningPreviews.delete(active);
+            clearTimeout(active.watchdog);
             active.controller.abort();
             active.worker?.terminate();
             if (active.url) URL.revokeObjectURL(active.url);
@@ -6282,6 +6795,7 @@
             const job = {controller: new AbortController(), feature: 'elite'};
             active = job;
             runningPreviews.add(job);
+            resetForce();
             recommendation = refreshStats = null;
             scrollView.scrollTop = 0;
             result.replaceChildren();
@@ -6303,7 +6817,7 @@
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
-                if (!cached) {
+                if (cached?.build !== build) {
                     const {signal} = job.controller;
                     const [bytes, names] = await Promise.all([
                         verifiedForecastBundle(build, native, output, signal), undergroundTeamNames(native.names, signal),
@@ -6329,7 +6843,7 @@
                     }
                     const engine = `function(${native.scope ?? 'a'},e,${native.timer},${native.interval},localStorage,document,location,Math){\n${undergroundEngineSource(bundle)};\n${tower};\nvoid ${zones};\n${weekly};\n}`;
                     const script = `${simulationName}\n${loanRoster}\nonmessage=async({data})=>{try{postMessage(await (${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
-                    cached = {script, names, bundle};
+                    cached = {script, names, bundle, build};
                 }
                 if (target && refreshLoans && !ownOnly) {
                     output.textContent = '正在读取好友借用名单…';
@@ -6342,33 +6856,57 @@
                 const friends = ownOnly ? null : loanSnapshot(save);
                 const now = undergroundNow();
                 const loanKey = eliteLoanKey(save, now, friends);
+                const selected = inline ? lineup(inline.picker) : undefined;
+                const level = +depth.value;
+                const inputs = target ? eliteInputs(save, now, loanKey) : null;
+                const cacheKey = target && !target.daily && JSON.stringify([target, level, ownOnly, selected ?? save.eventTeams?.['zone:' + target.id] ?? []]);
+                const hit = cacheKey && eliteResults.get(cacheKey);
+                if (hit && hit.inputs === inputs && fresh(hit)) {
+                    loadPreview(hit);
+                    elitePreview = hit;
+                    output.textContent = '复用最近模拟 · ' + summary(hit.data);
+                    finish();
+                    if (autoEquip) useRecommendation();
+                    return;
+                }
+                function monitor() {
+                    clearTimeout(job.watchdog);
+                    job.watchdog = setTimeout(() => {
+                        if (active === job) fail('模拟长时间没有进展，已停止。请回到前台并尝试快速模式。');
+                    }, 90000);
+                }
                 const receive = ({data}) => {
                     if (active !== job) return;
                     if (data.progress) {
-                        output.textContent = data.progress;
+                        monitor();
+                        if (output.textContent !== data.progress) output.textContent = data.progress;
                         return;
                     }
                     try {
                         if (ownOnly) { data.ownOnly = true; data.loans = null; }
                         show(data);
                         if (data.best && target) {
-                            recommendation = {id: target.id, tier: target.tier, region: target.region, loanKey, at: Date.now(), data, original: data};
+                            recommendation = {id: target.id, tier: target.tier, region: target.region, inputs, loanKey, at: Date.now(), data, original: data};
                             if (!currentLoans(recommendation)) {
                                 finish();
                                 if (!retried) return start(target, {autoEquip, retried: true});
                                 output.textContent = '好友名单连续变化，请重新模拟。';
                                 return;
                             }
-                            if (!data.daily) elitePreview = recommendation;
+                            if (!data.daily) {
+                                elitePreview = recommendation;
+                                eliteResults.delete(cacheKey);
+                                eliteResults.set(cacheKey, recommendation);
+                                if (eliteResults.size > 3) eliteResults.delete(eliteResults.keys().next().value);
+                            }
                             if (autoEquip) useRecommendation();
                         }
                     } catch (error) { output.textContent = error.message; }
                     finish();
                 };
-                const selected = inline ? [...inline.picker.querySelectorAll('#evt-team .slot.filled[data-uid]')]
-                    .map(node => node.dataset.uid) : undefined;
                 const weekly = LEGEND_MEGA_BUILDS.has(build) ? currentMegaRaid(now) : null;
-                const request = {raw, now, names: cached.names, target, selected, weekly, friends};
+                const request = {raw, now, names: cached.names, target, selected, weekly, friends, depth: level};
+                monitor();
                 const local = async () => {
                     if (active !== job || job.local) return;
                     job.local = cached.local = true;
@@ -6446,7 +6984,14 @@
 
     function mountUndergroundTeams(view, automation = {owner: null}) {
         const screen = () => document.querySelector('#screen-underground.active #ug-root');
-        const readSave = () => JSON.parse(localStorage.getItem(SAVE_KEY));
+        let snapshotRaw, snapshot;
+        function readSave(raw = localStorage.getItem(SAVE_KEY)) {
+            if (raw !== snapshotRaw) {
+                snapshot = JSON.parse(raw);
+                snapshotRaw = raw;
+            }
+            return snapshot;
+        }
         async function until(run, probe, timeout, message) {
             const end = Date.now() + timeout;
             while (running === run) {
@@ -6729,6 +7274,22 @@
             return false;
         }
 
+        function respectsQuota(rows, save) {
+            const from = uid => uid.split(':')[1];
+            const used = save.fl?.day === dayKey() && save.fl.used;
+            const seen = new Set(), borrowed = new Map();
+            for (const uid of Object.keys(used || {})) if (friendUID(uid))
+                borrowed.set(from(uid), (borrowed.get(from(uid)) || 0) + 1);
+            for (const row of rows) for (const mon of row.team) {
+                if (seen.has(mon.uid)) return false;
+                seen.add(mon.uid);
+                if (!friendUID(mon.uid)) continue;
+                const owner = from(mon.uid), count = (borrowed.get(owner) || 0) + 1;
+                if (count > 3) return false;
+                borrowed.set(owner, count);
+            }
+            return true;
+        }
         function checkDeparture(run, row) {
             const save = readSave();
             const under = save?.under;
@@ -6767,6 +7328,9 @@
             for (const [i, row] of plan.entries()) {
                 if (running !== run) return;
                 if (document.querySelector('#evt-pick.open')) throw Error('配队窗口已被占用。');
+                if (view.hidden || document.hidden || !view.getClientRects().length || automation.owner !== 'underground')
+                    throw Error('派遣页已关闭，请核对已提交的队伍。');
+                if (!respectsQuota(plan.slice(i), readSave())) throw Error('队员重复或剩余好友借用次数不足。');
                 const uids = row.team.map(mon => mon.uid);
                 const fromSelector = '[data-ug-from="' + row.bay + '"]';
                 const from = checkDeparture(run, row).querySelector(fromSelector);
@@ -6954,7 +7518,49 @@
             const {year, month, day} = parisDateParts(undergroundNow());
             return year + '-' + month + '-' + day;
         };
-        let savedPlan, lastRaw, lastDay, lastBuild, lastMinute, lastFriends;
+        let savedPlan, lastRaw, lastDay, lastBuild, lastMinute, lastFriends, lastViewKey;
+        const previews = new Map();
+        let assets;
+        const teamsOf = save => Array.from({length:4}, (_, i) => save.eventTeams?.['under:' + i]);
+        const slotsOf = save => save.under?.slots?.map(slot =>
+            [slot.bay, slot.theme, slot.start, slot.end, slot.recalled, slot.team || slot.mons?.map(mon => mon.uid)]);
+        function viewKey(save, day, build, minute) {
+            const u = save.under;
+            const roster = (save.fmt === 2 ? save.mz?.m : save.mons) || [];
+            return JSON.stringify([day, build, minute, trainerKey(save), friendRevision, u.day, u.sent, u.extra, u.next, u.used,
+                slotsOf(save), teamsOf(save), save.fl?.used, save.fl?.day, save.candy?.run?.mons?.map(mon => mon.src),
+                save.road, save.adv?.unlocked, save.adv?.badges,
+                roster.map(entry => Array.isArray(entry) ? [entry[0],entry[1],entry[2],entry[7]?.level,entry[7]?.id,entry[7]?.uid] :
+                    [entry.uid,entry.id,entry.level])]);
+        }
+        // Keep at most four validated results in memory. Only combat, availability,
+        // reward and exploration inputs matter, not every adventure tick or coin.
+        async function previewKey(save, identity, friends, held) {
+            const {adv, under, fl} = save;
+            const roster = (save.fmt === 2 ? save.mz?.m : save.mons) || [];
+            const values = [identity, held, friends, fl?.day, fl?.used, fl?.fp, save.fmt, save.mz?.r,
+                under?.day, under?.used, under?.n, under?.sent, under?.extra, under?.next, under?.best, slotsOf(save), teamsOf(save),
+                save.candy?.run?.mons?.map(mon => mon.src), save.travel, save.link, adv?.unlocked, adv?.badges, adv?.gifts,
+                save.wb?.live, !!save.seen?.[493], save.mega, save.team, save.road,
+                Object.entries(save.dex || {}).filter(([,d]) => d).map(([id,d]) => [id,!!(Array.isArray(d) ? d[3] : d.shiny)]),
+                roster.map(entry => Array.isArray(entry) ? [entry[0],entry[1],entry[2],entry[4],entry[7]] :
+                    [entry.uid,entry.id,entry.level,entry.reg,entry.home,entry.rank,entry.shiny,entry.sb,entry.statMult,
+                        entry.ban,entry.learn,entry.taste,entry.src,entry.underTeam,entry.nickname])];
+            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(values)));
+            return Array.from(new Uint8Array(digest)).join('.');
+        }
+        async function battleAssets(build, native, signal) {
+            if (assets?.build === build) return assets;
+            const [response, names] = await Promise.all([
+                fetch('/bundle/app.' + build + '.js', {signal, credentials:'omit'}), undergroundTeamNames(native.names, signal),
+            ]);
+            if (!response.ok) throw Error('无法读取游戏的公开战斗模块。');
+            const bytes = await response.arrayBuffer();
+            const digest = await crypto.subtle.digest('SHA-256', bytes);
+            const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+            if (hash !== native.hash) throw Error('战斗模块校验失败，请刷新游戏后再试。');
+            return assets = {build, names, bundle:new TextDecoder().decode(bytes)};
+        }
         function persistPlan() {
             try {
                 if (savedPlan) sessionStorage.setItem(cacheKey, JSON.stringify(savedPlan));
@@ -6972,7 +7578,7 @@
         toggleAll.addEventListener('click', () => selectBays(readyRows.map(row => row.bay)));
         resetPicks.addEventListener('click', () => selectBays(savedPlan.suggested));
 
-        function teamCard(row, simulate) {
+        function teamCard(row, simulate, available, save, otherRows, size, occupied) {
             const group = element('section', undefined, 'ug-card');
             group.dataset.bay = String(row.bay);
             const head = element('div', undefined, 'ug-head');
@@ -7008,16 +7614,37 @@
             metrics.append(element('span', row.from + ' → ' + row.mean.toFixed(1) + ' 层'), metric, time);
             const more = element('details');
             more.open = !!pits.querySelector('[data-bay="' + row.bay + '"] > details')?.open;
-            more.append(element('summary', '收益与队员详情'), element('p', members(row)));
+            more.append(element('summary', row.alternative ? '收益与队员详情 · 备选队对比' : '收益与队员详情'), element('p', members(row)));
             const guest = row.team.find(mon => mon.loan);
             if (guest) more.append(element('p', '借自 ' + guest.loan.source + ' · 今日可借 1 次 · 模拟时金币、碎片和道具 +' +
                 Math.round(guest.loan.bonus * 100) + '%（已计入）', 'egg-shiny'));
             more.append(...yieldDetails(row), element('p', depths(row)), element('p', '到 150 层 ' + row.reached150 + '/' + row.trials +
                 ' 次 · 到 200 层 ' + row.reached200 + '/' + row.trials + ' 次', 'muted'));
-            const sendOne = element('button', '只派这队');
+            const alt = row.alternative;
+            if (alt) {
+                const comparison = element('details', undefined, 'ug-compare');
+                comparison.open = !!pits.querySelector('[data-bay="' + row.bay + '"] .ug-compare')?.open;
+                const valid = alt.team.every(available) && !lockedElsewhere(save, {...row, team:alt.team}, size, occupied);
+                const conflict = !respectsQuota([alt, ...otherRows], save);
+                const delta = (value, digits = 0) => {
+                    const n = Number(value.toFixed(digits));
+                    return (n > 0 ? '+' : '') + n.toLocaleString('zh-CN');
+                };
+                const line = (label, item) => element('p', label + ' · ' + item.from + ' → ' + item.mean.toFixed(1) +
+                    ' 层 · ' + minutesText(item.duration) + ' · ' + whole(item.shardValue) + ' 碎片等值 · 时均 ' + whole(item.hourlyValue));
+                comparison.append(element('summary', '备选队对比 · 各验证 ' + alt.trials + ' 次'),
+                    element('p', members(alt)), line('推荐', row), line('备选', alt),
+                    element('p', '备选相差 ' + delta(alt.mean - row.mean, 1) + ' 层 · ' +
+                        delta((alt.duration - row.duration)/60000, 1) + ' 分钟 · ' +
+                        delta(alt.shardValue - row.shardValue, 1) + ' 碎片等值', 'muted'));
+                if (!valid || conflict) comparison.append(element('p', !valid ? '备选成员已不可用，仅供比较。' :
+                    '备选与其他坑共用成员或好友额度，仅供比较。', 'notice'));
+                more.append(comparison);
+            } else if (savedPlan.compared) more.append(element('p', '当前限制下没有其他经过复试的队伍。', 'muted'));
+            const sendOne = element('button', '只派本坑推荐队');
             sendOne.type = 'button';
             sendOne.dataset.sendOne = String(row.bay);
-            sendOne.setAttribute('aria-label', '派遣这队 · ' + describe(row));
+            sendOne.setAttribute('aria-label', '只派本坑推荐队 · ' + describe(row));
             sendOne.addEventListener('click', () => sendSaved([row]));
             if (!savedPlan.focus) more.append(sendOne);
             group.append(head, names, metrics, more);
@@ -7027,7 +7654,13 @@
         function dayPlan(available, attempts, occupied, size, fragment, changed) {
             if (!savedPlan.target || !attempts.remaining || changed) return;
             const remaining = attempts.remaining - readyRows.length;
-            const reserves = savedPlan.reserves.filter(team => team.every(available)).slice(0, remaining);
+            const reserves = [];
+            const save = readSave();
+            for (const team of savedPlan.reserves) {
+                if (reserves.length >= remaining) break;
+                if (team.every(available) && respectsQuota([...readyRows, ...reserves.map(team => ({team})), {team}], save))
+                    reserves.push(team);
+            }
             const slots = [...occupied.values()];
             const now = undergroundNow();
             const ends = slots.map(slot => slot.recalled == null && Number.isFinite(slot.end) ? slot.end : now);
@@ -7086,6 +7719,8 @@
                     // Only collecting the wave starts another preview. New loan offers
                     // wait until the player explicitly requests a fresh simulation.
                     if (previous.waiting && !save.under?.slots?.length) {
+                        previous.waiting = false;
+                        persistPlan();
                         const pool = new Map((previous.loans?.rows || []).filter(row => !row.reason).map(row => [row.uid, row]));
                         start({previousPool: pool});
                     }
@@ -7095,6 +7730,7 @@
 
         function refreshPlan(force = false) {
             if (!force && (view.hidden || document.hidden || !view.getClientRects().length)) return;
+            let updateButtons = true;
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 const day = dayKey();
@@ -7116,14 +7752,20 @@
                     return;
                 }
                 const minute = Math.floor(undergroundNow() / 60000);
-                if (!force && lastRaw === raw && lastDay === day && lastBuild === build && lastMinute === minute && lastFriends === friendRevision) return;
+                if (!force && lastRaw === raw && lastDay === day && lastBuild === build && lastMinute === minute && lastFriends === friendRevision) {
+                    updateButtons = false;
+                    return;
+                }
                 lastFriends = friendRevision;
                 lastMinute = minute;
                 lastRaw = raw;
                 lastDay = day;
                 lastBuild = build;
+                const save = readSave(raw);
+                const key = save?.under ? viewKey(save, day, build, minute) : '';
+                if (!force && key && key === lastViewKey) { updateButtons = false; return; }
+                lastViewKey = key;
                 readyRows = [];
-                const save = JSON.parse(raw);
                 if (savedPlan && (day !== savedPlan.day || savedPlan.build !== build ||
                     !save?.trainer || encounterSeed(save) !== savedPlan.owner)) {
                     savedPlan = null;
@@ -7223,6 +7865,7 @@
                     if ((meta?.level ?? entry[2]) === 100) roster.set(meta?.uid ?? entry[0], meta?.id ?? entry[1]);
                 }
                 const busy = new Set((save.candy?.run?.mons || []).map(mon => mon.src));
+                for (const slot of slots) for (const uid of slot.team ?? slot.mons?.map(mon => mon.uid) ?? []) busy.add(uid);
                 const fragment = document.createDocumentFragment();
                 trackReturns(slots, open, attempts);
                 const available = mon => !used?.[mon.uid] && !busy.has(mon.uid) &&
@@ -7268,7 +7911,8 @@
                 for (const row of readyRows) {
                     const cell = grid.children[row.bay];
                     const simulate = cell?.querySelector('[data-sim-bay]');
-                    if (simulate) cell.replaceWith(teamCard(row, simulate));
+                    if (simulate) cell.replaceWith(teamCard(row, simulate, available, save,
+                        readyRows.filter(other => other !== row), size, occupied));
                 }
                 renderGrid();
                 if (force || recommendations.textContent !== fragment.textContent) recommendations.replaceChildren(fragment);
@@ -7278,20 +7922,47 @@
                 board.replaceChildren();
                 recommendations.textContent = '暂时无法核对存档，请稍后再试。';
             } finally {
-                updateActions();
+                if (updateButtons) updateActions();
             }
         }
-        function remember(run, plan, numbers, data) {
-            const eligible = data?.results.filter(row => row.team);
-            const target = data && !run.identity.focus && {
+        function remember(run, data) {
+            const {focus, day, owner, build, locks} = run.identity;
+            const save = readSave();
+            if (!save?.under || gameBuild().build !== build || dayKey() !== day ||
+                encounterSeed(save) !== owner || locksChanged(save, locks))
+                throw Error('日期、存档、队员锁定或游戏版本已变化，请重新模拟。');
+            refreshPlan(true);
+            const before = savedPlan;
+            const kept = run.kept;
+            if (kept.length && (before !== run.previous || kept.some(row => !readyRows.includes(row))))
+                throw Error('保留的队伍已变化，未替换原方案。');
+            const plan = [...kept, ...data.plan];
+            const attempts = undergroundAttempts(save, undergroundNow(), build);
+            if (!attempts || plan.length > attempts.remaining || !respectsQuota(plan, save))
+                throw Error('队员、可用次数或好友额度已变化，未替换原方案。');
+            if (kept.length) {
+                const order = new Map(before.plan.map((row,i) => [row.bay, i]));
+                plan.sort((a,b) => (order.get(a.bay) ?? Infinity) - (order.get(b.bay) ?? Infinity));
+            }
+            const single = focus && !kept.length;
+            const eligible = kept.length ? plan : data.results.filter(row => row.team);
+            const target = !single && {
                 value: eligible.reduce((sum, row) => sum + row.shardValue, 0) / eligible.length,
                 duration: Math.max(...plan.map(row => row.duration)),
             };
-            const initial = plan.slice(0, 1).map(row => row.bay);
-            savedPlan = {...run.identity, plan, numbers, target, loans: data?.loans, reserves: data?.reserves || [],
-                resetAt: data?.resetAt, suggested: initial, picked: target ? null : initial};
+            const initial = plan.slice(0,1).map(row => row.bay);
+            const picked = kept.length ? before.picked.filter(bay => plan.some(row => row.bay === bay)) : single ? initial : null;
+            if (kept.length && !before.plan.some(row => row.bay === focus.bay)) picked.push(focus.bay);
+            savedPlan = {...run.identity, compared:true, focus:single ? focus : null,
+                approximate:!!run.identity.approximate || !!(kept.length && before.approximate), plan, numbers:data.numbers,
+                target, loans:data.loans, reserves:data.reserves || [], resetAt:data.resetAt, suggested:initial, picked};
             refreshPlan(true);
-            if (data) persistPlan();
+            if (!savedPlan || !plan.every(row => readyRows.includes(row))) {
+                savedPlan = before;
+                refreshPlan(true);
+                throw Error('主题或队员在模拟期间变化，未替换原方案。');
+            }
+            persistPlan();
         }
         try {
             savedPlan = JSON.parse(sessionStorage.getItem(cacheKey));
@@ -7338,27 +8009,19 @@
             return numbers;
         }
 
-        async function sendSaved(rows) {
-            if (running || !rows.length) return;
-            const current = savedPlan;
-            await ensureFriends();
-            if (running || !current || current !== savedPlan || view.hidden || document.hidden || !view.getClientRects().length) return;
-            refreshPlan(true);
-            if (!savedPlan || savedPlan !== current || rows.some(row => !readyRows.includes(row))) {
-                status.hidden = false;
-                status.textContent = '可派遣队伍已变化，请核对最新列表。';
-                return;
-            }
-            start({saved: {plan: rows, identity: current}});
+        function sendSaved(rows, wave = false) {
+            if (running || !rows.length || !savedPlan || rows.some(row => !readyRows.includes(row))) return;
+            start({saved: {plan: rows.slice(), identity:savedPlan, wave}});
         }
 
-        sendWave.addEventListener('click', () => sendSaved(pickedRows()));
+        sendWave.addEventListener('click', () => sendSaved(pickedRows(), true));
         button.addEventListener('click', () => start({refreshLoans: true}));
         async function start({saved, focus, previousPool, refreshLoans = false}) {
             clearTimeout(replanTimer);
             replanTimer = null;
             if (running) {
-                const message = running.sending ? '已停止后续派遣。已提交的队伍请在游戏内查看。' : '已停止模拟。';
+                const message = running.checking ? '已取消核对，没有提交派遣。' :
+                    running.sending ? '已停止后续派遣。已提交的队伍请在游戏内查看。' : '已停止模拟，保留仍可用的原方案。';
                 finish(running);
                 status.hidden = false;
                 status.textContent = message;
@@ -7381,29 +8044,40 @@
             if (saved) {
                 run.identity = saved.identity;
                 if (run.identity.focus) output.replaceChildren();
-                button.textContent = '停止后续派遣';
+                run.checking = true;
+                button.textContent = '取消核对';
                 status.hidden = false;
-                status.textContent = '正在核对模拟结果…';
+                const borrowed = saved.plan.some(row => row.team.some(mon => friendUID(mon.uid)));
+                status.textContent = borrowed ? '正在核对好友借用资格…' : '正在核对模拟结果…';
                 try {
+                    // Acquire the UI lock before the first await. A cancelled request
+                    // can finish refreshing friends but cannot send a single team.
+                    if (borrowed) await ensureFriends();
+                    if (running !== run) return;
+                    refreshPlan(true);
+                    const selected = pickedRows();
+                    const checked = !saved.wave || selected.length === saved.plan.length && selected.every((row,i) => row === saved.plan[i]);
+                    if (view.hidden || document.hidden || !view.getClientRects().length)
+                        throw Error('派遣页已关闭。');
+                    if (automation.owner !== 'underground' || savedPlan !== saved.identity || !checked ||
+                        saved.plan.some(row => !readyRows.includes(row)) || !respectsQuota(saved.plan, readSave()))
+                        throw Error('待派队伍或好友额度已变化，请核对最新列表。');
+                    run.checking = false;
+                    button.textContent = '停止后续派遣';
+                    status.textContent = '正在打开地下通道…';
                     await openExpeditions(run);
                     if (running !== run) return;
-                    await sendTeams(run, {plan: saved.plan, numbers: saved.identity.numbers || savedNumbers()}, status);
+                    await sendTeams(run, {plan:saved.plan, numbers:saved.identity.numbers || savedNumbers()}, status);
                 } catch (error) {
                     if (running === run) status.textContent = '已停止派遣。' + error.message;
                 } finally {
-                    if (running === run) {
-                        refreshPlan(true);
-                        finish(run);
-                    }
+                    if (running === run) finish(run);
                 }
                 return;
             }
-            savedPlan = null;
-            loanBox.replaceChildren();
-            persistPlan();
-            readyRows = [];
-            recommendations.replaceChildren();
             refreshPlan(true);
+            run.previous = savedPlan;
+            run.kept = focus ? readyRows.filter(row => row.bay !== focus.bay) : [];
             scroll.scrollTop = 0;
             toolbar.after(output);
             button.textContent = '停止模拟';
@@ -7431,35 +8105,32 @@
                 run.identity = {owner: encounterSeed(initial), day, build, focus, locks, priority: priority.value,
                     occupied: initial.under?.slots?.map(slot => slot.bay) || []};
                 const now = undergroundNow();
-                const {signal} = run.controller;
-                const [response, names] = await Promise.all([
-                    fetch(`/bundle/app.${build}.js`, {signal, credentials: 'omit'}), undergroundTeamNames(native.names, signal),
-                ]);
-                if (!response.ok) throw Error('无法读取游戏的公开战斗模块。');
-                const bytes = await response.arrayBuffer();
-                const digest = await crypto.subtle.digest('SHA-256', bytes);
-                const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-                if (hash !== native.hash) throw Error('战斗模块校验失败，请刷新游戏后再试。');
+                const held = run.kept.map(row => ({bay:row.bay, theme:row.theme,
+                    team:row.team.map(mon => ({uid:mon.uid, id:mon.id, since:mon.loan?.since}))}));
+                if (held.length && (savedPlan !== run.previous || !respectsQuota(run.kept, initial)))
+                    throw Error('其他坑的队伍或好友额度已变化，请重新核对。');
+                const signature = await previewKey(initial, run.identity, friends, held);
                 if (running !== run) return;
-                const bundle = new TextDecoder().decode(bytes);
-                startUndergroundPreview(run, native, bundle, {raw, now, friends, focus, names, locks, priority: run.identity.priority}, data => {
+                const cached = previews.get(signature);
+                let drawnAt = -Infinity;
+                const receive = data => {
                     if (running !== run) return;
                     if (data.type === 'retry') {
-                        savedPlan = null;
-                        readyRows = [];
-                        recommendations.replaceChildren();
-                        loanBox.replaceChildren();
-                        refreshPlan(true);
                         output.textContent = data.message;
                         return;
                     }
-                    if (data.type === 'loans') { showLoans(loanBox, data.info, true); return; }
+                    if (data.type === 'loans') {
+                        if (!savedPlan) showLoans(loanBox, data.info, true);
+                        return;
+                    }
                     if (data.type === 'partial') {
-                        remember(run, data.plan);
                         output.textContent = '正在给后续主题分配成员，模拟完成后可直接派遣。';
                         return;
                     }
                     if (data.type === 'progress') {
+                        const clock = performance.now();
+                        if (document.hidden || view.hidden || !view.getClientRects().length || clock - drawnAt < 85) return;
+                        drawnAt = clock;
                         const name = UNDERGROUND_THEME_NAMES[data.theme];
                         const teams = data.phase === '初筛'
                             ? ` · 初筛 ${data.tested}/${data.totalTeams} 队 · ${data.step} 层出发 × ${data.screenTrials} 次`
@@ -7472,7 +8143,21 @@
                     if (data.type === 'error') output.append(element('p', data.message, 'notice'));
                     else {
                         const {best, results, unknown, available} = data;
-                        remember(run, data.plan, data.numbers, data);
+                        try { remember(run, data); }
+                        catch (error) {
+                            output.textContent = error.message;
+                            finish(run);
+                            return;
+                        }
+                        if (previews.size >= 4 && !cached) previews.delete(previews.keys().next().value);
+                        previews.set(signature, {data, approximate:!!run.identity.approximate});
+                        const notes = [];
+                        if (cached) notes.push('条件未变，复用上次结果');
+                        if (run.kept.length) notes.push('只重算 ' + (focus.bay + 1) + ' 号坑，保留其他 ' + run.kept.length + ' 队和勾选');
+                        if (notes.length) {
+                            status.hidden = false;
+                            status.textContent = notes.join(' · ') + '。';
+                        }
                         if (focus) {
                             finish(run);
                             return;
@@ -7492,7 +8177,16 @@
                         if (unknown) output.append(element('p', `${unknown} 个空槽没有可确认的主题，未纳入本次模拟。`, 'muted'));
                     }
                     finish(run);
-                });
+                };
+                if (cached) {
+                    run.identity.approximate = cached.approximate;
+                    receive(cached.data);
+                    return;
+                }
+                const {bundle, names} = await battleAssets(build, native, run.controller.signal);
+                if (running !== run) return;
+                startUndergroundPreview(run, native, bundle, {raw, now, friends, focus, names, locks, held,
+                    priority:run.identity.priority}, receive);
             } catch (error) {
                 if (running !== run) return;
                 output.replaceChildren(element('p', error.message, 'notice'));
@@ -7773,7 +8467,7 @@
             lastRaw = raw;
             tastes.clear();
             underground = eventTeams = dex = shinyDex = null;
-            const save = JSON.parse(raw);
+            const save = pcSnapshot(raw);
             if (isObject(save?.dex) && (save.fmt == null || save.fmt === 2)) dex = save.dex;
             const locked = save?.adv?.unlocked < 66; // First Unova chapter
             underground = save?.under;
@@ -8446,7 +9140,7 @@
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (raw !== lastRaw) {
-                    snapshot = JSON.parse(raw);
+                    snapshot = pcSnapshot(raw);
                     lastRaw = raw;
                 }
                 return snapshot;
@@ -8518,38 +9212,54 @@
         (automation.queueHandlers ??= Object.create(null)).mega = {
             done: (config, save) => config.length && config.every(row => hasMegaStone(save, row.key, row.variant)),
             checkpoint: () => queue.map(task => ({key:task.stone.key, variant:task.variant, waitUntil:task.waitUntil})),
-            run(config, save, checkpoint) {
-                const {build} = gameBuild();
-                if (!MEGA_ROUTE_BUILDS.has(build) || !megaLeagueDone(save)) throw Error('请确认游戏版本并通关卡洛斯联盟。');
-                const stones = missingMegaStones(save);
-                const list = config.filter(row => !hasMegaStone(save, row.key, row.variant)).map(row => {
-                    const stone = stones.find(item => item.key === row.key && item.missing.includes(row.variant));
-                    if (!stone || !['spot', 'wild', 'boss'].includes(row.kind) ||
-                        (row.kind === 'boss' && row.key === 'lucarionite' && row.variant === 'g'))
-                        throw Error('无法确认超级石目标。');
-                    const route = megaStoneSources(stone, save, build).find(item => item.kind === row.kind);
-                    const entry = route?.chapters?.find(item => item[0] === row.chapter && item[1] === row.label);
-                    if (!entry || entry[0] > save.adv.unlocked) throw Error(stone.name + ' · 当前地点不可用。');
-                    const [chapter, label, areas, when] = entry;
-                    return {stone, variant:row.variant, chapter, label, areas, when, kind:route.kind, waitUntil:0};
-                });
-                if (!list.length) throw Error('刷石目标已变化。');
-                if (Array.isArray(checkpoint)) {
-                    // Preserve the current rotation and temporary waits without trusting stored routes.
-                    const order = new Map(checkpoint.map((task, i) => [task.key + ':' + task.variant, i]));
-                    const rank = task => order.get(task.stone.key + ':' + task.variant) ?? checkpoint.length;
-                    list.sort((a, b) => rank(a) - rank(b));
-                    for (const task of list) {
-                        const until = checkpoint[rank(task)]?.waitUntil;
-                        if (Number.isFinite(until) && until <= Date.now() + 60000) task.waitUntil = until;
-                    }
+            waiting: () => running() && !farm && queue.length > 0,
+            wait(config, save, checkpoint) {
+                const list = validateStoneTasks(config, save, checkpoint);
+                const now = Date.now();
+                const reasons = [];
+                for (const task of list) {
+                    const reason = taskWait(task, save, now);
+                    if (!reason) return '';
+                    reasons.push(task.stone.name + reason);
                 }
+                return reasons.join('、');
+            },
+            run(config, save, checkpoint) {
+                const list = validateStoneTasks(config, save, checkpoint);
                 prior = queue;
                 queue = list;
                 startQueue();
             },
             cancel: () => finish('已停止队列刷石，游戏仍停留在当前区域。'),
         };
+        function validateStoneTasks(config, save, checkpoint) {
+            const {build} = gameBuild();
+            if (!MEGA_ROUTE_BUILDS.has(build) || !megaLeagueDone(save)) throw Error('请确认游戏版本并通关卡洛斯联盟。');
+            const stones = missingMegaStones(save);
+            const list = config.filter(row => !hasMegaStone(save, row.key, row.variant)).map(row => {
+                const stone = stones.find(item => item.key === row.key && item.missing.includes(row.variant));
+                if (!stone || !['spot', 'wild', 'boss'].includes(row.kind) ||
+                    (row.kind === 'boss' && row.key === 'lucarionite' && row.variant === 'g'))
+                    throw Error('无法确认超级石目标。');
+                const route = megaStoneSources(stone, save, build).find(item => item.kind === row.kind);
+                const entry = route?.chapters?.find(item => item[0] === row.chapter && item[1] === row.label);
+                if (!entry || entry[0] > save.adv.unlocked) throw Error(stone.name + ' · 当前地点不可用。');
+                const [chapter, label, areas, when] = entry;
+                return {stone, variant:row.variant, chapter, label, areas, when, kind:route.kind, waitUntil:0};
+            });
+            if (!list.length) throw Error('刷石目标已变化。');
+            if (Array.isArray(checkpoint)) {
+                // Preserve the current rotation and temporary waits without trusting stored routes.
+                const order = new Map(checkpoint.map((task, i) => [task.key + ':' + task.variant, i]));
+                const rank = task => order.get(task.stone.key + ':' + task.variant) ?? checkpoint.length;
+                list.sort((a, b) => rank(a) - rank(b));
+                for (const task of list) {
+                    const until = checkpoint[rank(task)]?.waitUntil;
+                    if (Number.isFinite(until) && until <= Date.now() + 60000) task.waitUntil = until;
+                }
+            }
+            return list;
+        }
         function addToQueue(stone, route, [chapter, label, areas, when], variant) {
             if (prior) { status.textContent = '任务队列执行中，停止后可修改目标。'; return; }
             const idx = queue.findIndex(task => task.stone.key === stone.key && task.variant === variant);
@@ -8584,6 +9294,7 @@
             const ready = queue.findIndex(task => !taskWait(task, save, now));
             if (ready === -1) {
                 const waits = queue.map(task => `${task.stone.name}${taskWait(task, save, now)}`);
+                if (automation.taskQueue?.defer?.('mega', waits.join('、'))) return;
                 status.textContent = '队列等待中 · ' + waits.join('、');
                 resumeAt = now + 5000;
             } else {
@@ -8622,7 +9333,7 @@
         function tickFarm() {
             if (!running() || taskControl.paused || document.hidden) return;
             let save = read();
-            if (automation.taskQueue?.guard('mega', save) === false) return;
+            if (automation.taskQueue?.guard('mega', save) === false || automation.monitor?.protect('mega',save)) return;
             const now = Date.now();
             if (!MEGA_ROUTE_BUILDS.has(gameBuild().build) || !megaLeagueDone(save)) {
                 finish('已停止，无法确认游戏版本或卡洛斯联盟进度。');
@@ -8919,11 +9630,11 @@
         });
         document.addEventListener('visibilitychange', tickFarm);
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden && !view.hidden) updateMegaDetails();
+            if (!document.hidden && !view.hidden && !view.closest('.panel')?.hidden) updateMegaDetails();
         });
         setInterval(tickFarm, 500);
         setInterval(() => {
-            if (!document.hidden && !view.hidden) updateMegaDetails();
+            if (!document.hidden && !view.hidden && !view.closest('.panel')?.hidden) updateMegaDetails();
         }, 30000);
         return display;
     }
@@ -8968,7 +9679,7 @@
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (raw !== lastRaw) {
-                    save = JSON.parse(raw);
+                    save = pcSnapshot(raw);
                     lastRaw = raw;
                 }
             } catch { save = null; }
@@ -8995,7 +9706,7 @@
             return Boolean(onMap());
         }
         function stopFarm(message) {
-            taskControl.stop();
+            taskControl.stop(false, message);
             start.disabled = false;
             stop.disabled = true;
             status.textContent = message;
@@ -9018,6 +9729,7 @@
                 document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
             }
             const state = read();
+            if (automation.monitor?.protect('league',save)) return;
             const problem = missingRequirement(state);
             if (problem) {
                 stopFarm(problem);
@@ -9469,7 +10181,7 @@
             try {
                 const raw = getRaw();
                 if (raw !== lastRaw) {
-                    snapshot = JSON.parse(raw);
+                    snapshot = pcSnapshot(raw);
                     lastRaw = raw;
                 }
                 return snapshot;
@@ -9506,6 +10218,7 @@
         toolbar.append(schedule);
         (automation.queueHandlers ??= Object.create(null)).dex = {
             done: (config, save) => config.targets.length && config.targets.every(item => save.dex?.[item.id]),
+            waiting: () => !!farm && !pending && farm.slot === slots() && !farm.targets.some(item => item.current && !snapshot?.dex?.[item.id]),
             run(config, save) {
                 if (pending || !Object.hasOwn(DEX_REGIONS, config.region) || save.adv.capture?.on === false)
                     throw Error('请先完成图鉴读取并开启自动捕捉。');
@@ -9630,7 +10343,7 @@
         function tick() {
             if (!farm || taskControl.paused || document.hidden) return;
             const save = getSave();
-            if (automation.taskQueue?.guard('dex', save) === false || pending) return;
+            if (automation.taskQueue?.guard('dex', save) === false || pending || automation.monitor?.protect('dex',save)) return;
             const state = save?.adv;
             if (!state || state.zone || state.event || state.league || state.tower || state.capture?.on === false) {
                 stopFarm('已停止，请回到普通冒险并开启游戏的自动捕捉。');
@@ -9651,6 +10364,7 @@
             }
             const target = remaining.find(item => item.current);
             if (!target) {
+                if (automation.taskQueue?.defer?.('dex', '等待下个整点重查遭遇点', 3600000)) return;
                 status.textContent = '剩余目标暂时没有可用的遭遇点，等待下个整点重新核对。';
                 return;
             }
@@ -9905,7 +10619,7 @@
         function stop(message) {
             clearInterval(timer);
             timer = null;
-            taskControl.stop();
+            taskControl.stop(/^计划完成/.test(message), message);
             button.textContent = '按现有金币推荐倍率';
             report.textContent = message;
         }
@@ -9938,7 +10652,7 @@
                     if (auto.matches('.on,[aria-pressed="true"]')) return stop('请先关闭游戏自带的自动旋转。');
                     if (pending && Date.now() - pending > 30000) return stop('等待本转结算超时，已停止。');
                     if (pending && mult.disabled) return;
-                    const save = JSON.parse(localStorage.getItem(SAVE_KEY));
+                    const save = pcSnapshot();
                     if (gameBuild().build !== build || encounterSeed(save) !== input.seed) return stop('版本或账号变化，已停止。');
                     const bet = done < best.spins ? best.bet : 1;
                     const cost = bet * 2500;
@@ -9961,7 +10675,10 @@
                         return;
                     }
                     if (!matches(0) || paid !== spent) return stop('老虎机转数或支出变化，请重新计算。');
-                    if (budget < cost || save.money < budget - budget % 2500) return stop('金币不足以完成剩余计划，已停止，请重新计算。');
+                    if (automation.monitor?.protect('slotPlan',save)) return;
+                    const minimum = Math.max(input.reserve || 0, automation.monitor?.gold(save) || 0);
+                    if (save.money - cost < minimum) return stop('已到金币保留线，停止执行。');
+                    if (budget < cost || save.money - minimum < budget - budget % 2500) return stop('金币不足以完成剩余计划，已停止，请重新计算。');
                     if (!isVisible(mult) || !isVisible(spin)) return stop('老虎机忙，请等当前转动结束再试。');
                     for (let i = 0; i < SLOT_MULTIPLIERS.length && mult.textContent.trim() !== '×' + bet; i++) mult.click();
                     if (mult.textContent.trim() !== '×' + bet || Number(machine.querySelector('.cs-betv')?.textContent.replace(/\D/g, '')) !== cost)
@@ -9998,11 +10715,13 @@
             try {
                 const {build, problem} = gameBuild();
                 if (problem || !ENCOUNTER_FORECAST_BUILDS.has(build)) throw Error(problem || '老虎机规则尚未核对。');
-                const save = JSON.parse(localStorage.getItem(SAVE_KEY));
-                const money = Math.floor(save?.money);
-                if (!isCounter(money)) throw Error('无法读取当前金币。');
-                if (money < 2500) throw Error(`现有 ${fmt(money)} 金币，至少需要 2,500 金币才能转一次。`);
-                const input = {money, seed: encounterSeed(save), counts: save.casino?.n?.sq ?? {},
+                const save = pcSnapshot();
+                const wallet = Math.floor(save?.money);
+                const reserve = automation.monitor?.gold(save) || 0;
+                const money = Math.max(0,wallet-reserve);
+                if (!isCounter(wallet)) throw Error('无法读取当前金币。');
+                if (money < 2500) throw Error('可用 ' + fmt(money) + ' 金币' + (reserve ? '（保留 ' + fmt(reserve) + '）' : '') + '，至少需要 2,500 金币才能转一次。');
+                const input = {money, reserve, seed: encounterSeed(save), counts: save.casino?.n?.sq ?? {},
                     spent: Number(save.casino?.n?.spent ?? 0)};
                 if (!isCounter(input.spent)) throw Error('无法读取老虎机累计支出。');
                 const rules = {SLOT_STOPS, SLOT_LINES, SLOT_LINE_SETTINGS, SLOT_PAYOUTS, SLOT_MULTIPLIERS};
@@ -10046,7 +10765,8 @@
                     const best = data.rows[0];
                     output.replaceChildren(element('p', `推荐 ${best.lines} 条线 · ${plan(best)}`, 'egg-shiny'));
                     field(output, '预计获得　', fmt(best.coins) + ' 枚游戏币');
-                    field(output, '现有金币　', fmt(money) + ' · 剩余 ' + fmt(money % 2500));
+                    field(output, '现有金币　', fmt(wallet) + ' · 剩余 ' + fmt(reserve + money % 2500));
+                    if (reserve) field(output, '保留金币　', fmt(reserve) + ' · 可用 ' + fmt(money));
                     const more = element('details');
                     more.append(element('summary', '查看全部可用组合（按游戏币排序）'));
                     for (const row of data.rows) {
@@ -10273,7 +10993,7 @@
             clearTimeout(job?.timer);
             job?.worker?.terminate();
             if (job?.url) URL.revokeObjectURL(job.url);
-            taskControl.stop();
+            taskControl.stop(/^已捕获闪光/.test(message), message);
             job = null;
             select.disabled = read.disabled = false;
             run.textContent = '自动获取';
@@ -10349,7 +11069,7 @@
                 }
                 if (job !== task) return;
                 const raw = localStorage.getItem(SAVE_KEY);
-                const save = JSON.parse(raw);
+                const save = pcSnapshot(raw);
                 if (!save?.adv) throw Error('没有冒险存档。');
                 task.seed = encounterSeed(save);
                 task.initial = caught(save, target.id);
@@ -10387,7 +11107,7 @@
                 let raw, save, adv;
                 function checkState() {
                     raw = localStorage.getItem(SAVE_KEY);
-                    save = JSON.parse(raw);
+                    save = pcSnapshot(raw);
                     adv = save?.adv;
                     const version = gameBuild();
                     if (!adv || version.problem || version.build !== job.build || encounterSeed(save) !== job.seed)
@@ -10397,6 +11117,7 @@
                         throw Error('已停止，请回到普通冒险并开启自动捕捉。');
                 }
                 checkState();
+                if (automation.monitor?.protect('targetWild',save)) return;
                 // The game's regular autosave can lag several encounters behind live play.
                 if (Date.now() >= (job.syncAt || 0)) {
                     document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
@@ -11962,6 +12683,489 @@
         });
     }
 
+    // Only readers share this snapshot. Simulators that mutate data still receive their own copy.
+    let pcLastText, pcLastSnapshot;
+    function pcSnapshot(raw = localStorage.getItem(SAVE_KEY)) {
+        if (raw !== pcLastText) {
+            pcLastSnapshot = raw == null ? null : JSON.parse(raw);
+            pcLastText = raw;
+        }
+        return pcLastSnapshot;
+    }
+
+    function mountRunMonitor(panel, planView, incomeView, automation) {
+        const prefix = 'pokecatch-plugin.runs.v1.';
+        const carryKey = prefix + 'tab';
+        const settings = panel.querySelector('.plugin-settings');
+        const root = panel.getRootNode();
+        const names = {mega:'超级石', special:'特殊获取', roamer:'指定神兽', dex:'图鉴补全',
+            league:'刷联盟', targetWild:'定向路闪', slotPlan:'老虎机', queueWait:'队列等待'};
+        const fmt = n => n.toLocaleString('zh-CN');
+        const el = (tag, text, cls) => element(tag, text, cls);
+        const time = date => new Date(date).toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false});
+        const load = (storage, key) => { try { return JSON.parse(storage.getItem(key)); } catch { return null; } };
+        const read = () => { try { return pcSnapshot(); } catch { return null; } };
+        const defaults = () => ({gold:0, limits:{}, notify:true, desktop:false, idle:0, heal:false});
+        let prefs = defaults(), owner = '', live, carry, seenRaw, lastPulse = 0, lastSignature = '', stage = 0;
+        let messageTimer, resetAt = 0, issue = '';
+        const banner = el('div', undefined, 'pc-run-alert');
+        banner.setAttribute('role','status');
+        const bannerText = el('span');
+        const dismiss = () => { banner.hidden = true; clearTimeout(messageTimer); };
+        banner.append(bannerText, pcButton('×', dismiss));
+        banner.lastElementChild.setAttribute('aria-label','关闭挂机提醒');
+        dismiss();
+        root.append(banner);
+        const desktopAvailable = typeof window.Notification === 'function' && window.isSecureContext;
+        function notify(text, alert = false) {
+            if (!prefs.notify && !alert) return;
+            bannerText.textContent = text;
+            banner.hidden = false;
+            clearTimeout(messageTimer);
+            messageTimer = setTimeout(dismiss, 10000);
+            if (prefs.notify && prefs.desktop && desktopAvailable && window.Notification.permission === 'granted') {
+                try {
+                    const pop = new window.Notification('PokéCatch · 挂机提醒', {body:text, tag:'pc-run-status', silent:true});
+                    setTimeout(() => pop.close(), 15000);
+                } catch { /* The in-page message remains available. */ }
+            }
+        }
+        function readPrefs(id) {
+            const v = load(localStorage, prefix + 'prefs.' + id);
+            const p = defaults();
+            if (!v) return p;
+            for (const k of ['notify','desktop','heal']) if (typeof v[k] === 'boolean') p[k] = v[k];
+            if (isCounter(v.gold)) p.gold = v.gold;
+            if ([2,5,10,15].includes(v.idle)) p.idle = v.idle;
+            for (const [k,n] of Object.entries(v.limits || {}))
+                if (isCounter(n) && !Object.hasOwn(Object.prototype,k)) p.limits[k] = n;
+            return p;
+        }
+        function selectOwner(save) {
+            const next = trainerKey(save);
+            if (!next) return '';
+            if (owner !== next) {
+                owner = next;
+                prefs = readPrefs(owner);
+                dismiss();
+                issue = '';
+            }
+            return owner;
+        }
+        function history(id) {
+            const list = load(localStorage, prefix + 'history.' + id);
+            return Array.isArray(list) ? list.filter(row => row && typeof row.name === 'string' && Number.isFinite(row.at)).slice(0,60) : [];
+        }
+        function record(row, id = owner) {
+            if (!id) return;
+            try {
+                const rows = history(id);
+                rows.unshift({...row, at:Date.now()});
+                localStorage.setItem(prefix + 'history.' + id, JSON.stringify(rows.slice(0,60)));
+            } catch { issue = '本地空间不足，最近记录可能未保存。'; }
+            if (historyOpen()) renderHistory();
+        }
+
+        // Preferences apply to the current trainer only. Editing a rule never writes to the game.
+        const safeguard = el('div', undefined, 'pc-list pc-guards');
+        safeguard.append(el('strong','挂机保护'));
+        const threshold = pcSelect('无进展检测', [[0,'关闭'],[2,'2 分钟'],[5,'5 分钟'],[10,'10 分钟'],[15,'15 分钟']]);
+        const check = label => {
+            const box = el('input');
+            box.type = 'checkbox';
+            const line = el('label');
+            line.append(box, document.createTextNode(label));
+            safeguard.append(line);
+            return box;
+        };
+        const head = el('label', '前台无进展检测','pc-run-row');
+        head.append(threshold);
+        safeguard.append(head);
+        const heal = check('允许尝试恢复卡住的任务');
+        const alerts = check('任务完成或异常时在游戏内提醒');
+        const desktop = desktopAvailable ? check('同时发送桌面通知') : null;
+        const guardNote = el('p','只检查前台冒险。自动恢复会核对进度、关闭已识别的结算弹窗。仍无进展时，队列可尝试刷新，15 分钟内最多一次。','muted');
+        safeguard.append(guardNote);
+        const resources = el('div',undefined,'pc-list pc-guards');
+        const numeric = (title, initial) => {
+            const box = el('input');
+            box.type = 'number'; box.min = '0'; box.step = '1'; box.inputMode = 'numeric'; box.value = String(initial);
+            box.setAttribute('aria-label',title);
+            return box;
+        };
+        const gold = numeric('金币保留',0);
+        const goldRow = el('label','金币保留','pc-run-row');
+        goldRow.append(gold);
+        const choices = el('select');
+        choices.setAttribute('aria-label','选择保留道具');
+        const quantity = numeric('道具保留数量',1);
+        const addLine = el('div',undefined,'pc-run-row pc-add-rule');
+        const rules = el('div');
+        const wallet = el('p','','muted');
+        const feedback = el('p','','notice');
+        const amount = box => {
+            const n = box.valueAsNumber;
+            if (!isCounter(n)) throw Error('数量请填 0 或正整数。');
+            return n;
+        };
+        function savePrefs(update) {
+            try {
+                const save = read();
+                if (!owner || !save || trainerKey(save) !== owner || owner !== settings.dataset.trainer) {
+                    showPrefs();
+                    throw Error('训练家有变化，请核对后再设置。');
+                }
+                const next = readPrefs(owner);
+                update(next);
+                localStorage.setItem(prefix + 'prefs.' + owner, JSON.stringify(next));
+                prefs = next;
+                feedback.textContent = '已保存到当前训练家的本机设置。';
+                syncControls(save);
+                resetWatch();
+                if (live && automation.owner === live.id) protect(live.id, save);
+            } catch (e) {
+                if (owner) syncControls(read());
+                feedback.textContent = '保存失败 · ' + e.message;
+            }
+        }
+        const add = pcButton('保留', () => savePrefs(p => {
+            if (!choices.value || Object.hasOwn(Object.prototype,choices.value)) throw Error('请选择一种道具。');
+            p.limits[choices.value] = amount(quantity);
+        }));
+        addLine.append(choices,quantity,add);
+        gold.addEventListener('change', () => savePrefs(p => { p.gold = amount(gold); }));
+        threshold.onchange = () => savePrefs(p => { p.idle = Number(threshold.value); });
+        heal.onchange = () => savePrefs(p => { p.heal = heal.checked; });
+        alerts.onchange = () => savePrefs(p => { p.notify = alerts.checked; });
+        if (desktop) desktop.onchange = async () => {
+            const checked = desktop.checked;
+            if (checked) {
+                let yes = false;
+                try { yes = await window.Notification.requestPermission() === 'granted'; } catch {}
+                if (!yes) { desktop.checked = false; feedback.textContent = '浏览器未授权，仍使用游戏内提醒。'; return; }
+            }
+            savePrefs(p => { p.desktop = checked; });
+        };
+        const stock = (save,key) => Number(save?.items?.[key] || 0);
+        function syncControls(save) {
+            threshold.value = String(prefs.idle);
+            heal.checked = prefs.heal;
+            heal.disabled = !prefs.idle;
+            alerts.checked = prefs.notify;
+            if (desktop) { desktop.disabled = !prefs.notify; desktop.checked = prefs.desktop && prefs.notify; }
+            gold.value = String(prefs.gold);
+            wallet.textContent = '当前钱包 ' + fmt(save?.money || 0) + ' · 可用于老虎机 ' + fmt(Math.max(0,(save?.money || 0) - prefs.gold));
+            rules.replaceChildren();
+            for (const [key, floor] of Object.entries(prefs.limits)) {
+                const row = el('div',undefined,'pc-run-row');
+                const n = stock(save,key);
+                row.append(el('span',pcItem(key) + ' · 现有 ' + fmt(n) + ' / 保留 ' + fmt(floor), n <= floor ? 'notice' : ''),
+                    pcButton('移除', () => savePrefs(p => { delete p.limits[key]; }), 'pc-outline'));
+                rules.append(row);
+            }
+        }
+        function showPrefs() {
+            const save = read();
+            const id = selectOwner(save);
+            settings.dataset.trainer = id;
+            feedback.textContent = id ? '' : '请先进入游戏，等存档加载后再设置。';
+            safeguard.hidden = resources.hidden = !id;
+            if (!id) return;
+            prefs = readPrefs(id);
+            const keys = [...new Set([...Object.keys(save.items || {}),...Object.keys(prefs.limits),...UNDERGROUND_ITEM_NAMES.keys(),'belue-berry'])];
+            keys.sort((a,b) => +(stock(save,b)>0) - +(stock(save,a)>0) || String(pcItem(a)).localeCompare(String(pcItem(b)),'zh-CN'));
+            choices.replaceChildren(...keys.map(key => new Option(pcItem(key) + ' · ' + stock(save,key),key)));
+            syncControls(save);
+        }
+        resources.append(el('strong','资源保留'), goldRow, wallet, rules, addLine,
+            el('p','金币下限用于老虎机推荐和每转复核。当前背包中指定道具达到或低于保留数时，暂停插件的自动冒险和旋转。游戏自身仍可继续消耗。','muted'));
+        settings.append(safeguard, resources, feedback);
+        pcWhenVisible(settings, showPrefs);
+        window.addEventListener('storage', e => {
+            if (owner && (e.key === prefix + 'prefs.' + owner || e.key === null)) {
+                prefs = readPrefs(owner);
+                if (!settings.hidden && !panel.hidden) showPrefs();
+            }
+        });
+        function protectionReason(save = read()) {
+            if (!save || !selectOwner(save)) return '';
+            for (const [key, floor] of Object.entries(prefs.limits)) {
+                const n = stock(save,key);
+                if (!isCounter(n) || n <= floor) return pcItem(key) + '剩余 ' + n + '，已到保留线 ' + floor + '。请检查设置后继续。';
+            }
+            return '';
+        }
+        function protect(id,save = read()) {
+            const task = automation.jobs[id];
+            if (!task || task.paused || automation.owner !== id) return !!task?.paused;
+            if (live && trainerKey(save) && live.owner !== trainerKey(save)) {
+                task.toggle('训练家已变化，请停止任务。');
+                return true;
+            }
+            if (!Object.keys(prefs.limits).length) return false;
+            const reason = protectionReason(save);
+            if (reason) return task.toggle(reason);
+            return false;
+        }
+
+        // A task record is independent of the optional whole-session income counter.
+        const journal = el('details',undefined,'pc-list pc-journal');
+        const title = el('summary','挂机记录');
+        const recent = el('div');
+        const clear = pcButton('清空记录', () => {
+            const id = trainerKey(read());
+            if (!id || id !== journal.dataset.trainer) return renderHistory();
+            if (Date.now() > resetAt) {
+                resetAt = Date.now()+3500; clear.textContent = '确认清空';
+                setTimeout(() => { if (Date.now() > resetAt) clear.textContent = '清空记录'; },3600);
+                return;
+            }
+            try { localStorage.removeItem(prefix + 'history.' + id); issue = ''; }
+            catch { issue = '无法清除本机记录。'; }
+            resetAt = 0; clear.textContent = '清空记录'; renderHistory();
+        },'pc-outline');
+        const historyOpen = () => journal.open && !panel.hidden && !incomeView.hidden;
+        const showHistory = () => {
+            automation.openView(13);
+            journal.open = true;
+            renderHistory();
+            journal.scrollIntoView?.({block:'start'});
+        };
+        const openSettings = () => { automation.openView('settings'); settings.scrollTop = 0; };
+        const shortcuts = el('div',undefined,'toolbar');
+        shortcuts.append(pcButton('挂机记录',showHistory,'pc-outline'),pcButton('挂机设置',openSettings,'pc-outline'));
+        planView.append(shortcuts);
+        const actions = el('div',undefined,'toolbar');
+        actions.append(pcButton('挂机设置',openSettings,'pc-outline'),clear);
+        journal.append(title,actions, el('p','本机最近 60 条。用时不计手动暂停，道具按任务期间存档入库量计算，可能含手动操作。','muted'),recent);
+        incomeView.append(journal);
+        settings.append(pcButton('查看挂机记录',showHistory,'pc-outline'));
+        journal.addEventListener('toggle',()=>{if (journal.open) renderHistory();});
+        pcWhenVisible(incomeView,()=>{if (journal.open) renderHistory();});
+        function renderHistory() {
+            const id = trainerKey(read());
+            if (journal.dataset.trainer !== id) {
+                resetAt = 0; clear.textContent = '清空记录';
+                journal.dataset.trainer = id;
+            }
+            const rows = id ? history(id) : [];
+            clear.disabled = !rows.length;
+            if (id && live?.owner === id) rows.unshift({...live, at:live.at, ms:elapsed(live), result:live.since ? '进行中' : '已暂停'});
+            recent.replaceChildren();
+            if (issue) recent.append(el('p',issue,'notice'));
+            if (!rows.length) recent.append(el('p',id ? '完成或停止自动任务后，记录会保留在这里。' : '等待读取本机存档。','muted'));
+            for (const row of rows) {
+                const block = el('div',undefined,'pc-run-entry');
+                block.append(el('b',row.name),el('div',time(row.at) + ' · ' + (row.result || ''),'muted'));
+                if (Number.isFinite(row.ms)) block.append(el('div',pcDuration(row.ms) + ' · 重开 ' + row.restarts + ' 次 · 战斗 ' + row.battles + ' 场'));
+                const items = Object.entries(row.items || {}).filter(([,n]) => n > 0);
+                if (items.length) block.append(el('div',items.map(([k,n])=>pcItem(k) + ' ×' + n).join('、'),'egg-shiny'));
+                if (row.message && row.message !== row.result) block.append(el('div',row.message,'muted'));
+                recent.append(block);
+            }
+        }
+        function counters(save) {
+            const s = save.stats || {};
+            const items = {...s.itemIn};
+            ['普通晶洞','少见晶洞','稀有晶洞','传说晶洞','至尊晶洞'].forEach((key,i)=>{
+                if (s.geoIn?.[i]) items[key] = s.geoIn[i];
+            });
+            for (const variant of ['g','s']) {
+                for (const [key,count] of Object.entries(save.mega?.[variant] || {})) {
+                    if (!Array.isArray(count) || !MEGA_STONES[key]) continue;
+                    items[(variant === 's' ? '异色' : '普通') + MEGA_STONES[key] + '进化石'] = (+count[0] || 0) + (+count[1] || 0);
+                }
+            }
+            return {battles:+s.battles || 0,items};
+        }
+        function sample(run, save) {
+            if (!run?.since || trainerKey(save) !== run.owner) return;
+            const next = counters(save), prev = run.prev;
+            run.prev = next;
+            if (!prev) return;
+            run.battles += Math.max(0,next.battles - prev.battles);
+            for (const [k,n] of Object.entries(next.items)) {
+                const gain = n - (+prev.items[k] || 0);
+                if (Number.isFinite(gain) && gain > 0) run.items[k] = (run.items[k] || 0) + gain;
+            }
+        }
+        const elapsed = r => r.ms + (r.since ? Math.max(0,Date.now()-r.since) : 0);
+        function endRecord(run,result,message) {
+            if (!run) return;
+            sample(run,read());
+            record({name:run.name, result, message, ms:elapsed(run), battles:run.battles,
+                restarts:run.restarts, items:run.items},run.owner);
+        }
+        function resetWatch() {
+            lastSignature = '';
+            lastPulse = Date.now();
+            stage = 0;
+        }
+        function begin(id) {
+            const save = read(), who = selectOwner(save);
+            if (!who) return;
+            const job = automation.jobs[id]?.read();
+            const label = automation.taskQueue?.currentLabel || '';
+            const name = (names[id] || id) + ' · ' + (label || job?.queue?.join('、') || job?.target || job?.title || '开始');
+            const now = Date.now();
+            if (carry && carry.owner === who && carry.id === id && carry.label === label && label) {
+                live = carry;
+                sample(live,save);
+            } else {
+                finishCarry('已切换','刷新后按存档继续下一个目标。');
+                live = {id,owner:who,label,name:name.slice(0,300),at:now,since:now,ms:0,restarts:0,battles:0,items:{},prev:counters(save)};
+            }
+            carry = null; seenRaw = save;
+            resetWatch();
+            if (historyOpen()) renderHistory();
+        }
+        function finishCarry(result,message) {
+            const old = carry;
+            carry = null;
+            if (old) endRecord(old,result,message);
+        }
+        function end(id,success,message) {
+            if (!live || live.id !== id) return;
+            const run = live;
+            live = null; seenRaw = null;
+            const deferred = automation.taskQueue?.deferring;
+            const manual = /手动停止|^已停止[。队后，]|^已停止自动|^已停止补图鉴|^停止/.test(message || '') && !/无法|变化|异常|失败|请|未|超时/.test(message || '');
+            const result = deferred ? '已顺延' : success ? '已完成' : manual ? '已停止' : '已中断';
+            endRecord(run,result,deferred ? '' : message);
+            if (!run.label && !deferred && (success || !manual) && run.owner === trainerKey(read()))
+                notify(run.name.slice(0,52) + ' · ' + (success ? result : message || result));
+        }
+        function paused(id,yes,reason) {
+            if (!live || live.id !== id) return;
+            if (yes) {
+                sample(live,read());
+                live.ms = elapsed(live); live.since = 0;
+                if (reason) {
+                    record({name:live.name,result:'保护暂停',message:reason},live.owner);
+                    notify('已暂停 · ' + reason,true);
+                }
+            } else {
+                const save = read();
+                if (trainerKey(save) === live.owner) live.prev = counters(save);
+                live.since = Date.now();
+            }
+            resetWatch();
+            if (historyOpen()) renderHistory();
+        }
+        automation.queueEvent = (kind, {label,message} = {}) => {
+            try {
+                if (!['skip','complete','stop','error','defer'].includes(kind)) return;
+                const result = ({skip:'已跳过',complete:'全部完成',stop:'已停止',error:'已中断',defer:'等待条件'})[kind];
+                const text = message || '任务队列' + result;
+                if (kind !== 'defer') finishCarry(result,text);
+                const previous = owner;
+                const who = selectOwner(read());
+                if (who && (!previous || previous === who)) record({name:label ? '任务队列 · ' + label : '任务队列',result,message:text}, who);
+                if (kind === 'complete' || kind === 'error') notify(text);
+            } catch { /* Never block the queue on a log or notification failure. */ }
+        };
+        document.addEventListener('click', e => {
+            if (!live?.since || automation.owner !== live.id) return;
+            if (e.target?.closest?.('button[data-restart]:not(:disabled)')) live.restarts++;
+        },true);
+        window.addEventListener('pagehide', event => {
+            if (event.persisted) return;
+            try {
+                if (live && live.since && live.label && automation.taskQueue?.canReload()) {
+                    sample(live,read());
+                    sessionStorage.setItem(carryKey, JSON.stringify(live));
+                } else if (carry && automation.taskQueue?.restoring) sessionStorage.setItem(carryKey,JSON.stringify(carry));
+                else if (live) endRecord(live,'已离开','页面已关闭或刷新。');
+            } catch { /* Optional history is independent of queue recovery. */ }
+        });
+        function recoverJournal() {
+            try {
+                const old = load(sessionStorage,carryKey);
+                sessionStorage.removeItem(carryKey);
+                if (!old?.owner || !old.since || !old.items || !old.prev || !Number.isFinite(old.ms)) return;
+                if (automation.taskQueue?.restoring) carry = old;
+                else endRecord(old,'已中断','未恢复上次的队列。');
+            } catch {}
+        }
+
+        function inspectSlowTask(run,save) {
+            const adv = save.adv;
+            if (!prefs.idle || !adv || !run.since || run.id === 'slotPlan' ||
+                document.hidden || automation.taskQueue?.waitingForConditions || runningPreviews.size ||
+                adv.paused || adv.league || adv.zone || adv.tower || adv.event ||
+                document.querySelector('.title-fx,.cu-veil,body.launching,body.titled,#screen-trade.active,#enemy-slot .enemy.in-ball') ||
+                !document.querySelector(run.id === 'league' ? '#screen-map.active' : '#screen-adventure.active')) {
+                resetWatch(); return;
+            }
+            const battle = adv.battle;
+            const signature = JSON.stringify([adv.chapter,adv.node,save.stats?.battles,save.stats?.caught,save.wildN,
+                battle?.turn,battle?.enemies?.map(m=>[m?.uid,m?.hp]),run.restarts]);
+            const now = Date.now();
+            if (signature !== lastSignature || lastPulse > now) {
+                lastSignature = signature; lastPulse = now; stage = 0;
+                return;
+            }
+            if (stage >= 2 || now - lastPulse < (stage ? 20000 : prefs.idle * 60000)) return;
+            const modal = document.querySelector('#modal-root.open');
+            const info = '已连续 ' + prefs.idle + ' 分钟没有战斗或章节进展';
+            const warn = text => {
+                stage = 2;
+                record({name:run.name,result:'无进展', message:text},run.owner);
+                notify(text,true);
+            };
+            if (!prefs.heal) return warn(info + '，请检查游戏界面。');
+            const recap = modal?.querySelector(':scope > .modal.oc-modal > .modal-actions.solo > button.gold:only-child');
+            const card = modal?.querySelector(':scope > .modal.dexcard-modal:not(.pl-modal)');
+            const caught = card?.querySelector('.dc-hero.caught') && !card.querySelector('.dc-x,.dc-nav') &&
+                card.querySelector('.modal-actions.solo > button.gold:only-child');
+            const confirm = recap || (caught && /^(继续|繼續|Continuer|Continue)$/i.test(caught.textContent.trim()) ? caught : null);
+            if (modal && !isVisible(confirm)) return warn(info + '，有弹窗需要手动处理。');
+            if (!stage) {
+                stage = 1;
+                lastPulse = now;
+                if (modal) confirm.click();
+                else if (!adv.pending && !battle?.enemies?.some(m=>m?.shiny)) {
+                    document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
+                }
+                return;
+            }
+            if (modal || adv.pending || battle?.enemies?.some(m=>m?.shiny) || !automation.taskQueue?.canReload())
+                return warn(info + '，当前状态需要手动检查。');
+            const cooldownKey = prefix + 'heal.' + run.owner;
+            const last = Number(load(sessionStorage,cooldownKey)) || 0;
+            if (now - last < 15 * 60000) return warn('恢复后仍无进展，已限制重复刷新，请检查游戏。');
+            try { sessionStorage.setItem(cooldownKey, String(now)); }
+            catch { return warn('无法保存恢复状态，请手动检查游戏。'); }
+            stage = 2;
+            if (automation.refreshQueue?.()) record({name:run.name,result:'自动恢复',message:info + '，已尝试刷新并续跑。'},run.owner);
+            else warn(info + '，当前不适合刷新，请手动检查。');
+        }
+        function tick() {
+            if (!live?.since || document.hidden || automation.owner !== live.id) return;
+            const save = read();
+            if (!save || trainerKey(save) !== live.owner) { resetWatch(); return; }
+            if (protect(live.id,save)) return;
+            if (save !== seenRaw) {
+                sample(live,save);
+                seenRaw = save;
+            }
+            if (historyOpen()) renderHistory();
+            inspectSlowTask(live,save);
+        }
+        automation.monitor = {
+            begin(id) { try { begin(id); } catch {} },
+            end(id,success,message) { try { end(id,success,message); } catch {} },
+            pause(id,yes,reason) { try { paused(id,yes,reason); } catch {} },
+            protect, protectionReason,
+            gold(save) { return selectOwner(save) ? prefs.gold : 0; },
+        };
+        queueMicrotask(recoverJournal);
+        document.addEventListener('visibilitychange', resetWatch);
+        setInterval(tick,5000);
+    }
+
+
+
     // Utility views share the current user's local save and never write to it.
     function pcSave() {
         const raw = localStorage.getItem(SAVE_KEY);
@@ -12142,7 +13346,7 @@
                 const latest = localStorage.getItem(SAVE_KEY);
                 if (latest === raw) return;
                 if (latest == null) throw Error('本机存档暂不可读，已暂停。');
-                const save = JSON.parse(latest);
+                const save = pcSnapshot(latest);
                 if (trainerKey(save) !== state.owner) {
                     state = null;
                     try {sessionStorage.removeItem(id);} catch {}
@@ -12991,7 +14195,7 @@
         function update(force = false) {
             if (document.hidden && !(supportsDesktop && prefs.desktop && prefs.enabled && window.Notification.permission === 'granted')) return;
             const open = visible();
-            if (!force && !open && !prefs.enabled && panel?.hidden) return;
+            if (!force && !open && !prefs.enabled && (panel?.hidden || panel?.querySelector('.plugin-menu')?.hidden)) return;
             let now = Date.now();
             if (!force && now >= lastCheck && now - lastCheck < (open ? 15000 : 45000)) return;
             try {
@@ -13001,7 +14205,7 @@
                 if (problem || !raw) throw Error(problem || '未找到游戏存档，请先进入游戏。');
                 const changed = raw !== lastRaw;
                 if (changed) {
-                    data = JSON.parse(raw);
+                    data = pcSnapshot(raw);
                     lastRaw = raw;
                 }
                 if (!data?.adv || !Number.isSafeInteger(data.adv.unlocked)) throw Error('等待本地冒险存档。');
@@ -13087,8 +14291,8 @@
             ['计划与记录', [[10, '任务队列', 'plan'], [11, '每日待办与提醒', 'time'], [12, '闪光图鉴助手', 'star'],
                 [13, '挂机收益统计', 'growth'], [14, '阵容收藏', 'heart']]],
         ];
-        const taskIndex = {elite: 8, trade: 9, roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
-        const shorts = {elite:'配队', trade:'交换', roamer:'神兽', underground:'通道', special:'特殊获取',
+        const taskIndex = {queueWait:10, elite: 8, trade: 9, roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
+        const shorts = {queueWait:'候补', elite:'配队', trade:'交换', roamer:'神兽', underground:'通道', special:'特殊获取',
             mega:'超级石', league:'刷联盟', dex:'图鉴', slotPlan:'老虎机', targetWild:'路闪'};
         const pinKey = 'pokecatch-plugin.favorites.v1';
         let pins = [2, 8, 4], editing = false, expanded = false;
@@ -13272,7 +14476,7 @@
             try {
                 const raw = localStorage.getItem(SAVE_KEY);
                 if (lastRaw !== raw) {
-                    const under = JSON.parse(raw)?.under;
+                    const under = pcSnapshot(raw)?.under;
                     slots = under && Array.isArray(under.slots ?? []) ? (under.slots ?? []).filter(Boolean) : null;
                     idle = slots && Math.max(0, 1 + Math.min(3, isCounter(under.extra) ? under.extra : 0) - slots.length);
                     lastRaw = raw;
@@ -13308,7 +14512,7 @@
                 const preview = runningPreviews.values().next().value;
                 const pair = job?.progress;
                 const suffix = job?.paused ? '已暂停' : owner === 'underground' ? '派遣中' :
-                    pair?.[1] > 0 ? pair[0] + '/' + pair[1] : '运行中';
+                    owner === 'queueWait' ? '等条件' : pair?.[1] > 0 ? pair[0] + '/' + pair[1] : '运行中';
                 const text = owner ? (shorts[owner] || '任务') + ' · ' + suffix :
                     preview ? (shorts[preview.feature] || '插件') + ' · 模拟中' : automation.reminder || 'pokecatch插件';
                 automation.launch?.(text, owner ? (job?.paused ? 'paused' : 'running') : preview ? 'working' : '');
@@ -13322,7 +14526,7 @@
             quick.hidden = editing || !!owner;
             writeText(qCount, states[10]);
             writeText(qAlert, automation.reminder || '');
-            if (q?.running && !editing) writeText(state, (job?.paused ? '已暂停' : '运行中') + ' · 队列剩 ' + q.count + ' 项');
+            if (q?.running && !editing) writeText(state, (job?.paused ? '已暂停' : q.waiting ? '等条件' : '运行中') + ' · 队列剩 ' + q.count + ' 项');
             if (editing) return;
             try {
                 const last = localStorage.getItem('pokecatch-plugin.last-battle');
@@ -13383,7 +14587,11 @@
             update();
         };
         document.addEventListener('visibilitychange', update);
-        setInterval(update, 1200);
+        setInterval(() => {
+            if (panel.hidden && !automation.owner && !runningPreviews.size && !automation.reminder &&
+                panel.getRootNode().querySelector('.launcher')?.textContent === 'pokecatch插件') return;
+            update();
+        }, 1200);
         return choices;
     }
 
@@ -13513,7 +14721,7 @@
             .ug-toolbar + .output:not(:empty) { margin:6px 0; color:var(--dim); font-size:13px; }
             .feature:not(.underground) > details { padding:5px 10px; background:var(--card); border-radius:9px; }
             .feature:not(.underground) > details > summary { padding:5px 0; }
-            .plugin-settings .hourly-refresh { margin-bottom:0; }
+            .plugin-settings .hourly-refresh { margin-bottom:8px; }
             .ug-toolbar { flex-wrap:nowrap; gap:8px; margin:10px 0; }
             .ug-modes { order:-1; flex:1; border-radius:9px; padding:3px; background:#0e1b1d; gap:0; }
             .ug-modes button { min-height:31px; }
@@ -13606,6 +14814,24 @@
             .pc-gains > :nth-child(3n), .pc-gains > :nth-child(-n+3) {color:var(--dim)}
             .pc-gains b {color:var(--mint)}
             .pc-gains > :nth-last-child(-n+3) {border-bottom:none}
+            .pc-guards label { display:flex; align-items:center; min-height:38px; gap:8px; }
+            .pc-guards input[type=checkbox] { width:17px; height:17px; margin:0; flex:none; }
+            .pc-guards p { margin:5px 0; }
+            .pc-run-row { display:flex; justify-content:space-between; align-items:center; gap:6px; margin:7px 0; }
+            .pc-run-row input[type=number] { width:48%; min-height:36px; font:inherit; border:1px solid #476b66;
+                background:#102427; color:#effff9; border-radius:8px; padding:4px 7px; }
+            .pc-add-rule select { flex:1; padding-inline:5px; }
+            .pc-add-rule input[type=number] { width:22%; }
+            .pc-run-row button { flex:none; }
+            .pc-run-entry { padding:10px 0; border-top:1px solid var(--line); font-size:13px; line-height:1.6; }
+            .pc-run-entry > div { margin-top:2px; }
+            .pc-journal > summary { font-weight:650; cursor:pointer; padding:6px 0; }
+            .pc-journal { margin-top:0; }
+            .pc-run-alert { position:fixed; left:50%; transform:translateX(-50%); top:max(10px,env(safe-area-inset-top));
+                display:flex; align-items:center; gap:8px; padding:7px 7px 7px 13px; width:max-content; box-sizing:border-box;
+                max-width:calc(100vw - 20px); border:1px solid #69baa8; border-radius:12px; color:#eafff8; background:#173333;
+                box-shadow:0 8px 30px #0007; pointer-events:none; font:14px/1.5 system-ui,sans-serif; z-index:6; overflow-wrap:anywhere; }
+            .pc-run-alert button { flex:none; color:#92ecc6; background:transparent; border:none; pointer-events:auto; font-size:18px; }
             .feature > .trade-input { margin-bottom:9px; }
         `);
         const panel = element('section', undefined, 'panel');
@@ -13665,6 +14891,7 @@
 
         mountLauncher(host, panel, launcher, automation);
         mountTaskQueue(planView, automation);
+        mountRunMonitor(panel, planView, incomeView, automation);
         mountUpdateReentry(panel, automation);
         mountDailyPlanner(dailyView, automation, automation.openView);
         mountShinyHelper(shinyView, automation.openView);
