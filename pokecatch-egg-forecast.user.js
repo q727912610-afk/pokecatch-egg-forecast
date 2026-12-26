@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.76
+// @version      1.3.77
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.77', '精英配队在胜率旁显示挑战模式、首领血量和速度，可展开查看攻防。修正首领催眠和冰冻冷却、持续伤害、天气、反击及蓄力招式，纠正借用宝可梦的闪光加成和同一好友每日 3 只限制。胜率只统计击败首领，不包含捕获。'],
         ['1.3.76', '修复精英挑战、异色试炼、异色团体战和传说超级团体战在本机估算时需要点两次一键配队的问题。现在点一次就按推荐顺序上阵并核对队员。支持精英第 5 阶重打，换队后保留仅闪光筛选。模拟配队和推荐队伍仍只预览，不会自动开战。'],
         ['1.3.75', '修复浏览器限制计算线程时的老虎机倍率推荐、图鉴补全、定向路闪和精英配队。精英及团体战本机估算需确认后上阵，定向路闪会随图鉴加权变化重算。预测期间暂停定时刷新及自动确认更新。'],
         ['1.3.74', '修复 Chrome 和 Edge 限制计算线程时无法预测世界交换的问题，支持本机计算挂牌、心愿单、手续费、成交及退回时间。改进地下通道本地模拟的出招、命中、异常状态、守卫、换人顺序与好友异色加成。模拟结果仍需手动确认派遣。'],
@@ -2422,9 +2423,12 @@
         const used = save.fl?.day === today && save.fl.used;
         const sent = save.under?.day === today && save.under.used;
         const away = new Set((save.under?.slots || []).flatMap(s => s?.team || s?.mons?.map(m => m.uid) || []));
+        // A removed offer can still consume one of that friend's three daily slots.
+        const usedIds = Object.keys(used || {});
         const offers = cards?.map(c => {
             const uid = 'f:' + c.from + ':' + c.u;
-            return [c, !!(used?.[uid] || sent?.[uid] || away.has(uid)), save.fl?.fp?.[c.from]];
+            const count = usedIds.filter(key => key.startsWith('f:' + c.from + ':')).length;
+            return [c, count, !!(used?.[uid] || sent?.[uid] || away.has(uid)), save.fl?.fp?.[c.from]];
         });
         return JSON.stringify([trainerKey(save), today, save.adv?.unlocked, save.adv?.badges, offers]);
     }
@@ -2523,10 +2527,12 @@
     }
 
     function sameLoan(save, info, day) {
-        if (!info || (save.fl?.day === day && save.fl.used?.[info.uid])) return false;
+        const used = save.fl?.day === day && save.fl.used;
+        if (!info || used?.[info.uid]) return false;
         const card = loanSnapshot(save)?.find(c => 'f:' + c.from + ':' + c.u === info.uid);
         if (!card || card.since !== info.since || (save.under?.day === day && save.under.used?.[info.uid]) ||
             save.under?.slots?.some(slot => slot.team?.includes(info.uid) || slot.mons?.some(m => m.uid === info.uid))) return false;
+        if (Object.keys(used || {}).filter(key => key.startsWith('f:' + card.from + ':')).length >= 3) return false;
         return card.id === info.id && card.level === info.level && card.shiny === info.shiny &&
             (card.rank || 0) === info.rank && card.sb === info.sb && loanTasteKey(card.taste) === loanTasteKey(JSON.parse(info.taste ?? 'null'));
     }
@@ -2549,7 +2555,8 @@
             underground ? '每队最多借 1 只。出发即用掉当天资格。友谊加成只计金币、碎片和道具，晶洞不加成。' :
             '每队最多借 1 只 100 级闪光。友谊掉落加成仅适用于地下通道。', 'muted'));
         for (const row of rows) details.append(element('p', row.name + ' · ' + row.source + ' · ' +
-            (row.reason || '今日可借 1 次') + ' · 地下通道 +' + Math.round(100 * row.bonus) + '%', row.reason ? 'muted' : ''));
+            (row.reason || '今日可借 1 次 · 该好友今日剩余 ' + row.remaining + '/3') +
+            ' · 地下通道 +' + Math.round(100 * row.bonus) + '%', row.reason ? 'muted' : ''));
         container.append(details);
     }
 
@@ -2564,12 +2571,15 @@
         const today = ug.dayKey(now);
         const party = new Set((save.under?.slots || []).flatMap(s => s.team || s.mons?.map(m => m.uid) || []));
         const used = save.fl?.day === today ? save.fl.used : null;
+        const usedIds = Object.keys(used || {});
         const place = under ? 'sinnoh' : zone.region;
         const here = !place || game.regionDone(place);
         for (const card of cards) {
             const {id, from, u, name: source, since} = card;
             const uid = 'f:' + from + ':' + u;
             if (byUid.has(uid) || !game.DEX[id] || game.isLegend(id)) continue;
+            // FriendLend checks the entire day's used list, including cards no longer on offer.
+            const remaining = Math.max(0, 3 - usedIds.filter(key => key.startsWith('f:' + from + ':')).length);
             const base = forms.isMega(id) ? forms.baseOf(id) : id;
             const region = game.regionOfDex(base);
             const points = save.fl?.fp?.[from];
@@ -2578,17 +2588,18 @@
             const level = config.FRIENDS.LEVELS.filter(v => total >= v).length;
             const bonus = config.FRIENDS.LOOT[level - 1] || 0;
             const mon = {id, uid, level: Math.max(1, Math.min(config.MAX_LEVEL, card.level | 0)), xp: 0,
-                shiny: !!card.shiny, lent: {from, name: source, u}, friendBonus: bonus};
+                shiny: !!card.shiny, lent: {from, name: source, u, remaining}, friendBonus: bonus};
             if (zone?.daily && level) mon.statMult = config.FRIENDS.BONUS?.[level - 1] || 1;
             if (mon.shiny && card.sb >= 0) mon.sb = Math.min(card.sb | 0, Math.round(config.SHINY_DEX.MAX * 100));
             if (card.rank >= 1 && card.rank <= 5) mon.rank = card.rank | 0;
             if (card.taste && runtime.TASTES?.valid(card.taste)) mon.taste = card.taste;
             const spent = !!used?.[uid] || !!(save.under?.day === today && save.under.used?.[uid]);
-            const reason = spent ? '今日已用' : party.has(uid) ? '正在探险' : !here ? '使用地区联盟未通关' :
+            const reason = spent ? '今日已用' : !remaining ? '该好友今日已借满 3 只' :
+                party.has(uid) ? '正在探险' : !here ? '使用地区联盟未通关' :
                 !region || !game.regionDone(region) ? '所属地区联盟未通关' :
                 mon.level !== 100 ? '未满 100 级' : !under && !mon.shiny ? '非闪光' :
                 !zone?.daily && game.can(mon, under ? 'region' : 'zone', under ? 'sinnoh' : zone.id) ? '地区限制' : '';
-            const row = {uid, id, source, since, points: total, used: spent, bonus, reason, name: simulationName(runtime, names, id),
+            const row = {uid, id, source, since, points: total, used: spent, bonus, remaining, reason, name: simulationName(runtime, names, id),
                 level: mon.level, shiny: mon.shiny, rank: mon.rank || 0, sb: card.sb, taste: JSON.stringify(card.taste ?? null)};
             rows.push(row);
             byUid.set(uid, mon);
@@ -3655,7 +3666,7 @@
                 const minimum = slot.minPower ?? (group === '2-5' ? 2 * each : slot.power);
                 const effect = status[slot.key];
                 const chance = effect ? Math.min(effect[1], highCap.has(slot.key) ? 75 : 30) : 0;
-                actions.push({kind, type: slot.type, power: slot.power, chance, effect: effect?.[0],
+                actions.push({kind, key: slot.key, type: slot.type, power: slot.power, chance, effect: effect?.[0],
                     coeff: scale[kind], factor: type * gap, acc: slot.acc / 100, minimum, each, group,
                     drain: config.DRAIN?.[slot.key] || 0});
             }
@@ -3759,7 +3770,7 @@
             }
             return changed;
         }
-        return {hit, speed};
+        return {hit, speed, build, canReceive};
     }
 
     // Play each floor on disposable combatants. Route and fight use separate
@@ -4168,7 +4179,7 @@
             if (start < 0 || offset < 0) throw Error('无法识别精英挑战规则，请更新插件。');
             return data.readAt(offset + key.length);
         }
-        for (const name of ['ELITE', 'RAID', 'TEAM_SIZE', 'LEGEND_ZONE', 'ENEMY_HP_PER_ALLY', 'BOSS_STATUS'])
+        for (const name of ['ELITE', 'RAID', 'TEAM_SIZE', 'LEGEND_ZONE', 'ENEMY_HP_PER_ALLY', 'BOSS_STATUS', 'WEATHER', 'NIGHT_DAMAGE'])
             config[name] = table(',' + name + ':', bundle.indexOf('.CONFIG={'));
         const elite = config.ELITE, rules = config.LEGEND_ZONE;
         const adjustments = table('xe='), chromas = table('ve='), hints = table('Xe='), raids = table('H=');
@@ -4177,7 +4188,7 @@
         // Zones omit the adventure HP boost. The daily raid still uses it.
         if (!target?.daily) config.HP_BOOST = 1;
         const {stats, matchup, ranks, counterParts} = undergroundPortableStats(data, save);
-        const {hit, speed} = undergroundHitModel(data);
+        const {speed, build, canReceive} = undergroundHitModel(data);
         const date = new Date(now);
         const night = date.getHours() < 8 || date.getHours() >= 20;
         const monday = Math.floor(now / 86400000) - (date.getUTCDay() + 6) % 7;
@@ -4198,10 +4209,15 @@
         const deoxys = [386, 38601, 38602, 38603];
         const drive = [64901, 64902, 64903, 64904];
         const catalogue = bundle.slice(bundle.indexOf('g=[{id:145,', section), bundle.indexOf('ce={id:493,wb:', section));
-        const bursts = new Map([...catalogue.matchAll(/\{id:(\d+),([^{}]+)/g)].map(([, id, row]) => [+id, /burst:"([^"]+)"/.exec(row)?.[1]]));
+        const fields = new Map();
+        for (const [, key, row] of catalogue.matchAll(/\bid:(\d+),([^{}]+)/g)) {
+            const read = field => new RegExp('(?:^|,)' + field + ':"([^"]+)"').exec(row)?.[1];
+            fields.set(+key, {burst: read('burst'), weather: read('weather') || MEGA_ROAM_WEATHER[+key],
+                night: read('when') === 'night' || /(?:^|,)(?:night:!0|moon:)/.test(row)});
+        }
         const zones = Object.keys(adjustments).map(Number).filter(id =>
             !raids.some(row => row.id === id) && !deoxys.slice(1).includes(id)).concat(151, drive)
-            .map(id => ({id, burst: bursts.get(id), region: regionOfDex(forms.baseOf(id) || id), chromaOf: drive.includes(id) ? 649 : 0}));
+            .map(id => ({id, weather: MEGA_ROAM_WEATHER[id], ...fields.get(id), region: regionOfDex(forms.baseOf(id) || id), chromaOf: drive.includes(id) ? 649 : 0}));
         const locations = new Map([...zones, ...raids].map(zone => [zone.id, zone]));
         const available = ({id}) => {
             if (id === 386) return deoxys.every(form => save.dex?.[form]) && !!(save.items?.auroraticket || save.link?.stash?.items?.auroraticket);
@@ -4226,112 +4242,271 @@
             const info = combatants.get(key);
             return {info, health: info.hp, status: '', turns: 0, missed: false};
         }
-        const counterMoves = new WeakMap();
-        function counters(boss, ally, burst) {
-            if (counterMoves.has(ally)) return counterMoves.get(ally);
-            const options = [...new Map(boss.options.filter(move => move.power).map(move => [move.key, move])).values()];
-            const valid = move => ally.types.every(t => data.types[move.type]?.[t] !== 0);
-            const same = move => boss.types.includes(move.type);
-            const byPower = (a, b) => a.power - b.power;
-            const shared = options.filter(move => same(move) && valid(move)).sort(byPower);
-            const fallback = options.filter(valid).sort(byPower);
-            const normal = shared[(shared.length - 1) >> 1] || fallback.find(move => !same(move)) || fallback[0];
-            let charged = options.find(move => move.key === burst);
-            const spec = data.moves[burst];
-            if (!charged && spec?.power) {
-                const power = config.SIGNATURE_POWER?.[burst] ?? config.MOVE_POWER_OVERRIDES?.[burst] ?? spec.power;
-                const [low, high, min] = config.ACC_CURVE;
-                charged = {type: spec.type, special: spec.cat !== 'phys', power,
-                    acc: 100 - (100 - min) * Math.max(0, Math.min(1, (power - low) / (high - low)))};
-            }
-            function damage(move) {
-                const ratio = move.special ? boss.spa / ally.spd : boss.atk / ally.def;
-                const stab = same(move) ? 1.5 : 1;
-                const base = (.4 * boss.level + 2) * move.power * ratio / 50 + 2;
-                return base * stab * matchup(move.type, ally.types);
-            }
-            const result = {normal, charged: charged && valid(charged) ? charged : null,
-                byMove: new Map(options.map(move => [move, damage(move)]))};
-            if (result.charged) result.byMove.set(charged, damage(charged));
-            counterMoves.set(ally, result);
-            return result;
+        // These rolls only compare lineups in a private, repeatable set of trials.
+        const trainer = (save.trainer?.since ?? '') + ':' + (save.trainer?.id ?? '');
+        function trialDice(seed) {
+            const key = trainer + '|away|elite-preview|' + seed + '|';
+            let [a, b, c, d] = [0, 1, 2, 3].map(i => hashRoll(key + i) * 4294967296 | 0);
+            return () => {
+                const value = (a + b + d++) | 0;
+                a = b ^ (b >>> 9);
+                b = Math.imul(c, 9);
+                c = ((c >>> 11 | c << 21) + value) | 0;
+                return (value >>> 0) / 4294967296;
+            };
         }
-        function retaliate(boss, alive, burst, power, random) {
-            const options = alive.map(ally => counters(boss.info, ally.info, burst));
-            const charged = burst !== null;
-            let best, top = -1;
-            if (charged && options.some(row => !row.charged)) {
-                for (const move of boss.info.options) {
-                    const score = options.reduce((sum, row) => sum + (row.byMove.get(move) || 0) * move.acc, 0);
-                    if (score > top) { best = move; top = score; }
+        const bossRules = config.BOSS_STATUS, resistance = config.STATUS_RESIST;
+        const alive = unit => unit.health > 0;
+        const chargedMove = key => {
+            const move = data.moves[key];
+            if (!move?.power) return null;
+            const power = config.SIGNATURE_POWER?.[key] ?? config.MOVE_POWER_OVERRIDES[key] ?? move.power;
+            const [low, high, min] = config.ACC_CURVE;
+            return {key, type: move.type, special: move.cat !== 'phys', power, minPower: power,
+                acc: 100 - (100 - min) * Math.max(0, Math.min(1, (power - low) / (high - low)))};
+        };
+        function actions(from, to, zone) {
+            const source = from.id === 132 ? {...stats({...from.mon, id: to.id}), mon: from.mon, level: from.level, id: to.id} : from;
+            const result = build(source, to);
+            const weather = zone.weatherDamage ?? config.WEATHER.TYPES[zone.weather]?.damage;
+            const adjust = move => {
+                if (move.typeless) return;
+                move.factor *= (weather?.[move.type] ?? 1) * (zone.night ? config.NIGHT_DAMAGE[move.type] ?? 1 : 1);
+            };
+            for (const action of result.actions) adjust(action);
+            if (from.mon.foe) {
+                const unique = [...new Map(result.actions.filter(m => m.key).map(m => [m.key, m])).values()];
+                const same = unique.filter(m => from.types.includes(m.type)).sort((a, b) => a.power - b.power);
+                result.counter = same[(same.length - 1) >> 1];
+                if (!result.counter) result.others = unique.sort((a, b) => a.power - b.power);
+                // A burst is chosen independently of the last normal counter.
+                if (zone.burst) {
+                    const option = chargedMove(zone.burst);
+                    if (option && matchup(option.type, to.types)) {
+                        result.burst = build({...from, options:[option]}, to).actions[0];
+                        if (result.burst) adjust(result.burst);
+                    }
                 }
             }
-            for (let i = 0; i < alive.length; i++) {
-                const ally = alive[i], choices = options[i];
-                const move = charged ? choices.charged || best : choices.normal;
-                if (!move) continue;
-                if (!boss.missed && random() * 100 > move.acc) { boss.missed = true; continue; }
-                boss.missed = false;
-                const critical = random() < config.CRIT_CHANCE ? config.CRIT_MULT : 1;
-                const base = choices.byMove.get(move) || 0;
-                const damage = Math.floor(base * critical * (.85 + .15 * random()));
-                if (damage) ally.health = Math.max(0, ally.health - Math.max(1, Math.round(damage * power)));
+            return result;
+        }
+        function ratio(action, user, target) {
+            const reduced = action.kind ? user.status === 'poison' : user.status === 'burn';
+            const vulnerable = action.kind ? target.status === 'freeze' : target.status === 'sleep';
+            return action.coeff * (reduced ? .75 : 1) / (vulnerable ? .75 : 1);
+        }
+        const scale = (damage, power) => Math.max(1, Math.round(damage * power));
+        function chooseMove(pair, attacker, target, execute) {
+            let best, guaranteed, high = -1;
+            for (const action of pair.actions) {
+                const value = ratio(action, attacker, target);
+                const expected = (value * action.power + 2) * action.factor * action.acc;
+                if (expected > high) { high = expected; best = action; }
+                if (!execute || action.typeless) continue;
+                const low = Math.floor((value * action.minimum + 2) * action.factor * .85);
+                if (scale(Math.max(1, low), execute) >= target.health && (!guaranteed ||
+                    action.acc > guaranteed.acc || action.acc === guaranteed.acc && action.power > guaranteed.power))
+                    guaranteed = action;
+            }
+            return {best, guaranteed};
+        }
+        function turns(attacker, target, pair) {
+            const {best} = chooseMove(pair, attacker, target);
+            if (!best) return 1000;
+            const damage = Math.max(1, Math.floor((best.coeff * best.power + 2) * best.factor * .925));
+            return Math.max(1, target.info.hp / (damage * best.acc));
+        }
+        function allowed(unit, effect) {
+            return !((effect === 'sleep' || effect === 'freeze') && unit.lock > 0) && canReceive(unit, effect);
+        }
+        function inflict(unit, effect, chance, random) {
+            if (effect === 'tri') effect = ['burn','paralysis','freeze'][Math.floor(random() * 3)];
+            const boss = unit.info.mon.foe;
+            const limited = resistance.ON.includes(effect);
+            const multiplier = limited ? Math.max(resistance.FLOOR, resistance.STEP ** (unit.resist || 0)) : 1;
+            if (random() * 100 >= chance * (boss ? elite.RESIST[rankTier] ?? 1 : 1) * multiplier ||
+                !allowed(unit, effect)) return false;
+            if (effect === 'confusion') { unit.confused = 2 + Math.floor(4 * random()); return true; }
+            const caps = boss && limited && bossRules.FADE?.[effect];
+            const cap = caps && caps[Math.min(unit.resist || 0, caps.length - 1)];
+            if (limited) unit.resist = (unit.resist || 0) + 1;
+            unit.status = effect;
+            if (effect === 'sleep') {
+                unit.turns = 1 + Math.floor(3 * random());
+                if (cap) unit.turns = 1 + Math.floor(cap * random());
+                if (boss) unit.turns = Math.min(bossRules.LOCK_MAX, unit.turns);
+            } else if (effect === 'freeze') unit.turns = boss ? Math.min(cap || Infinity, bossRules.LOCK_MAX) : Infinity;
+            else if (effect === 'paralysis') unit.turns = cap || config.STATUS_FX.PARA_TURNS;
+            else unit.turns = (boss ? bossRules : config.STATUS_FX).DOT_TURNS;
+            return true;
+        }
+        function wake(unit) {
+            unit.status = '';
+            if (unit.info.mon.foe) unit.lock = bossRules.LOCK_CD + 1;
+        }
+        function canAct(unit, random) {
+            if (unit.status === 'sleep' || unit.status === 'freeze') {
+                if (unit.turns > 0 && (unit.status === 'sleep' || random() >= config.THAW_CHANCE)) {
+                    unit.turns--;
+                    return false;
+                }
+                wake(unit);
+            }
+            if (unit.status === 'paralysis' && random() < config.FULL_PARA_CHANCE) return false;
+            if (unit.confused && --unit.confused && random() < config.CONFUSION_SELF_HIT) {
+                const info = unit.info;
+                const damage = Math.floor((.4 * info.level + 2) * 40 * info.atk / info.def / 50 + 2);
+                unit.health = Math.max(0, unit.health - damage);
+                return false;
+            }
+            return true;
+        }
+        function endTurn(unit) {
+            if (unit.status === 'burn' || unit.status === 'poison') {
+                const divisor = unit.info.mon.foe ? elite.HURT[rankTier] ?? bossRules.HURT : 8;
+                unit.health = Math.max(0, unit.health - Math.max(1, Math.floor(unit.info.hp / divisor)));
+            } else if (unit.status !== 'paralysis') return;
+            if (--unit.turns <= 0) unit.status = '';
+        }
+        function damageWith(action, user, target, power, random, counter = false) {
+            if (!action) return false;
+            if (!user.missed && random() > action.acc) { user.missed = true; return false; }
+            user.missed = false;
+            const base = ratio(action, user, target);
+            const group = action.group;
+            let count = 1;
+            if (group === '2-5') {
+                let pick = random();
+                count = 2;
+                for (const weight of config.MULTI_HIT_ODDS) {
+                    if ((pick -= weight) <= 0) break;
+                    count++;
+                }
+            } else if (group) count = Array.isArray(group) ? group.length : group;
+            for (let i = 0; i < count; i++) {
+                const strength = !group ? action.power : Array.isArray(group) ? group[i] : action.each;
+                const crit = random() < config.CRIT_CHANCE ? config.CRIT_MULT : 1;
+                const raw = (base * strength + 2) * action.factor * crit * (.85 + .15 * random());
+                target.health = Math.max(0, target.health - scale(Math.max(1, Math.floor(raw)), power));
+            }
+            if (!counter) {
+                if (action.drain) user.health = Math.min(user.info.hp, user.health + Math.ceil(user.info.hp * action.drain));
+                if (alive(target)) {
+                    if (target.status === 'freeze' && action.type === 'fire') wake(target);
+                    if (action.effect) inflict(target, action.effect, action.chance, random);
+                }
+            }
+            return true;
+        }
+        function strike(user, target, pair, power, random) {
+            const {best, guaranteed} = chooseMove(pair, user, target, power);
+            if (!guaranteed) for (const [effect, chance] of pair.utility) {
+                if (!allowed(target, effect)) continue;
+                if (random() < config.STATUS_MOVE_CHANCE || best?.typeless) {
+                    inflict(target, effect, chance, random);
+                    return false;
+                }
+                break;
+            }
+            return damageWith(guaranteed || best, user, target, power, random);
+        }
+        function counter(boss, target, power, random) {
+            const pair = target.info.defense;
+            let move = pair.counter;
+            if (!move) {
+                const {best} = chooseMove(pair, boss, target);
+                move = pair.others.find(other => other !== best) || best;
+            }
+            damageWith(move, boss, target, power, random, true);
+        }
+        function burst(boss, live, zone, power, random) {
+            let key;
+            if (!zone.burst) {
+                const total = new Map();
+                for (const target of live) for (const action of target.info.defense.byKey.values()) {
+                    const expected = (ratio(action, boss, target) * action.power + 2) * action.factor * action.acc;
+                    total.set(action.key, (total.get(action.key) || 0) + expected);
+                }
+                let high = 0;
+                for (const move of boss.info.options) {
+                    const value = total.get(move.key);
+                    if (value > high) { key = move.key; high = value; }
+                }
+            }
+            for (const target of live) {
+                const pair = target.info.defense;
+                let move;
+                if (zone.burst) move = pair.burst ?? chooseMove(pair, boss, target).best;
+                else if (key) move = pair.byKey.get(key);
+                else move = pair.actions.find(action => action.typeless);
+                if (!move) { // Immunity is checked after accuracy in the game.
+                    if (key) boss.missed = !boss.missed && random() * 100 > boss.info.options.find(m => m.key === key).acc;
+                    continue;
+                }
+                damageWith(move, boss, target, power, random, true);
             }
         }
-        // Use the same search and holdout seeds. Turn order, status effects
-        // and boss counters are approximations, not a prediction of a real roll.
         function previewFight(team, seed, {id, foe, tier, chroma}) {
             const zone = locations.get(id);
             const adjust = rows => rows[foe] || rows[id] || rows[zone.chromaOf];
             const [hp, power] = adjust(adjustments)?.[rankTier - 1] || [1, 1];
             const [shp, spower] = chroma && adjust(chromas) || [1, 1];
             const hpScale = tier === 7 ? zone.hp : hp * shp * elite.BASE.hp * elite.HP[rankTier];
-            const damage = tier === 7 ? zone.power : power * spower * elite.BASE.power * elite.POWER[rankTier];
+            const damage = (config.ENEMY_DAMAGE.static ?? 1) * (tier === 7 ? zone.power :
+                power * spower * elite.BASE.power * elite.POWER[rankTier]);
             const boss = fighter({id: foe, level: config.MAX_LEVEL, rank: tier === 7 ? 0 : rankTier, shiny: !!chroma, foe: true},
                 hpScale * (1 + config.ENEMY_HP_PER_ALLY * (config.TEAM_SIZE - 1)));
             const allies = team.map(mon => fighter(mon));
-            let roll = Math.floor(hashRoll('elite-preview|' + seed) * 4294967296);
-            const random = () => honeyRoll(roll = (roll + 0x9e3779b9) | 0);
-            const alive = unit => unit.health > 0;
-            let rage = 0, step = 0;
-            const strike = (target, multiplier) => hit(boss, target, target.info.defense, random, damage * multiplier);
-            while (alive(boss) && allies.some(alive) && step < 600) {
-                const order = [...allies.filter(alive), boss].sort((a, b) => speed(b) - speed(a));
+            for (const unit of allies) {
+                const info = unit.info;
+                if (info.scoreVsBoss != null) continue;
+                info.attack = actions(info, boss.info, zone);
+                info.defense = actions(boss.info, info, zone);
+                info.defense.byKey = new Map(info.defense.actions.filter(a => a.key).map(a => [a.key, a]));
+                info.scoreVsBoss = Math.log2(turns(boss, unit, info.defense) / turns(unit, boss, info.attack));
+            }
+            if (save.autoSwitch !== false) allies.sort((a,b) => b.info.scoreVsBoss - a.info.scoreVsBoss);
+            const random = trialDice(seed);
+            random(); // Static encounter initialization precedes the first speed sort.
+            let rage = 0, step = 1, calm = 0;
+            const increment = rules.RAGE_TEAM ? config.TEAM_SIZE / team.length : 1;
+            for (let round = 0; round <= config.MAX_ROUNDS && alive(boss) && allies.some(alive); round++) {
+                if (round && ++calm > config.STALL_ROUNDS) break;
+                if (boss.lock > 0) boss.lock--;
+                const order = [...allies.filter(alive), boss].sort((a,b) => speed(b) - speed(a) || random() - .5);
                 for (const unit of order) {
                     if (!alive(boss) || !allies.some(alive)) break;
                     if (!alive(unit)) continue;
                     step++;
-                    const remaining = allies.filter(alive);
-                    const pick = () => remaining[Math.floor(random() * remaining.length)];
-                    if (unit === boss) {
-                        const health = boss.health;
-                        strike(pick(), 1);
-                        if (health > boss.health && ['burn', 'poison'].includes(boss.status))
-                            boss.health = Math.max(0, health - Math.max(1, Math.floor(boss.info.hp / elite.HURT[rankTier])));
-                        continue;
+                    let dealt = false;
+                    const before = unit.health;
+                    if (canAct(unit, random)) {
+                        if (unit === boss) {
+                            const group = allies.filter(alive);
+                            const target = group[Math.floor(random() * group.length)];
+                            dealt = strike(unit, target, target.info.defense, damage, random);
+                        } else {
+                            random(); // The normal target selector samples even a single enemy.
+                            dealt = strike(unit, boss, unit.info.attack, 1, random);
+                        }
                     }
-                    const health = boss.health, status = boss.status, resist = boss.resist;
-                    hit(unit, boss, unit.info.attack, random, 1);
-                    if (!status && boss.status && tier !== 7 && random() > elite.RESIST[rankTier]) {
-                        boss.status = '';
-                        boss.turns = 0;
-                        boss.resist = resist;
-                    }
-                    if (!alive(boss) || boss.health >= health || ['sleep', 'freeze'].includes(boss.status) ||
-                        (boss.status === 'paralysis' && random() < config.BOSS_STATUS.PARA_BLOCK)) continue;
-                    rage += config.TEAM_SIZE / team.length;
-                    const aliveNow = remaining.filter(alive);
-                    if (!aliveNow.length) break;
+                    if (alive(unit) && alive(boss) && allies.some(alive)) endTurn(unit);
+                    if (dealt || unit.health !== before) calm = 0;
+                    if (unit === boss || !dealt || !alive(boss) || boss.status === 'sleep' || boss.status === 'freeze' ||
+                        (boss.status === 'paralysis' && random() < bossRules.PARA_BLOCK)) continue;
+                    rage += increment;
+                    const group = allies.filter(alive);
+                    if (!group.length) break;
                     if (rage >= rules.RAGE - 1e-9) {
-                        retaliate(boss, aliveNow, zone.burst, damage * rules.BURST, random);
+                        burst(boss, group, zone, damage * rules.BURST, random);
                         rage = 0;
-                    } else retaliate(boss, [aliveNow[Math.floor(random() * aliveNow.length)]], null, damage * rules.COUNTER, random);
+                    } else counter(boss, group[Math.floor(random() * group.length)], damage * rules.COUNTER, random);
                 }
             }
             const remaining = boss.health / boss.info.hp;
             if (!Number.isFinite(remaining) || remaining < 0 || remaining > 1)
                 throw Error('本机战斗数据异常，请重新核对挑战。');
-            return {win: boss.health <= 0, remaining, step};
+            return {win: !alive(boss), remaining, step};
         }
         let last = 0;
         async function checkpoint() {
@@ -4370,6 +4545,7 @@
             }
             Object.assign(runtime, {
                 Game: game, CONFIG: config, FORMS: forms, previewFight, checkpoint,
+                enemyStats: () => combatants.get('boss'),
                 TASTES: {valid: taste => typeof taste?.h === 'string' && Object.hasOwn(config.TASTES.FLAVORS, taste.h)},
                 Adventure: {counterParts, counterTeam: (rows, size, limit, filter) => {
                     const sorted = [...rows].sort((a, b) => b.value - a.value);
@@ -4424,7 +4600,9 @@
             // Fill the personal slots first. Use the native team scorer for both groups,
             // enforcing the shared Mega, duplicate, incompatible-pair and legendary limits.
             const uids = adventure.counterTeam(options, ownCount + limit, config.RAID.LEGENDS, (team, next) =>
-                !!next.mon.lent === (team.length >= ownCount) && team.every(({mon}) =>
+                !!next.mon.lent === (team.length >= ownCount) &&
+                (!next.mon.lent || team.filter(({mon}) => mon.lent?.from === next.mon.lent.from).length < next.mon.lent.remaining) &&
+                team.every(({mon}) =>
                     game.beingOf(mon) !== game.beingOf(next.mon) && !game.teamApart(mon, next.mon)));
             if (uids.length < ownCount) throw Error('需要两只可同时上阵的自有 100 级闪光宝可梦。');
             const describe = uid => {
@@ -4558,16 +4736,25 @@
         trialState.mons.push(...structuredClone(loans.mons));
         trialState.road = null;
         trialState.eventTeams['zone:' + id] = [...teams.values().next().value];
+        // A guest keeps the lender's shiny bonus. Leaving it in S.mons would make
+        // isMine() use our Pokédex instead. Give each trial a fresh guest copy.
+        let trialLoans;
+        if (borrowed.size && !runtime.previewFight) {
+            const originalGuest = runtime.FriendLend.mon;
+            runtime.FriendLend.mon = uid => trialLoans?.get(uid) ?? originalGuest(uid);
+        }
         if (!runtime.previewFight) game.sandbox(trialState, () => {
             if (!adventure.startZone(id, tier)) throw Error('当前无法进入该精英挑战，请重新读取。');
         });
         const roster = new Map(trialState.mons.map(mon => [mon.uid, mon]));
+        let enemyStats;
         function fight(team, seed) {
             if (runtime.previewFight) return runtime.previewFight(team.map(uid => roster.get(uid)), seed, current);
             const state = structuredClone({
-                ...trialState, mons: team.map(uid => roster.get(uid)), team, road: [...team],
+                ...trialState, mons: team.filter(uid => !borrowed.has(uid)).map(uid => roster.get(uid)), team, road: [...team],
                 eventTeams: {['zone:' + id]: [...team]},
             });
+            if (borrowed.size) trialLoans = new Map(team.filter(uid => borrowed.has(uid)).map(uid => [uid, structuredClone(roster.get(uid))]));
             return game.sandbox(state, () => {
                 // startZone heals only the initial lineup. Reset each alternative too.
                 game.healTeam();
@@ -4580,6 +4767,7 @@
                         if (!boss && state.adv.battle) {
                             boss = state.adv.battle.enemies[0];
                             maxHp = boss.hp;
+                            enemyStats ??= {...game.statsOf(boss), hp: maxHp};
                         }
                         if (events.some(event => event.type === 'eliteWin' ||
                             ((mcap || chroma === 2) && event.type === 'victory' && boss?.id === foe))) return {win: true, remaining: 0, step};
@@ -4734,7 +4922,8 @@
         }
         // Some builds unlock raids at rank V without a prior shiny trial win.
         const directRaid = chroma === 2 && !current.linked && !zones.cxOf?.(id, foe)?.won && zones.eliteBest(id) >= 5;
-        return {best, alternatives, previous, chroma, foe, replay: !!current.replay, loans: loans.info, megaRaid: !!current.megaRaid,
+        const {hp, atk, def, spa, spd, spe} = enemyStats ?? runtime.enemyStats();
+        return {bossStats: {hp, atk, def, spa, spd, spe}, tier, best, alternatives, previous, chroma, foe, replay: !!current.replay, loans: loans.info, megaRaid: !!current.megaRaid,
             catchRate: current.megaRaid && (mcap || chroma === 2) ? config.ELITE.CHROMA.CATCH : null,
             capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
@@ -4914,12 +5103,26 @@
         const result = element('div');
         result.style.cssText = 'flex:1 0 100%;min-width:0;line-height:1.4;overflow-wrap:anywhere';
         result.hidden = true;
+        function battleName(data) {
+            if (data.daily) return '每日异色团体战';
+            if (data.megaRaid) return '传说超级团体战 · ' + (data.tier === 7 ? '普通捕获' :
+                data.tier === 6 ? '异色捕获' : '精英 ' + data.tier + ' 阶');
+            if (data.chroma) return data.chroma === 1 ? '异色试炼' : '异色团体战';
+            return '精英挑战 ' + data.tier + ' 阶' + (data.replay ? '重打' : '');
+        }
         function displayRate(data) {
             if (data.daily) { result.hidden = true; return; }
             const main = element('strong', (data.local ? '本机估算 · ' : '') + (data.capture ? '击败首领' : '模拟') + rate(data.best));
             main.style.cssText = 'font-size:1.12em;color:inherit';
-            result.replaceChildren(main);
+            const boss = data.bossStats;
+            const mode = element('div', battleName(data) + ' · HP ' + boss.hp.toLocaleString('zh-CN') + ' · 速度 ' + boss.spe);
+            mode.style.fontWeight = 'bold';
+            result.replaceChildren(mode, main);
             if (data.capture) result.append(' · 不含捕获判定');
+            const detail = element('details');
+            detail.append(element('summary', '首领能力'), element('div',
+                '攻击 ' + boss.atk + ' · 防御 ' + boss.def + ' · 特攻 ' + boss.spa + ' · 特防 ' + boss.spd));
+            result.append(detail);
             if (data.catchRate != null) result.append(element('div',
                 '每球捕获率 ' + +(100 * data.catchRate).toFixed(2) + '% · 无法预测第几球会成功'));
             if (data.previous) result.append(element('div', '模拟前阵容' + rate(data.previous)));
@@ -4929,7 +5132,7 @@
         function summary(data) {
             const row = data.best;
             const count = row.uids.filter(friendUID).length;
-            const loanText = !data.loans ? '' : !data.loans.loaded ? '好友名单未读取 · ' :
+            const loanText = !data.loans ? (data.replay ? '重打仅限自有 · ' : '') : !data.loans.loaded ? '好友名单未读取 · ' :
                 '好友可用 ' + data.loans.rows.filter(r => !r.reason).length + ' 只 · 入选 ' + count + ' 只 · ';
             if (data.daily) return (data.local ? '本机估算 · ' : '') + data.label + ' · ' + loanText + row.team.join('、') + ' · 按首领克制推荐。';
             return loanText + '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
@@ -5002,7 +5205,7 @@
                 showLoans(loanBox, recommendation.data.loans);
                 output.textContent = '已载入推荐阵容 · ' + summary(recommendation.data);
             } else output.textContent = inline.daily ? '自有 2 只，最多借 4 只，限 100 级闪光。不会自动开战。' :
-                '仅选 100 级闪光。配队后不会自动开始挑战。';
+                battleName({...inline, chroma: inline.tier === 6 ? 2 : 0}) + ' · 仅选 100 级闪光。配队后不会自动开始挑战。';
         } else view.append(read, select, run, apply, variants, result, loanBox, output);
         function equip(preview) {
             const current = openElitePicker;
