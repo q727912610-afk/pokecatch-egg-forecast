@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.74
+// @version      1.3.75
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.75', '修复浏览器限制计算线程时的老虎机倍率推荐、图鉴补全、定向路闪和精英配队。精英及团体战本机估算需确认后上阵，定向路闪会随图鉴加权变化重算。预测期间暂停定时刷新及自动确认更新。'],
         ['1.3.74', '修复 Chrome 和 Edge 限制计算线程时无法预测世界交换的问题，支持本机计算挂牌、心愿单、手续费、成交及退回时间。改进地下通道本地模拟的出招、命中、异常状态、守卫、换人顺序与好友异色加成。模拟结果仍需手动确认派遣。'],
         ['1.3.73', '修复手机 Edge 地下通道模拟因计算线程被浏览器拦截而停止的问题。辅助线程失败时自动单线程重试，线程不可用时改用本地兼容估算并明确标注。保留单坑、整波、好友借用、收益和省时模式，派遣仍需手动确认。'],
         ['1.3.72', '适配游戏 c66a5bfb29 的孵蛋预测（含本地与服务器开蛋状态）、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。世界交换预测同步部分未收集异色报价的保留概率（从 5% 调至 15%），适配成交、退回和神秘异色目标重选。同步核验精英配队、地区图鉴、定向路闪、超级石和推币机预测。'],
@@ -466,7 +467,7 @@
 
         function check() {
             tickRefresh();
-            if (document.hidden || automation.owner) return;
+            if (unloading || document.hidden || automation.owner || runningPreviews.size) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
             if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
@@ -4006,6 +4007,11 @@
     // A browser may accept the Worker constructor and still reject the Blob URL
     // asynchronously. Only an explicit CSP denial is remembered for this page.
     let forecastWorkerBlocked = false;
+    // A blocked blob worker affects all six previews for the lifetime of this page.
+    globalThis.document?.addEventListener?.('securitypolicyviolation', event => {
+        if (event.disposition !== 'report' && event.effectiveDirective === 'worker-src' &&
+            event.blockedURI?.startsWith('blob')) forecastWorkerBlocked = true;
+    });
     function startUndergroundPreview(run, native, bundle, input, receive) {
         const {signal} = run.controller;
         let batch, url, startup;
@@ -4142,7 +4148,260 @@
         return null;
     }
 
-    async function eliteSimulation(engine, {raw, now, names, target, selected, weekly, friends}) {
+
+    // Restricted browsers can still compare local teams. Only read data literals
+    // from the verified build. Never evaluate bundle code in the page context.
+    function localEliteEngine(bundle, {raw, now, weekly, target}, signal) {
+        const save = JSON.parse(raw);
+        if (save.fmt === 2) save.mons = save.mz?.m?.map(row => Array.isArray(row) ? {
+            uid: row[0], id: row[1], level: row[2], xp: row[3], reg: save.mz.r?.[row[4]], ...row[7],
+        } : row);
+        if (!save.adv || !save.mons?.length) throw Error('找不到本机冒险存档或宝可梦。');
+        save.team ||= [];
+        save.eventTeams ||= {};
+        const data = undergroundPortableData(bundle, save, now);
+        const {config, dex, forms, regionDone, regionOfDex} = data;
+        const section = bundle.lastIndexOf(',function(){const ', bundle.indexOf('.LegendZones='));
+        function table(key, start = section) {
+            const offset = bundle.indexOf(key, start);
+            if (start < 0 || offset < 0) throw Error('无法识别精英挑战规则，请更新插件。');
+            return data.readAt(offset + key.length);
+        }
+        for (const name of ['ELITE', 'RAID', 'TEAM_SIZE', 'LEGEND_ZONE', 'ENEMY_HP_PER_ALLY', 'BOSS_STATUS'])
+            config[name] = table(',' + name + ':', bundle.indexOf('.CONFIG={'));
+        const elite = config.ELITE, rules = config.LEGEND_ZONE;
+        const adjustments = table('xe='), chromas = table('ve='), hints = table('Xe='), raids = table('H=');
+        if (!adjustments[144]?.length || !chromas[144] || !Array.isArray(hints[144]) || !raids[0]?.mega)
+            throw Error('无法核对本机精英挑战规则，请更新插件。');
+        // Zones omit the adventure HP boost. The daily raid still uses it.
+        if (!target?.daily) config.HP_BOOST = 1;
+        const {stats, matchup, ranks, counterParts} = undergroundPortableStats(data, save);
+        const {hit, speed} = undergroundHitModel(data);
+        const date = new Date(now);
+        const night = date.getHours() < 8 || date.getHours() >= 20;
+        const monday = Math.floor(now / 86400000) - (date.getUTCDay() + 6) % 7;
+        const {year, month, day} = parisDateParts(now - 8 * 3600000);
+        const moon = Date.UTC(+year, month - 1, +day) / 86400000 % 8;
+        function dayKey(time) {
+            const {year, month, day} = parisDateParts(time);
+            return [year, month, day].join('-');
+        }
+        const own = new Map(save.mons.map(mon => [mon.uid, mon]));
+        const owned = new Set(save.mons.map(mon => mon.id));
+        for (const row of save.pension?.mons || []) if (row.mon) owned.add(row.mon.id);
+        for (const slot of save.under?.slots || []) for (const mon of slot.mons || []) if (!mon.lent) owned.add(mon.id);
+        const records = save.elite || {};
+        const best = id => (records[id]?.r || records[id])?.t || 0;
+        const next = id => elite.TIERS.find(tier => tier === best(id) + 1) || 0;
+        const cxOf = (id, foe) => id === 386 ? records[id]?.cxf?.[foe] : records[id]?.cx;
+        const deoxys = [386, 38601, 38602, 38603];
+        const drive = [64901, 64902, 64903, 64904];
+        const catalogue = bundle.slice(bundle.indexOf('g=[{id:145,', section), bundle.indexOf('ce={id:493,wb:', section));
+        const bursts = new Map([...catalogue.matchAll(/\{id:(\d+),([^{}]+)/g)].map(([, id, row]) => [+id, /burst:"([^"]+)"/.exec(row)?.[1]]));
+        const zones = Object.keys(adjustments).map(Number).filter(id =>
+            !raids.some(row => row.id === id) && !deoxys.slice(1).includes(id)).concat(151, drive)
+            .map(id => ({id, burst: bursts.get(id), region: regionOfDex(forms.baseOf(id) || id), chromaOf: drive.includes(id) ? 649 : 0}));
+        const locations = new Map([...zones, ...raids].map(zone => [zone.id, zone]));
+        const available = ({id}) => {
+            if (id === 386) return deoxys.every(form => save.dex?.[form]) && !!(save.items?.auroraticket || save.link?.stash?.items?.auroraticket);
+            if (!save.dex?.[id] || !owned.has(id)) return false;
+            if (id === 488 || id === 491) return night && (id === 488 ? moon < 2 : moon === 4 || moon === 5);
+            if ([483, 643, 648, 716, 49201].includes(id)) return !night;
+            return ![484, 644, 64801, 717, 492].includes(id) || night;
+        };
+        const region = key => key === 'kanto2' ? 'johto' : key || 'kanto';
+        let rankTier;
+        const effective = mon => ranks(mon) > rankTier ? rankTier + (ranks(mon) - rankTier) * elite.OVER : ranks(mon);
+        const combatants = new Map();
+        function fighter(mon, hpScale = 1) {
+            const key = mon.uid ?? 'boss';
+            if (!combatants.has(key)) {
+                const unit = mon.foe ? mon : {...mon, rank: 0,
+                    statMult: (mon.statMult || 1) * config.UNDERGROUND.RANK_STAT ** effective(mon)};
+                const base = stats(unit);
+                const hp = Math.floor(base.hp * Math.min(config.HP_LEVEL_MAX, 1 + config.HP_LEVEL_SCALE) * config.HP_BOOST * hpScale);
+                combatants.set(key, {...base, mon: unit, id: unit.id, level: unit.level, hp, attack: {}, defense: {}});
+            }
+            const info = combatants.get(key);
+            return {info, health: info.hp, status: '', turns: 0, missed: false};
+        }
+        const counterMoves = new WeakMap();
+        function counters(boss, ally, burst) {
+            if (counterMoves.has(ally)) return counterMoves.get(ally);
+            const options = [...new Map(boss.options.filter(move => move.power).map(move => [move.key, move])).values()];
+            const valid = move => ally.types.every(t => data.types[move.type]?.[t] !== 0);
+            const same = move => boss.types.includes(move.type);
+            const byPower = (a, b) => a.power - b.power;
+            const shared = options.filter(move => same(move) && valid(move)).sort(byPower);
+            const fallback = options.filter(valid).sort(byPower);
+            const normal = shared[(shared.length - 1) >> 1] || fallback.find(move => !same(move)) || fallback[0];
+            let charged = options.find(move => move.key === burst);
+            const spec = data.moves[burst];
+            if (!charged && spec?.power) {
+                const power = config.SIGNATURE_POWER?.[burst] ?? config.MOVE_POWER_OVERRIDES?.[burst] ?? spec.power;
+                const [low, high, min] = config.ACC_CURVE;
+                charged = {type: spec.type, special: spec.cat !== 'phys', power,
+                    acc: 100 - (100 - min) * Math.max(0, Math.min(1, (power - low) / (high - low)))};
+            }
+            function damage(move) {
+                const ratio = move.special ? boss.spa / ally.spd : boss.atk / ally.def;
+                const stab = same(move) ? 1.5 : 1;
+                const base = (.4 * boss.level + 2) * move.power * ratio / 50 + 2;
+                return base * stab * matchup(move.type, ally.types);
+            }
+            const result = {normal, charged: charged && valid(charged) ? charged : null,
+                byMove: new Map(options.map(move => [move, damage(move)]))};
+            if (result.charged) result.byMove.set(charged, damage(charged));
+            counterMoves.set(ally, result);
+            return result;
+        }
+        function retaliate(boss, alive, burst, power, random) {
+            const options = alive.map(ally => counters(boss.info, ally.info, burst));
+            const charged = burst !== null;
+            let best, top = -1;
+            if (charged && options.some(row => !row.charged)) {
+                for (const move of boss.info.options) {
+                    const score = options.reduce((sum, row) => sum + (row.byMove.get(move) || 0) * move.acc, 0);
+                    if (score > top) { best = move; top = score; }
+                }
+            }
+            for (let i = 0; i < alive.length; i++) {
+                const ally = alive[i], choices = options[i];
+                const move = charged ? choices.charged || best : choices.normal;
+                if (!move) continue;
+                if (!boss.missed && random() * 100 > move.acc) { boss.missed = true; continue; }
+                boss.missed = false;
+                const critical = random() < config.CRIT_CHANCE ? config.CRIT_MULT : 1;
+                const base = choices.byMove.get(move) || 0;
+                const damage = Math.floor(base * critical * (.85 + .15 * random()));
+                if (damage) ally.health = Math.max(0, ally.health - Math.max(1, Math.round(damage * power)));
+            }
+        }
+        // Use the same search and holdout seeds. Turn order, status effects
+        // and boss counters are approximations, not a prediction of a real roll.
+        function previewFight(team, seed, {id, foe, tier, chroma}) {
+            const zone = locations.get(id);
+            const adjust = rows => rows[foe] || rows[id] || rows[zone.chromaOf];
+            const [hp, power] = adjust(adjustments)?.[rankTier - 1] || [1, 1];
+            const [shp, spower] = chroma && adjust(chromas) || [1, 1];
+            const hpScale = tier === 7 ? zone.hp : hp * shp * elite.BASE.hp * elite.HP[rankTier];
+            const damage = tier === 7 ? zone.power : power * spower * elite.BASE.power * elite.POWER[rankTier];
+            const boss = fighter({id: foe, level: config.MAX_LEVEL, rank: tier === 7 ? 0 : rankTier, shiny: !!chroma, foe: true},
+                hpScale * (1 + config.ENEMY_HP_PER_ALLY * (config.TEAM_SIZE - 1)));
+            const allies = team.map(mon => fighter(mon));
+            let roll = Math.floor(hashRoll('elite-preview|' + seed) * 4294967296);
+            const random = () => honeyRoll(roll = (roll + 0x9e3779b9) | 0);
+            const alive = unit => unit.health > 0;
+            let rage = 0, step = 0;
+            const strike = (target, multiplier) => hit(boss, target, target.info.defense, random, damage * multiplier);
+            while (alive(boss) && allies.some(alive) && step < 600) {
+                const order = [...allies.filter(alive), boss].sort((a, b) => speed(b) - speed(a));
+                for (const unit of order) {
+                    if (!alive(boss) || !allies.some(alive)) break;
+                    if (!alive(unit)) continue;
+                    step++;
+                    const remaining = allies.filter(alive);
+                    const pick = () => remaining[Math.floor(random() * remaining.length)];
+                    if (unit === boss) {
+                        const health = boss.health;
+                        strike(pick(), 1);
+                        if (health > boss.health && ['burn', 'poison'].includes(boss.status))
+                            boss.health = Math.max(0, health - Math.max(1, Math.floor(boss.info.hp / elite.HURT[rankTier])));
+                        continue;
+                    }
+                    const health = boss.health, status = boss.status, resist = boss.resist;
+                    hit(unit, boss, unit.info.attack, random, 1);
+                    if (!status && boss.status && tier !== 7 && random() > elite.RESIST[rankTier]) {
+                        boss.status = '';
+                        boss.turns = 0;
+                        boss.resist = resist;
+                    }
+                    if (!alive(boss) || boss.health >= health || ['sleep', 'freeze'].includes(boss.status) ||
+                        (boss.status === 'paralysis' && random() < config.BOSS_STATUS.PARA_BLOCK)) continue;
+                    rage += config.TEAM_SIZE / team.length;
+                    const aliveNow = remaining.filter(alive);
+                    if (!aliveNow.length) break;
+                    if (rage >= rules.RAGE - 1e-9) {
+                        retaliate(boss, aliveNow, zone.burst, damage * rules.BURST, random);
+                        rage = 0;
+                    } else retaliate(boss, [aliveNow[Math.floor(random() * aliveNow.length)]], null, damage * rules.COUNTER, random);
+                }
+            }
+            const remaining = boss.health / boss.info.hp;
+            if (!Number.isFinite(remaining) || remaining < 0 || remaining > 1)
+                throw Error('本机战斗数据异常，请重新核对挑战。');
+            return {win: boss.health <= 0, remaining, step};
+        }
+        let last = 0;
+        async function checkpoint() {
+            if (performance.now() - last >= 18) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+                last = performance.now();
+            }
+            if (signal.aborted) throw Error('模拟已停止。');
+        }
+        return runtime => {
+            const game = {
+                S: save, DEX: dex, regionDone, regionOfDex, rankOf: ranks, fightRank: effective, load() {},
+                getMon: uid => own.get(uid) || runtime.FriendLend?.mon(uid),
+                isLegend: id => !!(dex[id]?.legendary || dex[id]?.mythical),
+                isMegaMon: mon => forms.isMega(mon.id),
+                beingOf: mon => forms.isMega(mon.id) ? 'mega' : forms.single(mon.id) || mon.id,
+                teamApart: (a, b) => config.TEAM_APART.some(([id, rows]) =>
+                    a.id === id && rows.includes(b.id) || b.id === id && rows.includes(a.id)),
+                can: (mon, kind, id) => !!save.link && ((locations.get(id)?.region === save.link.to) !== (region(mon.reg) === save.link.to)),
+                sandbox(state, run) { rankTier = state.adv.zone.elite; return run(); },
+                zoneTeam: id => save.eventTeams['zone:' + id] || [],
+                eliteTeam: order => choose(order.map(uid => ({uid})), order.length, elite.LEGENDS),
+            };
+            function choose(rows, size, limit, filter) {
+                const picked = [], members = [];
+                for (const row of rows) {
+                    if (picked.length === size) break;
+                    const mon = game.getMon(row.uid);
+                    if (!mon || (filter && !filter(picked, row)) || (game.isLegend(mon.id) && !limit) ||
+                        members.some(other => game.beingOf(mon) === game.beingOf(other) || game.teamApart(mon, other))) continue;
+                    if (game.isLegend(mon.id)) limit--;
+                    picked.push(row);
+                    members.push(mon);
+                }
+                return picked.map(row => row.uid);
+            }
+            Object.assign(runtime, {
+                Game: game, CONFIG: config, FORMS: forms, previewFight, checkpoint,
+                TASTES: {valid: taste => typeof taste?.h === 'string' && Object.hasOwn(config.TASTES.FLAVORS, taste.h)},
+                Adventure: {counterParts, counterTeam: (rows, size, limit, filter) => {
+                    const sorted = [...rows].sort((a, b) => b.value - a.value);
+                    return choose(filter ? [...sorted.filter(row => !row.mon.lent), ...sorted.filter(row => row.mon.lent)] : sorted,
+                        size, limit, filter);
+                }},
+                Underground: {dayKey, unlocked: () => save.adv.badges?.includes(config.UNDERGROUND.OPEN_BADGE),
+                    today: () => ({used: save.under?.day === dayKey(now) && save.under.used || {}})},
+                LegendZones: {
+                    ZONES: zones, ROAM_ZONES: [], get: id => locations.get(id), eliteOpen: available,
+                    eliteFoe: zone => zone.id === 386 ? deoxys[Math.floor(monday / 7) % 4] : zone.id,
+                    eliteNext: next, eliteBest: best, cxOf, eliteTips: (id, foe) => hints[foe] || hints[id] || [],
+                    chromaStage(id, foe) {
+                        const cx = cxOf(id, foe);
+                        if (!elite.CHROMA.ON || cx?.caught) return 0;
+                        if (drive.includes(id)) return records[649]?.cx?.caught && available({id}) ? 2 : 0;
+                        return cx?.won || best(id) >= 5 ? 2 : 0;
+                    },
+                },
+                MegaRaid: {
+                    today: () => !!weekly, unlocked: () => regionDone('kalos'), BOSSES: raids.map(row => row.id),
+                    weekKey: () => weekly.week, async loadWeek() {}, zone: id => locations.get(id),
+                    boss: () => raids.find(row => row.id === weekly?.boss)?.id,
+                    ready: id => owned.has(locations.get(id).base), open: id => !records[id]?.cx?.caught,
+                    nextStep: id => !records[id]?.mc?.caught && records[id]?.got?.[1] !== 'capture' ? 7 : next(id) || 6,
+                    tips: id => locations.get(id).tips || [],
+                },
+            });
+        };
+    }
+
+
+    async function eliteSimulation(engine, {raw, now, names, target, selected, weekly, friends}, report = data => self.postMessage(data)) {
         const runtime = {Clock: {now: () => now}, UI: {fmt: String}, dispatchEvent() {}, addEventListener() {}};
         const storage = {getItem: key => key === 'gachamon-save-v1' ? raw : null, setItem() {}, removeItem() {}};
         engine(runtime, text => text, () => 0, () => 0, storage,
@@ -4291,11 +4550,12 @@
         trialState.mons.push(...structuredClone(loans.mons));
         trialState.road = null;
         trialState.eventTeams['zone:' + id] = [...teams.values().next().value];
-        game.sandbox(trialState, () => {
+        if (!runtime.previewFight) game.sandbox(trialState, () => {
             if (!adventure.startZone(id, tier)) throw Error('当前无法进入该精英挑战，请重新读取。');
         });
         const roster = new Map(trialState.mons.map(mon => [mon.uid, mon]));
         function fight(team, seed) {
+            if (runtime.previewFight) return runtime.previewFight(team.map(uid => roster.get(uid)), seed, current);
             const state = structuredClone({
                 ...trialState, mons: team.map(uid => roster.get(uid)), team, road: [...team],
                 eventTeams: {['zone:' + id]: [...team]},
@@ -4335,22 +4595,27 @@
         }
         const compare = (left, right) => right.wins - left.wins || left.remaining - right.remaining || left.steps - right.steps;
         const tested = [];
-        const screen = () => {
+        const screen = async () => {
             for (const team of [...teams.values()].slice(tested.length)) {
+                if (runtime.checkpoint) await runtime.checkpoint();
                 tested.push(evaluate(team, 4, 0));
-                if (tested.length % 5 === 0) self.postMessage({progress: `已初筛 ${tested.length} 套阵容及顺序…`});
+                if (tested.length % 5 === 0) report({progress: `已初筛 ${tested.length} 套阵容及顺序…`});
             }
         };
-        screen();
+        await screen();
         for (const {team} of [...tested].sort(compare).slice(0, 3)) {
             for (let i = 1; i < team.length; i++) addTeam([...team.slice(i), ...team.slice(0, i)]);
             addTeam([...team].reverse());
         }
-        screen();
+        await screen();
         // Keep the original search winner as a control for the expanded search.
-        self.postMessage({progress: '正在复试基础阵容…'});
-        const baseline = [...tested].sort(compare).slice(0, 5)
-            .map(({team}) => evaluate(team, 30, 100)).sort(compare)[0];
+        report({progress: '正在复试基础阵容…'});
+        const controls = [];
+        for (const {team} of [...tested].sort(compare).slice(0, 5)) {
+            if (runtime.checkpoint) await runtime.checkpoint();
+            controls.push(evaluate(team, 30, 100));
+        }
+        const baseline = controls.sort(compare)[0];
         const specialists = [];
         for (const key of ['dot', 'para', 'value']) {
             const order = candidates.filter(row => row[key] > 0).sort((a, b) => b[key] - a[key]).map(row => row.uid);
@@ -4397,20 +4662,25 @@
             }
             if (teams.size >= limit) break;
         }
-        screen();
+        await screen();
         const shortlist = tested.sort(compare).slice(0, 10);
         const megaTeams = tested.filter(row => row.team.some(isMega)).slice(0, 3);
         for (const row of megaTeams) if (!shortlist.includes(row)) shortlist.push(row);
-        const finalists = shortlist.map(({team}, index) => {
-            self.postMessage({progress: `正在复试第 ${index + 1}/${shortlist.length} 队…`});
-            return evaluate(team, 20, 140);
-        }).sort(compare).filter(row => row.team !== lead).slice(0, 2);
+        const retests = [];
+        for (const [index, {team}] of shortlist.entries()) {
+            if (runtime.checkpoint) await runtime.checkpoint();
+            report({progress: `正在复试第 ${index + 1}/${shortlist.length} 队…`});
+            retests.push(evaluate(team, 20, 140));
+        }
+        const finalists = retests.sort(compare).filter(row => row.team !== lead).slice(0, 2);
         finalists.unshift(baseline);
         if (megaTeams.length && !finalists.some(row => row.team.some(isMega))) finalists.push(megaTeams[0]);
-        const results = finalists.map(({team}, index) => {
-            self.postMessage({progress: `正在决选第 ${index + 1}/${finalists.length} 队…`});
-            return describe(evaluate(team, 100, 200));
-        });
+        const results = [];
+        for (const [index, {team}] of finalists.entries()) {
+            if (runtime.checkpoint) await runtime.checkpoint();
+            report({progress: `正在决选第 ${index + 1}/${finalists.length} 队…`});
+            results.push(describe(evaluate(team, 100, 200)));
+        }
         function describe(result) {
             const team = result.team;
             result.uids = [...team];
@@ -4428,7 +4698,7 @@
         }
         const best = results.sort(compare)[0];
         // Use fresh rolls for the displayed estimate to avoid selection bias.
-        self.postMessage({progress: '正在用 80 场独立试打验证推荐阵容…'});
+        report({progress: '正在用 80 场独立试打验证推荐阵容…'});
         const check = evaluate(best.uids, 80, 400);
         Object.assign(best, {wins: check.wins, trials: check.trials, remaining: check.remaining, steps: check.steps});
         const numbers = Object.fromEntries(usable.map(mon => [mon.uid, game.DEX[mon.id]?.num ?? mon.id]));
@@ -4436,7 +4706,8 @@
         for (const [form, uid] of megas) {
             const order = swapMega(best.uids, form, uid);
             if (!order) continue;
-            self.postMessage({progress: '正在对比' + name(form) + '…'});
+            report({progress: '正在对比' + name(form) + '…'});
+            if (runtime.checkpoint) await runtime.checkpoint();
             const alt = describe(evaluate(order, 80, 400));
             alt.form = name(form);
             alternatives.push(alt);
@@ -4445,7 +4716,7 @@
         let previous;
         if (comparable) {
             const known = [best, ...alternatives].find(row => sameOrder(row.uids));
-            if (!known) self.postMessage({progress: '正在用相同的 80 场试打对比原阵容…'});
+            if (!known) report({progress: '正在用相同的 80 场试打对比原阵容…'});
             const row = known || evaluate(planned, 80, 400);
             previous = {wins: row.wins, trials: row.trials};
         }
@@ -4461,7 +4732,7 @@
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
-    function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount}) {
+    function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount, local}) {
         const save = JSON.parse(localStorage.getItem(SAVE_KEY));
         const members = save?.fmt === 2 ? save.mz?.m : save?.mons;
         const verified = new Set();
@@ -4472,6 +4743,11 @@
             if (meta?.shiny && (meta.level ?? entry[2]) === 100 && (meta.id ?? entry[1]) === forms[uid]) verified.add(uid);
         }
         const borrowed = best.uids.filter(friendUID);
+        if (!best.uids.length || best.uids.length > 6 || new Set(best.uids).size !== best.uids.length ||
+            (local && !daily && (!Number.isFinite(best.remaining) || best.trials !== 80)))
+            throw Error('模拟结果不完整，已保留原阵容。');
+        if (local && borrowed.length && (!loans?.loaded || lastRefreshFailed))
+            throw Error('好友资格尚未确认，已保留原阵容。请刷新好友名单再试。');
         if (borrowed.length > (daily ? loanLimit : 1) || new Set(borrowed).size !== borrowed.length ||
             (daily && best.uids.length - borrowed.length !== ownCount)) throw Error('队伍借用数量不符，请重新模拟。');
         if (!loans?.loaded && picker.querySelector('#evt-team .slot.filled[data-uid^="f:"]'))
@@ -4625,7 +4901,7 @@
         result.hidden = true;
         function displayRate(data) {
             if (data.daily) { result.hidden = true; return; }
-            const main = element('strong', (data.capture ? '击败首领' : '模拟') + rate(data.best));
+            const main = element('strong', (data.local ? '本机估算 · ' : '') + (data.capture ? '击败首领' : '模拟') + rate(data.best));
             main.style.cssText = 'font-size:1.12em;color:inherit';
             result.replaceChildren(main);
             if (data.capture) result.append(' · 不含捕获判定');
@@ -4640,7 +4916,7 @@
             const count = row.uids.filter(friendUID).length;
             const loanText = !data.loans ? '' : !data.loans.loaded ? '好友名单未读取 · ' :
                 '好友可用 ' + data.loans.rows.filter(r => !r.reason).length + ' 只 · 入选 ' + count + ' 只 · ';
-            if (data.daily) return data.label + ' · ' + loanText + row.team.join('、') + ' · 按首领克制推荐。';
+            if (data.daily) return (data.local ? '本机估算 · ' : '') + data.label + ' · ' + loanText + row.team.join('、') + ' · 按首领克制推荐。';
             return loanText + '可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega · ' + data.label +
                 (row.wins ? '' : ' · 首领平均剩余 ' + (row.remaining * 100).toFixed(1) + '% 血量') +
                 ' · ' + row.team.join(' → ');
@@ -4677,7 +4953,13 @@
                     return !state?.cx?.caught && preview.tier === best + 1;
                 } catch { return false; }
             }
-            if (preview.tier !== 6) return true;
+            if (preview.tier !== 6) {
+                if (!preview.data.local || preview.data.daily) return true;
+                try {
+                    const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[preview.id];
+                    return ((state?.r || state)?.t || 0) + 1 === preview.tier;
+                } catch { return false; }
+            }
             try {
                 const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[preview.id];
                 const record = state?.cxf?.[preview.data.foe] ?? state?.cx;
@@ -4713,7 +4995,8 @@
                 return;
             }
             const shown = Number(current?.picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id);
-            if (((preview.tier === 6 || preview.data.megaRaid) && (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
+            if (((preview.tier === 6 || preview.data.megaRaid || (preview.data.local && !preview.data.daily)) &&
+                (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
                 (preview.data.daily && shown !== preview.id)) {
                 output.textContent = '首领或进度已变化，请重新打开配队页。';
                 return;
@@ -4782,7 +5065,7 @@
                 targets = data.targets;
                 select.replaceChildren(...targets.map(row => new Option(row.label, String(row.id))));
                 select.hidden = !targets.length;
-                output.textContent = (targets.length ? '仅用 100 级闪光。捕获阶段的胜率仅指击败首领。' : '当前没有可模拟的挑战。') + (data.raidHint || '');
+                output.textContent = (data.local ? '本机估算 · ' : '') + (targets.length ? '仅用 100 级闪光。捕获阶段的胜率仅指击败首领。' : '当前没有可模拟的挑战。') + (data.raidHint || '');
                 return;
             }
             const {best, tested, label} = data;
@@ -4849,7 +5132,7 @@
                     }
                     const engine = `function(${native.scope ?? 'a'},e,${native.timer},${native.interval},localStorage,document,location,Math){\n${undergroundEngineSource(bundle)};\n${tower};\nvoid ${zones};\n${weekly};\n}`;
                     const script = `${simulationName}\n${loanRoster}\nonmessage=async({data})=>{try{postMessage(await (${eliteSimulation})(${engine},data))}catch(error){postMessage({error:error.message})}}`;
-                    cached = {script, names};
+                    cached = {script, names, bundle};
                 }
                 if (target && refreshLoans) {
                     output.textContent = '正在读取好友借用名单…';
@@ -4862,10 +5145,7 @@
                 const friends = loanSnapshot(save);
                 const now = undergroundNow();
                 const loanKey = eliteLoanKey(save, now, friends);
-                job.url = URL.createObjectURL(new Blob([cached.script], {type: 'text/javascript'}));
-                job.worker = new Worker(job.url);
-                job.worker.onerror = () => fail('浏览器无法运行精英模拟。');
-                job.worker.onmessage = ({data}) => {
+                const receive = ({data}) => {
                     if (active !== job) return;
                     if (data.progress) {
                         output.textContent = data.progress;
@@ -4882,7 +5162,8 @@
                                 return;
                             }
                             if (!data.daily) elitePreview = recommendation;
-                            if (autoEquip) useRecommendation();
+                            if (autoEquip && !data.local) useRecommendation();
+                            else if (autoEquip) output.prepend('请确认估算阵容后再点一键配队。');
                         }
                     } catch (error) { output.textContent = error.message; }
                     finish();
@@ -4890,7 +5171,29 @@
                 const selected = inline ? [...inline.picker.querySelectorAll('#evt-team .slot.filled[data-uid]')]
                     .map(node => node.dataset.uid) : undefined;
                 const weekly = LEGEND_MEGA_BUILDS.has(build) ? currentMegaRaid(now) : null;
-                job.worker.postMessage({raw, now, names: cached.names, target, selected, weekly, friends});
+                const request = {raw, now, names: cached.names, target, selected, weekly, friends};
+                const local = async () => {
+                    if (active !== job || job.local) return;
+                    job.local = cached.local = true;
+                    job.worker?.terminate();
+                    output.textContent = '正在用本机规则估算配队…';
+                    try {
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                        if (active !== job) return;
+                        const engine = localEliteEngine(cached.bundle, request, job.controller.signal);
+                        const info = await eliteSimulation(engine, request, data => receive({data}));
+                        receive({data: {...info, local: true}});
+                    } catch (error) { fail(error.message); }
+                };
+                if (forecastWorkerBlocked || typeof Worker !== 'function' || cached.local) return local();
+                try {
+                    job.url = URL.createObjectURL(new Blob([cached.script], {type: 'text/javascript'}));
+                    job.worker = new Worker(job.url);
+                    job.worker.onerror = event => { event.preventDefault?.(); local(); };
+                    job.worker.onmessageerror = local;
+                    job.worker.onmessage = event => { if (!job.local) receive(event); };
+                    job.worker.postMessage(request);
+                } catch { return local(); }
             } catch (error) { fail(error.message); }
         }
         read.addEventListener('click', () => start());
@@ -4909,6 +5212,7 @@
     }
 
     // One wave ends when its last team returns. Only departures count against today's quota.
+
     function undergroundSchedule(rows, reserves, priority, target, capacity, slotEnds, now, resetAt, picked) {
         const timeMode = priority === 'time';
         const score = row => timeMode ? row.hourlyValue : row.shardValue;
@@ -7326,6 +7630,266 @@
         return {total: ids.length, rows};
     }
 
+    function localDexMap(bundle, save, now, data = undergroundPortableData(bundle, save, now)) {
+        const {dex, forms, story, evolutions} = data;
+        const fail = () => { throw Error('当前游戏的章节遭遇表无法识别，请刷新游戏后重试。'); };
+        const read = marker => {
+            const pos = bundle.indexOf(marker);
+            if (pos < 0) fail();
+            return data.readAt(pos + marker.length);
+        };
+        // Decode only data literals. References in trainer teams and loot tables are irrelevant to encounters.
+        function table(start, stop) {
+            const index = bundle.indexOf(start);
+            const end = bundle.indexOf(stop, index);
+            if (index < 0 || end < 0) fail();
+            const tokens = /"(?:[^"\\]|\\.)*"|\.\.\.t\.UNOWN\.ids|[\p{L}_$][\p{L}\d_$]*\s*(?=:)|\b(?:Vd|Ol|Dl)\b|![01]|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gu;
+            try {
+                return JSON.parse(bundle.slice(index + start.length, end).replace(tokens, (part, i, source) => {
+                    if (part.startsWith('"')) return part;
+                    if (source[i + part.length] === ':') return JSON.stringify(part);
+                    if (part === '...t.UNOWN.ids') return [201, ...Array.from({length: 27}, (_, j) => 20101 + j)].join(',');
+                    if (part === '!0' || part === '!1') return String(part === '!0');
+                    if (part === 'Dl') return '{}';
+                    if (part === 'Vd' || part === 'Ol') return '[]';
+                    return String(Number(part));
+                }));
+            } catch { fail(); }
+        }
+        const chapters = table('CHAPTERS:', '},t.STORY.starterOf');
+        const trades = table('TOWN_TRADES:', ',ITEM_TABLE:');
+        const habitats = read('.HABITATS='), weather = read(',WEATHER:'), stages = read(',STAGE_ODDS:');
+        const safari = read(',SAFARI_DAYS:'), extras = read(',ZONE_EXTRAS:');
+        const forestRules = read(',CONDITIONAL_WILD:').RULES.filter(rule => rule.bg === 'forest' && !rule.area && !rule.place);
+        const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+        const zone = save.vivz?.z || (/Shanghai|Chongqing|Harbin|Urumqi|Kashgar|PRC/.test(timezone) ? 'cn' :
+            /Hong_Kong|Macau|Tokyo|Seoul|Pyongyang/.test(timezone) ? 'east' :
+            /^(America|US|Canada|Mexico)\/|Honolulu/.test(timezone) ? 'am' :
+            /Taipei|Ho_Chi_Minh|Bangkok|Singapore|Kuala_Lumpur|Jakarta|Manila|Australia|Pacific/.test(timezone) ? 'sea' : 'eu');
+        const vivillon = {cn: 66603, east: 66610, am: 66606, sea: 66601}[zone] || 666;
+        const daily = read(',DAILY_SPOTS:').map((rule, i) => [dailySite(['hoenn', 'sinnoh', 'honey'][i], now)[0], rule]);
+        const p = parisDateParts(now);
+        const safariType = safari.types[(Date.UTC(+p.year, +p.month - 1, +p.day) / 86400000) % safari.types.length];
+        const date = new Date(now), hour = date.getHours();
+        const seasons = ['spring','summer','autumn','winter'];
+        const season = seasons[Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 259200000) % 4];
+        const regions = chapters.map(c => story.REGIONS.find(r => r.key === (c.reg || 'kanto')));
+        const aces = chapters.map((c, i) => c.ace ?? (regions[i].ace[0] + regions[i].ace[1] *
+            chapters.slice(0, i).filter((other, j) => regions[i] === regions[j] && other.ace == null).length + (c.aceUp || 0)));
+        const scenes = new Map();
+        for (const match of bundle.matchAll(/\["([^"]+)"\]=\{src:"[^"]+",indoor:!([01])/g)) scenes.set(match[1], match[2] === '0');
+        const climate = (step, region) => {
+            const raw = typeof step.climate === 'string' ? weather.CLIMATES[step.climate] : step.climate;
+            const weights = weather.REGION_WEIGHTS?.[region];
+            const table = {...(raw || weather.CLIMATES[step.bg])};
+            for (const name of Object.keys(table)) {
+                if (weather.REGION_OFF?.[region]?.includes(name)) delete table[name];
+                else table[name] *= (weights?.all?.[name] ?? 1) * (weights?.[step.bg]?.[name] ?? 1);
+            }
+            return table;
+        };
+        const climates = chapters.map((c, i) => {
+            const table = {};
+            for (const step of c.steps.filter(s => s.kind === 'route' && !s.indoor)) {
+                for (const [name, n] of Object.entries(climate(step, regions[i].key))) table[name] = (table[name] || 0) + n;
+            }
+            return table;
+        });
+        function conditions(step, chapter) {
+            const indoor = step.indoor ?? scenes.get(step.scene) ?? (chapter !== 95 && /^(cave|gym|pokecenter)/.test(step.bg) ||
+                Boolean(step.areas?.some(key => key.includes('dragons-den'))));
+            const forced = chapters[chapter].day && save.adv.unlocked <= chapter;
+            const phase = forced ? 'day' : hour < 8 || hour >= 20 ? 'night' : hour < 10 ? 'morning' : 'day';
+            const key = 'ch' + chapter, slot = Math.floor(now / weather.SLOT_MS);
+            const override = chapters[chapter].weather;
+            if (override && !indoor) return {indoor, phase, season, weather: Array.isArray(override) ? override[slot % override.length] : override};
+            let count = 0, sky = null;
+            while (!indoor && count < 64 && specialWeatherRoll(key + '|' + (slot - count)) < weather.CHANCE) count++;
+            if (count % 2) {
+                const choices = Object.entries(climates[chapter]).filter(([name]) => phase !== 'night' || !weather.TYPES[name]?.daylight);
+                let roll = specialWeatherRoll(slot + '|' + key) * choices.reduce((sum,[,w]) => sum + w, 0);
+                const picked = choices.find(([,w]) => (roll -= w) <= 0)?.[0];
+                const local = climate(step, regions[chapter].key);
+                sky = [picked, ...(weather.TRANSLATE[picked] || [])].find(name => local[name] &&
+                    (phase !== 'night' || !weather.TYPES[name]?.daylight)) ?? null;
+            }
+            return {indoor, phase, season, weather: sky};
+        }
+        const previous = new Map();
+        for (const [from, rules] of Object.entries(evolutions)) {
+            if (!dex[from]?.baby) for (const rule of rules) previous.set(rule.to, {from: +from, level: rule.level});
+        }
+        function zonePool(step, chapter, evolve = true) {
+            const key = step.habitat || step.name + '|' + (step.areas?.join('+') || 'species');
+            const habitat = habitats[key] || (step.species ? {base: Object.fromEntries(step.species.map(id => [id, 1]))} :
+                step.areas?.[0] === 'bw:driftveil-drawbridge-area' ? {base: {580: 20}} : null);
+            if (!habitat) return [];
+            const {indoor, phase, weather: sky} = conditions(step, chapter);
+            const {base = {}, lv, allow, ...rules} = habitat;
+            const active = new Set(indoor ? [] : [phase, phase === 'morning' ? 'day' : phase, sky, season]);
+            const pool = {...base}, babies = new Set(allow), denied = new Set();
+            const routes = chapters[chapter].steps.filter(s => s.kind === 'route');
+            const index = routes.indexOf(step);
+            const [low, high] = chapters[chapter].lv || [regions[chapter-1] === regions[chapter] ? aces[chapter-1] : (regions[chapter].base || 0) + 2, aces[chapter]-1];
+            const split = i => Math.round(low + (high - low) * i / routes.length);
+            const max = step.lv?.[1] ?? Math.max(split(index) + 1, split(index + 1));
+            const valid = id => (id >= 20101 && id <= 20127 ? 201 : forms.baseOf(id)) <= regions[chapter].dex[1];
+            const level = id => {
+                let depth = 0;
+                for (let k = id; previous.has(k) && depth < 3; k = previous.get(k).from) depth++;
+                return Math.min(100, max + (lv?.[id] ?? depth * 2));
+            };
+            const sum = weights => Object.values(weights).reduce((a, b) => a + b, 0);
+            const shift = (group, id, n) => { group[id] = Math.round(((group[id] || 0) + n) * 100) / 100; };
+            for (const [area, rule] of [...daily, ...Object.entries(extras)]) {
+                if (area !== key && !key.startsWith(area + '|')) continue;
+                const items = rule.pool || {[rule.id]: 1};
+                const scale = sum(base) * rule.share / ((1 - rule.share) * sum(items));
+                for (const [item, amount] of Object.entries(items)) {
+                    const id = +item === 412 ? ({mountain:41201, cave:41201, town:41202}[step.bg] || 412) : +item;
+                    shift(pool, id, scale * amount);
+                    if (rule.babies) babies.add(id);
+                }
+                for (const [condition, weights] of Object.entries(rule.when || {})) {
+                    rules[condition] = {...rules[condition]};
+                    for (const [id, n] of Object.entries(weights)) shift(rules[condition], id, scale * n);
+                }
+            }
+            const weights = {...pool}, required = {}, future = {}, bySeason = {}, inactive = new Set();
+            // White Forest has a species list in place of a habitat table.
+            if (!habitats[key] && step.species) {
+                const boosts = weather.TYPES[sky]?.encounters || {};
+                for (const id of Object.keys(weights)) {
+                    for (const type of dex[id]?.types || []) weights[id] *= boosts[type] ?? 1;
+                }
+                const baseSum = sum(weights);
+                const eligible = new Set([10, 13, 191, 127, 167]);
+                for (const rule of forestRules) for (const [id, rate] of rule.add || []) {
+                    if (!eligible.has(id)) continue;
+                    if (!weights[id]) {
+                        required[id] = rule.when;
+                        future[id] = baseSum * rate;
+                    }
+                    if (rule.when.includes(phase)) weights[id] = (weights[id] || 0) + baseSum * rate;
+                }
+            }
+            const seasonal = id => [585, 586].includes(forms.baseOf(+id));
+            const timed = id => +id === 550 || +id === 55001;
+            for (const [tag, changes] of Object.entries(rules)) {
+                if (tag.startsWith('quest:')) {
+                    if (!save.adv.gifts?.[tag.slice(6)]) for (const id of Object.keys(changes)) denied.add(id);
+                    continue;
+                }
+                for (const [id, rate] of Object.entries(changes)) {
+                    if (pool[id] > 0) {
+                        if (!rate && ['day','night'].includes(tag)) {
+                            required[id] = [tag === 'day' ? 'night' : 'day'];
+                            future[id] = pool[id];
+                        }
+                    } else if (rate) {
+                        (required[id] ||= []).push(tag);
+                        future[id] ??= rate;
+                    }
+                    if (seasons.includes(tag) && rate) {
+                        (bySeason[id] ||= []).push(tag);
+                        future[id] = Math.max(future[id] || 0, rate);
+                    }
+                    if (active.has(tag) || (seasonal(id) && tag === season) || (timed(id) && tag === (phase === 'night' ? 'night' : 'day'))) {
+                        weights[id] = pool[id] ? weights[id] * rate / pool[id] : rate;
+                        if (!rate) inactive.add(id);
+                    }
+                }
+            }
+            for (const [id, list] of Object.entries(bySeason)) {
+                required[id] = list;
+                if (!list.includes(season) && (!indoor || seasonal(id))) inactive.add(id);
+            }
+            for (const id of inactive) weights[id] = 0;
+            const rows = new Map();
+            for (const item of new Set([...Object.keys(weights), ...Object.keys(required)])) {
+                let id = +item;
+                const mon = dex[id], w = weights[item] || 0;
+                if (!mon || denied.has(item) || mon.legendary || mon.mythical || !valid(id) || mon.baby && !babies.has(id)) continue;
+                if (step.name === safari.zone && !mon.types.includes(safariType)) continue;
+                if (!w && (!required[item] || indoor && !seasonal(id) && !timed(id))) continue;
+                while (previous.get(id)?.level > level(id)) id = previous.get(id).from;
+                const old = rows.get(id), when = required[item];
+                if (!old || (!old.on && w)) rows.set(id, {id, w, max: level(id), on: w > 0, when, wOn: future[item]});
+                else if (w) {
+                    old.w += w;
+                    old.when = old.when && when ? [...new Set([...old.when, ...when])] : undefined;
+                }
+            }
+            const total = [...rows.values()].reduce((n, row) => n + row.w, 0);
+            if (!total) return [];
+            const live = new Map([...rows].filter(([,row]) => row.on));
+            const out = [];
+            const ordered = [...rows.values()].sort((a,b) => Number(b.on) - Number(a.on) || a.id - b.id);
+            for (const row of ordered) {
+                const ids = [row.id];
+                while (evolve && ids.length < stages.length) {
+                    const next = evolutions[ids.at(-1)]?.find(e => e.level && e.level <= row.max && valid(e.to));
+                    if (!next) break;
+                    ids.push(next.to);
+                }
+                const norm = stages.slice(0, ids.length).reduce((x, y) => x + y, 0), weight = row.w;
+                for (const [i, id] of ids.entries()) {
+                    const share = stages[i] / norm;
+                    if (!row.on) {
+                        if (!live.has(id) && !out.some(entry => entry.id === id)) out.push({...row, id, pct: share * row.wOn / (total + row.wOn)});
+                    } else if (i === 0) row.w = weight * share;
+                    else if (live.has(id)) live.get(id).w += weight * share;
+                    else live.set(id, {...row, id, w: weight * share});
+                }
+            }
+            return [...live.values()].map(row => ({...row, id: row.id === 666 ? vivillon : row.id, pct: row.w / total}))
+                .concat(out).sort((a,b) => b.pct - a.pct);
+        }
+        return {chapters, habitats, trades, zonePool, conditions};
+    }
+
+    function buildLocalDexReport(bundle, input) {
+        const save = JSON.parse(input.raw);
+        if (!Number.isInteger(save?.adv?.unlocked)) throw Error('本地存档还没有冒险进度。');
+        const data = undergroundPortableData(bundle, save, input.now);
+        const {chapters, trades, conditions, zonePool} = localDexMap(bundle, save, input.now, data);
+        const roster = save.fmt === 2 ? save.mz?.m : save.mons;
+        const owned = [...(roster || []), ...(save.pension?.mons || []).map(entry => entry.mon)]
+            .map(m => Array.isArray(m) ? {id: m[7]?.id ?? m[1]} : m).filter(Boolean);
+        function nodes(chapter) {
+            const result = [];
+            for (const step of chapters[chapter].steps) {
+                if (step.kind !== 'route' && step.kind !== 'static') continue;
+                const state = conditions(step, chapter);
+                if ((step.night && state.phase !== 'night') || (step.day && state.phase === 'night') ||
+                    (step.tide === 'low' && Math.floor(input.now / 10800000) % 2 !== 0) ||
+                    (step.once && save.adv.gifts?.[step.once])) continue;
+                if (step.kind === 'route') {
+                    if (step.wild) result.push({type: 'wild', name: step.name, step});
+                    continue;
+                }
+                // Chance-based story encounters are handled by the dedicated special acquisition tab.
+                if (step.chance || step.skies || step.caught?.some(id => !save.dex?.[id])) continue;
+                if (step.needs && specialItemCount(save, {region: chapters[chapter].reg, item: step.needs}) < (step.needN || 1)) continue;
+                result.push({...step, type: 'static'});
+            }
+            return result;
+        }
+        return buildDexReport(runtime => {
+            runtime.Game = {
+                S: save, DEX: data.dex, load() {}, ownedMons: () => owned,
+                regionDexIds: ({dex: [start, end]}) => Array.from({length: end - start + 1}, (_, i) => start + i),
+            };
+            runtime.STORY = {REGIONS: data.story.REGIONS, CHAPTERS: chapters, TOWN_TRADES: trades};
+            runtime.CONFIG = data.config;
+            runtime.EVOLUTIONS = data.evolutions;
+            runtime.Adventure = {
+                buildChapter(chapter) { save.adv.nodes = nodes(chapter); },
+                zonePool: (node, chapter) => zonePool(node.step, chapter),
+            };
+        }, input);
+    }
+
     function mountDexCompletion(view, automation, openSpecial) {
         const toolbar = element('div', undefined, 'toolbar');
         const select = (options, label) => {
@@ -7371,7 +7935,9 @@
         const itemName = key => window.I18N_DATA?.['zh-Hans']?.items?.[key] ?? UNDERGROUND_ITEM_NAMES.get(key) ?? key;
 
         function releaseScan(run) {
+            runningPreviews.delete(run);
             run.controller.abort();
+            clearTimeout(run.timeout);
             run.worker?.terminate();
             if (run.url) URL.revokeObjectURL(run.url);
             if (pending === run) pending = null;
@@ -7380,6 +7946,8 @@
             if (pending) releaseScan(pending);
             const run = {controller: new AbortController(), region: region.value, slot: slots()};
             pending = run;
+            run.feature = 'dex';
+            runningPreviews.add(run);
             batch.disabled = true;
             status.textContent = '正在核对本机图鉴和章节遭遇…';
             try {
@@ -7398,19 +7966,14 @@
                     const digest = await crypto.subtle.digest('SHA-256', bytes);
                     const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
                     if (hash !== native.hash) throw Error('游戏程序校验失败，请刷新游戏再试。');
-                    const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
+                    const bundle = new TextDecoder().decode(bytes);
+                    const engine = undergroundEngineSource(bundle);
                     const worker = `onmessage=({data})=>{try{postMessage({report:(${buildDexReport})(function(${native.scope ?? 'a'},e,${native.timer},${native.interval ?? 'uo'},localStorage,document,location,Math){\n${engine}\n},data)})}catch(error){postMessage({error:error.message})}};`;
-                    loaded = {build, worker, names};
+                    loaded = {build, worker, names, bundle};
                 }
                 if (pending !== run) return;
-                run.url = URL.createObjectURL(new Blob([loaded.worker], {type: 'text/javascript'}));
-                run.worker = new Worker(run.url);
-                run.worker.onerror = () => {
-                    if (pending !== run) return;
-                    releaseScan(run);
-                    stopFarm('浏览器无法读取图鉴规则。');
-                };
-                run.worker.onmessage = ({data}) => {
+                const source = loaded;
+                const complete = data => {
                     if (pending !== run) return;
                     releaseScan(run);
                     if (data.error) {
@@ -7436,7 +7999,25 @@
                     }
                 };
                 const specialIds = SPECIAL_TARGETS.map(target => target.id);
-                run.worker.postMessage({raw, key: run.region, now: undergroundNow(), names: loaded.names, specialIds});
+                const input = {raw, key: run.region, now: undergroundNow(), names: source.names, specialIds};
+                const fallback = () => {
+                    if (pending !== run) return;
+                    if (build !== 'c66a5bfb29') return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
+                    let report;
+                    try { report = buildLocalDexReport(source.bundle, input); }
+                    catch (error) { return complete({error: error.message}); }
+                    complete({report});
+                };
+                if (forecastWorkerBlocked || typeof Worker !== 'function') return fallback();
+                try {
+                    run.url = URL.createObjectURL(new Blob([source.worker], {type: 'text/javascript'}));
+                    run.worker = new Worker(run.url);
+                    run.worker.onerror = event => { event.preventDefault?.(); fallback(); };
+                    run.worker.onmessageerror = fallback;
+                    run.worker.onmessage = ({data}) => complete(data);
+                    run.timeout = setTimeout(fallback, 10000);
+                    run.worker.postMessage(input);
+                } catch { fallback(); }
             } catch (error) {
                 if (pending !== run) return;
                 releaseScan(run);
@@ -7670,34 +8251,43 @@
         return {count, denominator, complete, boosted, hits, currentShiny};
     }
 
-    function slotBudget({seed, money, counts}, progress) {
+    // Batch both paths identically so a blocked thread can restart locally
+    // from the same immutable counters without touching any casino controls.
+    function slotBudget({seed, money, counts}, progress, pause) {
+        if (!Number.isSafeInteger(money) || money < 0) throw Error('无法读取当前金币。');
         const units = Math.floor(money / 2500);
-        const rows = [];
-        const total = SLOT_MULTIPLIERS.reduce((n, bet) => n + Math.floor(units / bet), 0);
-        let done = 0;
-        // The current game fixes the line selector at setting 3 (five lines).
-        for (const lines of [5]) {
-            // All fallback spins start at this line setting's original ×1 counter.
-            const prefix = [0];
-            for (const bet of SLOT_MULTIPLIERS) {
+        const rows = [], prefix = [0], lines = 5;
+        const bets = SLOT_MULTIPLIERS.filter(bet => units >= bet);
+        const total = bets.reduce((n, bet) => n + Math.floor(units / bet), 0);
+        let done = 0, partial = 0, offset = 0, last = -1;
+        function advance() {
+            const tick = pause && performance.now();
+            while (rows.length < bets.length) {
+                const bet = bets[rows.length];
                 const spins = Math.floor(units / bet);
-                if (!spins) continue;
-                const key = bet + 'x' + SLOT_LINE_SETTINGS[lines];
-                const start = Number(counts[key] ?? 0);
+                const start = Number(counts[bet + 'x' + SLOT_LINE_SETTINGS[lines]] ?? 0);
                 if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(start + spins))
                     throw Error('无法读取 ×' + bet + ' 的转数。');
-                let primary = 0;
-                for (let i = 0; i < spins; i++) {
-                    primary += predictSlotSpin(seed, bet, lines, start + i).coins;
-                    if (bet === 1 && i < 249) prefix.push(primary);
-                    if (++done % 50000 === 0) progress(Math.floor(done * 100 / total));
+                const limit = Math.min(spins, offset + 512);
+                for (; offset < limit; offset++) {
+                    partial += predictSlotSpin(seed, bet, lines, start + offset, true);
+                    if (bet === 1 && offset < bets[bets.length - 1] - 1) prefix.push(partial);
+                    done++;
                 }
-                const extra = units % bet;
-                const coins = primary + prefix[extra];
-                rows.push({lines, bet, spins, primary, extra, coins});
+                if (offset === spins) {
+                    const extra = units % bet;
+                    const coins = partial + prefix[extra];
+                    if (!Number.isSafeInteger(coins)) throw Error('预计游戏币超出可精确计算的范围。');
+                    rows.push({lines, bet, spins, primary:partial, extra, coins});
+                    offset = partial = 0;
+                }
+                const percent = Math.floor(done * 100 / total);
+                if (percent !== last) { last = percent; progress?.(percent); }
+                if (pause && performance.now() - tick > 10) return pause().then(advance);
             }
+            return rows.sort((a, b) => b.coins - a.coins || (a.spins + a.extra) - (b.spins + b.extra));
         }
-        return rows.sort((a, b) => b.coins - a.coins || (a.spins + a.extra) - (b.spins + b.extra));
+        return advance();
     }
 
     function mountSlotBudget(slots, automation) {
@@ -7774,11 +8364,11 @@
             tick();
         }
 
-        let worker;
+        let job;
         function finish() {
             runningPreviews.delete(button);
-            worker?.terminate();
-            worker = null;
+            job?.worker?.terminate();
+            job = null;
             button.textContent = '按现有金币推荐倍率';
         }
         const fmt = n => n.toLocaleString('zh-CN');
@@ -7786,7 +8376,7 @@
         button.addEventListener('click', () => {
             if (timer) return stop('已停止，已启动的本转仍会结算。');
             report.textContent = '';
-            if (worker) {
+            if (job) {
                 finish();
                 output.textContent = '已停止计算。';
                 return;
@@ -7808,19 +8398,31 @@
                     ${slotBudget}
                     onmessage=({data})=>{try{postMessage({rows:slotBudget(data,p=>postMessage({p}))})}
                     catch(e){postMessage({error:e.message})}}`;
-                const url = URL.createObjectURL(new Blob([code], {type: 'text/javascript'}));
-                try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
-                const current = worker;
+                const current = {worker:null, local:false};
+                job = current;
                 runningPreviews.add(button);
                 button.textContent = '停止计算';
                 output.textContent = '正在比较五线模式各倍率…';
-                worker.onerror = () => {
-                    if (current !== worker) return;
-                    finish();
-                    output.textContent = '浏览器无法运行预算模拟。';
+                const runLocal = async event => {
+                    event?.preventDefault?.();
+                    if (current !== job || current.local) return;
+                    current.local = true;
+                    current.worker?.terminate();
+                    current.worker = null;
+                    const pause = () => new Promise((resolve, reject) => setTimeout(() => {
+                        if (current !== job) reject(Error('已停止计算。'));
+                        else resolve();
+                    },0));
+                    try {
+                        await pause();
+                        const rows = await slotBudget(input, p => receive({data:{p}}), pause);
+                        receive({data:{rows}});
+                    } catch (error) {
+                        receive({data:{error:error.message}});
+                    }
                 };
-                worker.onmessage = ({data}) => {
-                    if (current !== worker) return;
+                const receive = ({data}) => {
+                    if (current !== job) return;
                     if (data.p != null) {
                         output.textContent = '正在比较五线模式各倍率 · ' + data.p + '%';
                         return;
@@ -7841,7 +8443,14 @@
                     start.onclick = () => execute(input, best, build, start);
                     output.append(start, report, more, element('p', '请先打开游戏城老虎机，关闭游戏自带自动旋转。固定五线，按原预算用 ×1 补转，挂机新增金币不追加投注。离开页面会停止。', 'muted'));
                 };
-                worker.postMessage(input);
+                if (forecastWorkerBlocked || typeof Worker !== 'function' || money < 25000000) return runLocal();
+                try {
+                    const url = URL.createObjectURL(new Blob([code], {type:'text/javascript'}));
+                    try { current.worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+                    current.worker.onerror = current.worker.onmessageerror = runLocal;
+                    current.worker.onmessage = event => { if (!current.local) receive(event); };
+                    current.worker.postMessage(input);
+                } catch { runLocal(); }
             } catch (error) {
                 finish();
                 output.textContent = error.message;
@@ -7849,17 +8458,25 @@
         });
     }
 
-    function predictSlotSpin(seed, multiplier, lineCount, count) {
-        const stops = SLOT_STOPS.map((strip, reel) =>
-            Math.floor(hashRoll(`${seed}|slot|${multiplier}x${SLOT_LINE_SETTINGS[lineCount]}:${count}|${reel}`) * strip.length));
-        const wins = [];
-        for (const line of SLOT_LINES.slice(0, lineCount)) {
-            const [first, second, third] = SLOT_STOPS.map((strip, reel) => strip[(stops[reel] + line[reel]) % strip.length]);
-            if (first !== second) continue;
-            if (first === third) wins.push({symbol: first, matches: 3, coins: SLOT_PAYOUTS[first]});
-            else if (first === 'berry' || first === 'koki') wins.push({symbol: first, matches: 2, coins: first === 'berry' ? 2 : 1});
+    function predictSlotSpin(seed, multiplier, lineCount, count, totalOnly = false) {
+        const key = seed + '|slot|' + multiplier + 'x' + SLOT_LINE_SETTINGS[lineCount] + ':' + count + '|';
+        const [a,b,c] = SLOT_STOPS;
+        const left = Math.floor(hashRoll(key + 0) * a.length);
+        const middle = Math.floor(hashRoll(key + 1) * b.length);
+        const right = Math.floor(hashRoll(key + 2) * c.length);
+        const wins = totalOnly ? null : [];
+        let total = 0;
+        for (let i = 0; i < lineCount; i++) {
+            const line = SLOT_LINES[i], first = a[(left + line[0]) % a.length];
+            if (first !== b[(middle + line[1]) % b.length]) continue;
+            const triple = first === c[(right + line[2]) % c.length];
+            const coins = triple ? SLOT_PAYOUTS[first] : first === 'berry' ? 2 : first === 'koki' ? 1 : 0;
+            if (!coins) continue;
+            total += coins;
+            if (wins) wins.push({symbol:first, matches:triple ? 3 : 2, coins});
         }
-        return {wins, coins: wins.reduce((total, win) => total + win.coins, 0) * multiplier};
+        const coins = total * multiplier;
+        return totalOnly ? coins : {wins, coins};
     }
 
     function pusherStonePool(save) {
@@ -7949,6 +8566,67 @@
         });
     }
 
+    async function localTargetWildPlan(bundle, build, {raw, now, target, skip = -1}, signal) {
+        const save = JSON.parse(raw);
+        const {chapter, area, id, once} = target;
+        if (!save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
+        if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
+        if (!save.team?.length) throw Error('请先配置冒险队伍。');
+        if (build !== 'c66a5bfb29') throw Error('该构建尚未核对本地定向路闪。');
+        const {chapters, zonePool} = localDexMap(bundle, save, now);
+        const routes = chapters[chapter].steps.filter(step => step.kind === 'route' && step.wild);
+        const index = routes.findIndex(step => step.name === area);
+        if (index < 0) throw Error('当前路线没有常规目标遭遇点，请稍后重试。');
+        const first = routes.slice(0, index).reduce((sum, step) => sum + step.wild, 0);
+        const activeBerry = key => {
+            const buff = save.buffs?.[key];
+            return buff?.until > now && !(buff.side === 'from' && save.link?.side === 'to') ? buff.key : '';
+        };
+        const rare = activeBerry('rare');
+        const dex = activeBerry('dex') === 'enigma-berry';
+        const rows = zonePool(routes[index], chapter, !!(rare || dex)).filter(row => row.on && row.w > 0);
+        const goal = rows.find(row => row.id === id);
+        if (!goal) throw Error('当前遇敌池没有目标，请检查时段和天气。');
+        // These seven targets are terminal forms. On honey days Munchlax follows Spiritomb.
+        // For berry effects the sum over evolution stages is the denominator of the species roll.
+        const uncommon = new Set([185,280,281,397,400,42,93,266,267,413,416,420,421,446,404,73,224,
+            279,419,441,42301,398,402,164,53,184,311,312,352,67,221,473,308,460,362,478,22,61,75,
+            110,111,112,227,323,354]);
+        const scarce = new Set([113,130,442,214,479,47904,47902,47905,47903,126,47901]);
+        const region = save.mz?.r?.indexOf('sinnoh') ?? -1;
+        const weight = row => {
+            const entry = save.dex?.[row.id];
+            const caught = Array.isArray(entry) ? region >= 0 && (entry[2] & (1 << region)) : entry?.regs?.sinnoh;
+            let w = row.w * (dex && !caught ? 3 : 1);
+            if (rare === 'cheri-berry' && (scarce.has(row.id) || uncommon.has(row.id))) return 0;
+            if (rare === 'bluk-berry' && uncommon.has(row.id) || rare === 'nanab-berry' && scarce.has(row.id)) w *= 2;
+            return w;
+        };
+        const total = rows.reduce((sum, row) => sum + weight(row), 0);
+        if (!weight(goal) || !(total > 0)) throw Error('当前树果会排除目标，请等待效果结束。');
+        const tail = id === 442 ? rows.find(row => row.id === 446) : null;
+        const upper = 1 - (tail ? weight(tail) / total : 0);
+        const lower = upper - weight(goal) / total;
+        const {count, denominator} = wildShinyForecast(save, 'sinnoh', now, build);
+        const seed = encounterSeed(save);
+        const end = count + 300000;
+        if (!isCounter(end)) throw Error('无法读取野外遇敌计数。');
+        const hits = [];
+        let last = Date.now();
+        for (let k = Math.max(count, skip + 1); k < end && hits.length < 3; k++) {
+            if ((k & 2047) === 0 && Date.now() - last >= 10) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+                last = Date.now();
+            }
+            if (signal?.aborted) throw Error('已停止。');
+            if (hashRoll(`${seed}|wild|${k}|0`) >= 1 / denominator ||
+                hashRoll(`${seed}|wildsp|${k}|0`) < .0003) continue;
+            const roll = hashRoll(`${seed}|wildsp|${k}|1`);
+            if (roll >= lower && roll < upper) hits.push(k);
+        }
+        return {hits, count, end, first};
+    }
+
     function mountTargetWild(view, automation) {
         const areas = {442: 'Route 209', 479: 'Vieux Château', 47901: 'Route 227', 47902: 'Route 213',
             47903: 'Route 217', 47904: 'Les Éoliennes', 47905: 'Jardin Trophée'};
@@ -7969,10 +8647,11 @@
         box.append(element('summary', '定向路闪'), controls, info, status, last, cardNote,
             element('p', '需先完成对应首次捕捉。按当前环境推算未来 30 万次野外判定。自动模式会换章、重开并使用游戏自动捕捉，自动点掉途中闪光捕获卡的「继续」。请保持前台。', 'muted'));
         view.append(box);
-        let job, source;
+        let job, source, bundle, cachedBuild;
         function finish(message) {
             runningPreviews.delete(job);
             job?.controller.abort();
+            clearTimeout(job?.timer);
             job?.worker?.terminate();
             if (job?.url) URL.revokeObjectURL(job.url);
             if (automation.owner === 'targetWild') automation.owner = null;
@@ -7983,13 +8662,42 @@
         }
         const caught = (save, id) => (save.fmt === 2 ? save.mz.m : save.mons).filter(mon =>
             Array.isArray(mon) ? (mon[7]?.id ?? mon[1]) === id && mon[7]?.shiny : mon.id === id && mon.shiny).length;
-        const slot = (s, now) => [Math.floor(now / 3600000), ...['shiny','rare','dex'].map(k =>
-            s.buffs?.[k]?.until > now ? s.buffs[k].key : '')].join('|');
+        function slot(save, now) {
+            const buffs = ['shiny','rare','dex'].map(k => {
+                const b = save.buffs?.[k];
+                return b?.until > now && !(b.side === 'from' && save.link?.side === 'to') ? b.key : '';
+            });
+            const dex = save.dex ?? {};
+            const ids = Object.keys(dex);
+            const region = save.mz?.r?.indexOf('sinnoh') ?? -1;
+            const seen = buffs[2] === 'enigma-berry' ? ids.filter(id => {
+                const entry = dex[id];
+                return Array.isArray(entry) ? region >= 0 && (entry[2] & (1 << region)) : entry?.regs?.sinnoh;
+            }).join(',') : '';
+            return [Math.floor(now / 3600000), ...buffs, ids.length, seen].join('|');
+        }
+        async function scanLocal(task) {
+            if (job !== task || !task.pending || task.localPending) return;
+            clearTimeout(task.timer);
+            task.worker?.terminate();
+            task.worker = null;
+            task.localPending = true;
+            status.textContent = '正在本地核对遇敌池和闪光序号…';
+            try {
+                const result = await localTargetWildPlan(bundle, task.build, task.input, task.controller.signal);
+                task.localPending = false;
+                if (job === task) task.accept(result);
+            } catch (e) { if (job === task) finish(e.message); }
+        }
         function scan(task, raw, save, now) {
             task.pending = true;
             task.slot = slot(save, now);
             status.textContent = '正在核对当前遇敌池和闪光序号…';
-            task.worker.postMessage({raw, now, target: task.target, skip: task.skip});
+            task.input = {raw, now, target: task.target, skip: task.skip};
+            if (!task.worker) return scanLocal(task);
+            task.timer = setTimeout(() => scanLocal(task), 12000);
+            try { task.worker.postMessage(task.input); }
+            catch { return scanLocal(task); }
         }
         async function start(auto) {
             if (job) return finish('已停止。');
@@ -8007,14 +8715,17 @@
                 const {build, problem} = gameBuild();
                 if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
                 task.build = build;
-                if (!source) {
+                if (cachedBuild !== build) {
                     const native = UNDERGROUND_TEAM_BUILDS.get(build);
                     const res = await fetch('/bundle/app.' + build + '.js', {signal: task.controller.signal, credentials: 'omit'});
                     if (!res.ok) throw Error('读取游戏程序失败。');
                     const bytes = await res.arrayBuffer();
                     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), x => x.toString(16).padStart(2,'0')).join('');
                     if (hash !== native.hash) throw Error('游戏构建变化，请刷新。');
-                    const engine = undergroundEngineSource(new TextDecoder().decode(bytes));
+                    if (job !== task) return;
+                    bundle = new TextDecoder().decode(bytes);
+                    cachedBuild = build;
+                    const engine = undergroundEngineSource(bundle);
                     source = `onmessage=({data})=>{try{postMessage((${targetWildPlan})(function(${native.scope ?? 'a'},e,${native.timer},${native.interval},localStorage,document,location,Math){\n${engine}\n},data))}catch(e){postMessage({error:e.message})}}`;
                 }
                 if (job !== task) return;
@@ -8023,11 +8734,9 @@
                 if (!save?.adv) throw Error('没有冒险存档。');
                 task.seed = encounterSeed(save);
                 task.initial = caught(save, target.id);
-                task.url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
-                task.worker = new Worker(task.url);
-                task.worker.onerror = () => { if (job === task) finish('定向模拟运行失败。'); };
-                task.worker.onmessage = ({data}) => {
+                task.accept = data => {
                     if (job !== task) return;
+                    clearTimeout(task.timer);
                     if (data.error) return finish(data.error);
                     info.textContent = target.name + ' · ' + target.place + ' · ' + (data.hits.length ?
                         data.hits.map(k => '第 ' + (k - data.count + 1) + ' 次').join('、') : '未来 30 万次未命中');
@@ -8036,25 +8745,45 @@
                     task.pending = false;
                     tick();
                 };
+                if (!forecastWorkerBlocked && typeof Worker === 'function') {
+                    try {
+                        task.url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
+                        const worker = task.worker = new Worker(task.url);
+                        worker.onerror = worker.onmessageerror = () => {
+                            if (task.worker === worker) scanLocal(task);
+                        };
+                        worker.onmessage = ({data}) => {
+                            if (task.worker === worker) task.accept(data);
+                        };
+                    } catch { task.worker = null; }
+                }
                 scan(task, raw, save, undergroundNow());
             } catch (e) { if (job === task) finish(e.message); }
         }
         function tick() {
             if (!job?.auto || job.pending || document.hidden) return;
             try {
+                if (automation.owner !== 'targetWild') return finish('定向获取已停止。');
+                const {target, plan} = job;
+                let raw, save, adv;
+                function checkState() {
+                    raw = localStorage.getItem(SAVE_KEY);
+                    save = JSON.parse(raw);
+                    adv = save?.adv;
+                    const version = gameBuild();
+                    if (!adv || version.problem || version.build !== job.build || encounterSeed(save) !== job.seed)
+                        throw Error('账号或版本变化，已停止。');
+                    if (caught(save, target.id) > job.initial) throw Error('已捕获闪光' + target.name + '，已停止。');
+                    if (adv.zone || adv.event || adv.league || adv.tower || !save.team?.length || adv.capture?.on === false)
+                        throw Error('已停止，请回到普通冒险并开启自动捕捉。');
+                }
+                checkState();
                 // The game's regular autosave can lag several encounters behind live play.
                 if (Date.now() >= (job.syncAt || 0)) {
                     document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
                     job.syncAt = Date.now() + (job.near ? 650 : 5000);
+                    checkState();
                 }
-                const raw = localStorage.getItem(SAVE_KEY);
-                const save = JSON.parse(raw);
-                const adv = save.adv;
-                const {target, plan} = job;
-                if (encounterSeed(save) !== job.seed || gameBuild().build !== job.build) return finish('账号或版本变化，已停止。');
-                if (caught(save, target.id) > job.initial) return finish('已捕获闪光' + target.name + '，已停止。');
-                if (adv.zone || adv.event || adv.league || adv.tower || !save.team?.length || adv.capture?.on === false)
-                    return finish('已停止，请回到普通冒险并开启自动捕捉。');
                 const now = undergroundNow();
                 const battle = adv.battle;
                 const hit = plan.hits[0];
@@ -8084,7 +8813,7 @@
                 }
                 const count = save.wildN ?? save.stats?.battles ?? 0;
                 if (slot(save, now) !== job.slot || count > hit) {
-                    last.textContent = count > hit ? '上次序号 ' + hit + (job.seen === hit ? ' 已遇到，未确认入库。' : ' 已经过，未确认命中。') : '时段或树果变化，已重新预测。';
+                    last.textContent = count > hit ? '上次序号 ' + hit + (job.seen === hit ? ' 已遇到，未确认入库。' : ' 已经过，未确认命中。') : '时段、树果或图鉴变化，已重新预测。';
                     return scan(job, raw, save, now);
                 }
                 const remaining = hit - count;
@@ -9537,6 +10266,8 @@
             status.textContent = '正在读取本机存档并推算挂牌…';
             const controller = new AbortController();
             let url, worker, timer;
+            const preview = {feature: 'trade'};
+            runningPreviews.add(preview);
             try {
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
@@ -9602,6 +10333,7 @@
             } catch (error) {
                 status.textContent = '预测失败 · ' + error.message;
             } finally {
+                runningPreviews.delete(preview);
                 clearTimeout(timer);
                 controller.abort();
                 worker?.terminate();
@@ -9671,7 +10403,7 @@
         menu.setAttribute('aria-label', '插件功能');
         const settings = element('div', undefined, 'plugin-settings');
         const choices = [], badges = [];
-        const taskIndex = {roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
+        const taskIndex = {elite: 8, trade: 9, roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
         let lastRaw, empty = '';
         function updateBadges() {
             if (panel.hidden || menu.hidden || document.hidden) return;
@@ -9689,7 +10421,7 @@
             } catch { empty = ''; }
             const states = {2: empty};
             for (const job of runningPreviews) {
-                const index = job.feature === 'elite' ? 8 : job.feature === 'underground' ? 2 : 7;
+                const index = taskIndex[job.feature] ?? 7;
                 states[index] = '模拟中';
             }
             if (automation.owner) states[taskIndex[automation.owner]] = automation.owner === 'underground' ? '派遣中' : '运行中';
