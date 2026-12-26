@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.75
+// @version      1.3.76
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.76', '修复精英挑战、异色试炼、异色团体战和传说超级团体战在本机估算时需要点两次一键配队的问题。现在点一次就按推荐顺序上阵并核对队员。支持精英第 5 阶重打，换队后保留仅闪光筛选。模拟配队和推荐队伍仍只预览，不会自动开战。'],
         ['1.3.75', '修复浏览器限制计算线程时的老虎机倍率推荐、图鉴补全、定向路闪和精英配队。精英及团体战本机估算需确认后上阵，定向路闪会随图鉴加权变化重算。预测期间暂停定时刷新及自动确认更新。'],
         ['1.3.74', '修复 Chrome 和 Edge 限制计算线程时无法预测世界交换的问题，支持本机计算挂牌、心愿单、手续费、成交及退回时间。改进地下通道本地模拟的出招、命中、异常状态、守卫、换人顺序与好友异色加成。模拟结果仍需手动确认派遣。'],
         ['1.3.73', '修复手机 Edge 地下通道模拟因计算线程被浏览器拦截而停止的问题。辅助线程失败时自动单线程重试，线程不可用时改用本地兼容估算并明确标注。保留单坑、整波、好友借用、收益和省时模式，派遣仍需手动确认。'],
@@ -4380,6 +4381,7 @@
                 LegendZones: {
                     ZONES: zones, ROAM_ZONES: [], get: id => locations.get(id), eliteOpen: available,
                     eliteFoe: zone => zone.id === 386 ? deoxys[Math.floor(monday / 7) % 4] : zone.id,
+                    eliteReplay: (id, tier) => tier === 5 && best(id) >= 5 && !drive.includes(id),
                     eliteNext: next, eliteBest: best, cxOf, eliteTips: (id, foe) => hints[foe] || hints[id] || [],
                     chromaStage(id, foe) {
                         const cx = cxOf(id, foe);
@@ -4444,7 +4446,12 @@
                 const foe = zones.eliteFoe(zone);
                 const next = zone.chromaOf ? 0 : zones.eliteNext(zone.id);
                 const chroma = next ? 0 : zones.chromaStage?.(zone.id, foe);
-                if (!next && chroma !== 1 && chroma !== 2) return [];
+                if (!next && chroma !== 1 && chroma !== 2) {
+                    // Only a live tier V replay picker may request this completed fight.
+                    if (target?.id !== zone.id || target.tier !== 5 || target.megaRaid || zone.chromaOf ||
+                        !zones.eliteReplay?.(zone.id, 5)) return [];
+                    return [{id: zone.id, foe, tier: 5, chroma: 0, replay: true, label: name(foe) + ' #' + foe + ' · 第 5 阶重打'}];
+                }
                 const label = chroma === 2 ? '异色团体战' : chroma === 1 ? '异色试炼' : '第 ' + next + ' 阶';
                 return [{id: zone.id, foe, tier: next || 6, chroma, linked: !!zone.chromaOf, label: name(foe) + ' #' + foe + ' · ' + label}];
             });
@@ -4481,8 +4488,9 @@
         const rankTier = mcap ? 1 : chroma ? 5 : tier;
         const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, rank: rankTier, elite: rankTier, shiny: !!chroma};
         const zone = current.megaRaid ? raid.zone(id) : zones.get(id);
-        const loans = loanRoster(runtime, zone && !zone.wb ? friends : null, names, now, {id, region: zone?.region});
-        if (!zone || zone.wb) loans.info = null;
+        const canBorrow = zone && !zone.wb && !current.replay;
+        const loans = loanRoster(runtime, canBorrow ? friends : null, names, now, {id, region: zone?.region});
+        if (!canBorrow) loans.info = null;
         const usable = save.mons.concat(loans.mons);
         const borrowed = new Set(loans.mons.map(mon => mon.uid));
         const effectiveRanks = new Map();
@@ -4726,7 +4734,7 @@
         }
         // Some builds unlock raids at rank V without a prior shiny trial win.
         const directRaid = chroma === 2 && !current.linked && !zones.cxOf?.(id, foe)?.won && zones.eliteBest(id) >= 5;
-        return {best, alternatives, previous, chroma, foe, loans: loans.info, megaRaid: !!current.megaRaid,
+        return {best, alternatives, previous, chroma, foe, replay: !!current.replay, loans: loans.info, megaRaid: !!current.megaRaid,
             catchRate: current.megaRaid && (mcap || chroma === 2) ? config.ELITE.CHROMA.CATCH : null,
             capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
@@ -4761,6 +4769,9 @@
         }
         if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
         setPickerTeam(picker, best.uids, numbers);
+        const slots = picker.querySelectorAll('#evt-team .slot.filled[data-uid]');
+        if (slots.length !== best.uids.length || best.uids.some((uid, i) => slots[i].dataset.uid !== uid))
+            throw Error('上阵后队员或顺序与推荐不符，请检查当前队伍。');
     }
 
     function setPickerTeam(picker, desired, numbers) {
@@ -4770,7 +4781,8 @@
         const lineup = () => slots().map(slot => slot.dataset.uid);
         const original = lineup();
         if (!search || !grid || !desired.length || !picker.matches('#evt-pick.open')) throw Error('请重新打开配队页。');
-        if (picker.querySelector('#evt-shiny.on, #evt-active [data-clear]:not([data-clear="q"])')) {
+        const shiny = picker.querySelector('#evt-shiny.on');
+        if (picker.querySelector('#evt-active [data-clear]:not([data-clear="q"]):not([data-clear="shiny"]):not([data-clear="all"])')) {
             throw Error('请先清除仓库筛选，再点一键上阵。');
         }
         const query = search.value;
@@ -4817,6 +4829,8 @@
             }
         }
         try {
+            // Temporarily show the entire PC so a rollback can also find non-shiny members.
+            shiny?.click();
             // The game virtualizes the PC. Search by Pokédex number and verify each individual UID.
             if (original.some(uid => !friendUID(uid) && !numbers[uid]) || desired.some(uid => !original.includes(uid) && !find(uid))) {
                 throw Error('仓库成员已变化，请清除筛选后重新模拟。');
@@ -4829,6 +4843,7 @@
             }
         } finally {
             tab(initialTab);
+            if (shiny && !picker.querySelector('#evt-shiny.on')) picker.querySelector('#evt-shiny')?.click();
             filter(query);
             grid.scrollTop = scroll;
         }
@@ -4954,10 +4969,11 @@
                 } catch { return false; }
             }
             if (preview.tier !== 6) {
-                if (!preview.data.local || preview.data.daily) return true;
+                if ((!preview.data.local && !preview.data.replay) || preview.data.daily) return true;
                 try {
                     const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[preview.id];
-                    return ((state?.r || state)?.t || 0) + 1 === preview.tier;
+                    const best = (state?.r || state)?.t || 0;
+                    return preview.data.replay ? best >= 5 && preview.tier === 5 : best + 1 === preview.tier;
                 } catch { return false; }
             }
             try {
@@ -4995,7 +5011,7 @@
                 return;
             }
             const shown = Number(current?.picker.querySelector('#evt-pick-head .evt-leg img[data-id]')?.dataset.id);
-            if (((preview.tier === 6 || preview.data.megaRaid || (preview.data.local && !preview.data.daily)) &&
+            if (((preview.tier === 6 || preview.data.megaRaid || preview.data.replay || (preview.data.local && !preview.data.daily)) &&
                 (!fresh(preview) || (shown && shown !== preview.data.foe))) ||
                 (preview.data.daily && shown !== preview.id)) {
                 output.textContent = '首领或进度已变化，请重新打开配队页。';
@@ -5162,8 +5178,7 @@
                                 return;
                             }
                             if (!data.daily) elitePreview = recommendation;
-                            if (autoEquip && !data.local) useRecommendation();
-                            else if (autoEquip) output.prepend('请确认估算阵容后再点一键配队。');
+                            if (autoEquip) useRecommendation();
                         }
                     } catch (error) { output.textContent = error.message; }
                     finish();
