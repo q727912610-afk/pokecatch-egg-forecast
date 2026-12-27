@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.89
+// @version      1.3.90
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.90', '跟进游戏 v0.6.35 的队伍占位和通道结算。精英一键上阵、收藏和还原跳过忙碌队员，挤占自动归队名额前先确认。地下通道支持 12 个主题，详情显示主题属性，派遣时处理已领取的结算卡，并复核选队页起始层。修复切换训练家后旧好友名单延迟返回的问题，区分寄养赠蛋和异色奖励蛋。'],
         ['1.3.89', '适配游戏构建 cd5ebdd3b7 的孵蛋预测、本地与服务器开蛋提示、指定神兽、特殊获取、晶洞和地下通道召回。配队新增繁茂、工业、冰封、骸骨、巢穴和陨石主题。修正第 250 层起的破墙时间和百变怪招式，最终复算改用同一线程，减少耗时和收益估算波动。修复团体战遮挡结冰洛托姆路线按钮的问题。同步更新战斗模块、简中资源、好友借用名单、精英配队、图鉴、定向路闪、超级石、推币机、挂机经验和世界交换预测。'],
         ['1.3.88', '特殊获取、超级石和地区图鉴新增搜索筛选。优化配队、图鉴、路闪和世界交换的加载重试，修复老虎机计算无响应。通道进度保留模拟层数和道具说明，兼容压缩掉落。修正刷新和队列的战斗保护、燃烧虫蛋任务误停、精英禁招后复用旧推荐、闪光分支提示和收益重复计数。'],
         ['1.3.87', '地下通道队伍进度改为每坑一张卡，显示楼层、结束时间及晶洞、碎片、糖果和金币。展开可对比当前和全程掉落，按层模拟召回，点道具名查看用途。刷新时保留同一趟的展开状态。'],
@@ -395,7 +396,7 @@
         showSeries(output, '不用果也闪', natural);
         showSeries(output, '仅该枚用果才闪', onlyWithBerry);
         output.append(element('p',
-            '两列都以当前亲本和槽位顺序为条件。一颗靛莓果只加成一枚自然蛋；赠蛋会占用蛋号。更换亲本、产蛋或领赠蛋后，请再点一次预测。',
+            '两列都以当前亲本和槽位顺序为条件。一颗靛莓果只加成一枚自然蛋；寄养处排队的赠蛋会占蛋号，对战塔和好友的异色奖励蛋另计。更换亲本、产蛋或领寄养赠蛋后请重新预测。',
             'muted'));
     }
 
@@ -3295,8 +3296,8 @@
                 const url = new URL(typeof input === 'string' ? input : input?.url || input?.href, location.href);
                 const method = url.pathname.match(/^\/rest\/v1\/rpc\/(friends_list|cloud_load|cloud_sync|cloud_sync_p|blob_sync|friend_request|friend_respond|friend_remove|friend_gift|friend_gift_open|friends_clear)$/)?.[1];
                 if (!method || (url.origin !== location.origin && url.origin !== 'https://qglircqqrtgdvxawisoz.supabase.co')) return result;
-                // A blob sync can return just the cards. Never attach a late reply to a different trainer.
-                const requestOwner = method === 'blob_sync' ? trainerKey(JSON.parse(localStorage.getItem(SAVE_KEY))) : null;
+                // Cloud load can establish a new trainer. Other replies belong to the trainer who requested them.
+                const requestOwner = method === 'cloud_load' ? null : trainerKey(JSON.parse(localStorage.getItem(SAVE_KEY)));
                 if (requestOwner === '') return result;
                 if (method === 'friends_list') listRequests++;
                 const order = ++serial;
@@ -4204,6 +4205,7 @@
                     // Compare different lineups on the same 24 independent trials.
                     // Prefer an alternative that can coexist with every other planned bay.
                     for (const pick of plan) {
+                        pick.themeTypes = ready.find(row => row.bay === pick.bay)?.theme.types;
                         const search = searches.get(pick.bay);
                         const other = new Set(plan.filter(row => row !== pick).flatMap(row => row.team.map(mon => mon.uid)));
                         const current = new Set(pick.team.map(mon => mon.uid));
@@ -6369,11 +6371,11 @@
                 if (!lend) return;
                 tab('lend');
                 filter('');
-                return [...lend.querySelectorAll('.pc-cell[data-uid]:not(.evt-lock)')].find(cell => cell.dataset.uid === uid);
+                return [...lend.querySelectorAll('.pc-cell[data-uid]:not(.evt-lock):not(.ug-out)')].find(cell => cell.dataset.uid === uid);
             }
             tab('pc');
             filter(String(numbers[uid]));
-            return [...grid.querySelectorAll('.pc-cell[data-uid]:not(.evt-lock)')].find(cell => cell.dataset.uid === uid);
+            return [...grid.querySelectorAll('.pc-cell[data-uid]:not(.evt-lock):not(.ug-out)')].find(cell => cell.dataset.uid === uid);
         }
         function tap(node) {
             if (!node?.isConnected || !picker.classList.contains('open')) throw Error('成员已变化，请重新模拟。');
@@ -6401,11 +6403,16 @@
             if (original.some(uid => friendUID(uid) ? verifyGuests && !lend : !numbers[uid]) || desired.some(uid => !original.includes(uid) && !find(uid))) {
                 throw Error('仓库成员已变化，请清除筛选后重新模拟。');
             }
+            // v0.6.35 drops overflow teamAway entries permanently, even if the lineup is restored.
+            const away = picker.querySelectorAll('#evt-team .slot.evt-gone').length;
+            const lost = away && desired.length + away - picker.querySelectorAll('#evt-team .slot[data-slot]').length;
+            if (lost > 0 && !window.confirm('换队会占用 ' + lost + ' 个灰色位置，对应的宝可梦将无法自动归队。即使点“还原”也无法恢复这些占位。继续换队吗？'))
+                throw Error('已取消换队，保留原阵容和灰色占位。');
             try { setTeam(desired); }
             catch {
                 try { setTeam(original); }
                 catch { throw Error('换队未完成，请核对当前队员。'); }
-                throw Error('换队失败，已恢复原阵容。');
+                throw Error(lost > 0 ? '已恢复可用队员，请检查灰色占位。' : '换队失败，已恢复原阵容。');
             }
         } finally {
             tab(initialTab);
@@ -7509,6 +7516,16 @@
                 if (!respectsQuota(plan.slice(i), readSave())) throw Error('队员重复或剩余好友借用次数不足。');
                 const uids = row.team.map(mon => mon.uid);
                 const fromSelector = '[data-ug-from="' + row.bay + '"]';
+                // A collected reward can still cover an idle bay. Only dismiss the receipt for the requested bay.
+                const receipt = screen()?.querySelector('.ug-bay[data-bay="' + row.bay + '"] button[data-ug-paid="' + row.bay + '"]');
+                if (receipt) {
+                    receipt.click();
+                    await until(run, () => screen()?.querySelector('.ug-bay.idle[data-bay="' + row.bay + '"]'),
+                        3500, '请先确认 ' + (row.bay + 1) + ' 号坑的结算卡，再派遣。');
+                    if (running !== run) return;
+                    if (document.hidden || view.hidden || !view.getClientRects().length || automation.owner !== 'underground' ||
+                        document.querySelector('#evt-pick.open')) throw Error('派遣页面已变化，请重试。');
+                }
                 const from = checkDeparture(run, row).querySelector(fromSelector);
                 if (from && Number(from.value) !== row.from) {
                     if (![...from.options].some(option => Number(option.value) === row.from)) throw Error('起始楼层未解锁。');
@@ -7526,7 +7543,9 @@
                     const bay = checkDeparture(run, row);
                     const selected = [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
                     if (selected.length !== 3 || selected.some((node, j) => node.dataset.uid !== uids[j]) ||
-                        Number(bay.querySelector(fromSelector)?.value ?? 1) !== row.from) throw Error('队伍或出发楼层核对失败。');
+                        Number(bay.querySelector(fromSelector)?.value ?? 1) !== row.from ||
+                        Number(picker.querySelector('#evt-go ' + fromSelector)?.value ?? row.from) !== row.from)
+                        throw Error('队伍或出发楼层核对失败。');
                     const go = picker.querySelector('#evt-go button.mp-go');
                     if (!go || go.disabled || !picker.matches('#evt-pick.open')) throw Error(go?.title || '当前队伍无法出发。');
                     go.click();
@@ -7783,6 +7802,10 @@
             const more = element('details');
             more.open = !!pits.querySelector('[data-bay="' + row.bay + '"] > details')?.open;
             more.append(element('summary', row.alternative ? '收益与队员详情 · 备选队对比' : '收益与队员详情'), element('p', members(row)));
+            if (Array.isArray(row.themeTypes)) {
+                const labels = row.themeTypes.map(key => GEODE_TYPE_NAMES[key]).filter(Boolean);
+                if (labels.length) more.append(element('p', '主题属性 · ' + labels.join(' / '), 'muted'));
+            }
             const guest = row.team.find(mon => mon.loan);
             if (guest) more.append(element('p', '借自 ' + guest.loan.source + ' · 今日可借 1 次 · 模拟时金币、碎片和道具 +' +
                 Math.round(guest.loan.bonus * 100) + '%（已计入）', 'egg-shiny'));
