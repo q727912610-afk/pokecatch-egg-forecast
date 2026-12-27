@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.85
+// @version      1.3.86
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.86', '默认开启前台挂机 30 分钟刷新、5 分钟无进展检测、自动恢复和任务完成或异常提醒，可手动关闭。修复浏览器限制计算线程时世界交换预测无法启动的问题，补齐异色挂牌和神秘交换结算，预测中可随时停止。'],
         ['1.3.85', '适配游戏构建 9cd34683c1 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新地下通道多主题配队的战斗模块和简中资源，适配精英配队的首领数据及世界交换的计时、成交、退回和神秘异色重选。同步支持地区图鉴、定向路闪、超级石、推币机和挂机经验预测。'],
         ['1.3.84', '适配游戏构建 69ed3ef602 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新地下通道多主题配队的战斗模块与简中资源，适配精英配队的首领数据和世界交换的成交、退回与神秘异色重选。同步支持地区图鉴、定向路闪、超级石、推币机和挂机经验预测。'],
         ['1.3.83', '适配游戏 dcec7d513c 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、晶洞预测和地下通道召回。更新多主题配队的战斗模块与简体中文资源，同步适配精英配队、地区图鉴、定向路闪、超级石、推币机、挂机经验和世界交换预测。'],
@@ -447,7 +448,12 @@
         const caption = element('span');
         setting.append(toggle, caption);
         panel.querySelector('.plugin-settings').prepend(setting);
-        try { toggle.checked = sessionStorage.getItem(refreshKey) === '1'; } catch {}
+        toggle.checked = true;
+        try { toggle.checked = sessionStorage.getItem(refreshKey) !== '0'; } catch {}
+        try {
+            const saved = localStorage.getItem(refreshKey);
+            if (saved !== null) toggle.checked = saved !== '0';
+        } catch {}
         let elapsed = 0;
         let lastTick = null;
         let unloading = false;
@@ -489,10 +495,9 @@
             location.reload();
         }
         toggle.addEventListener('change', () => {
-            try {
-                if (toggle.checked) sessionStorage.setItem(refreshKey, '1');
-                else sessionStorage.removeItem(refreshKey);
-            } catch { toggle.checked = false; }
+            const enabled = toggle.checked ? '1' : '0';
+            try { sessionStorage.setItem(refreshKey, enabled); } catch {}
+            try { localStorage.setItem(refreshKey, enabled); } catch {}
             elapsed = 0;
             lastTick = null;
             tickRefresh();
@@ -11372,6 +11377,9 @@
     // Only load the market and settlement code from a verified public bundle, in the worker.
     const WORLD_TRADE_BUILDS = new Set(['34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1']);
 
+    // Check the same offers and settlements with Worker disabled whenever the layout changes.
+    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1']);
+
     // This path uses only data tables from the verified release and the
     // player's snapshot. All mutations are private to this one forecast.
     function localExchangeEngine(bundle, raw, now, build) {
@@ -11379,7 +11387,9 @@
         if (save.fmt === 2) {
             save.mons = save.mz?.m?.map(row => Array.isArray(row) ? {
                 uid: row[0], id: row[1], level: row[2], xp: row[3], reg: save.mz.r?.[row[4]], shiny: false,
-                caughtAt: Number.isFinite(row[6]) ? parseInt(String(row[0]).slice(0,8),36) + row[6] : undefined, ...row[7],
+                caughtAt: typeof row[0] === 'string' && /^[0-9a-z]{8}/.test(row[0]) &&
+                    Number.isSafeInteger(row[6]) && Math.abs(row[6]) < 1e15 ?
+                    parseInt(row[0].slice(0,8),36) + row[6] : undefined, ...row[7],
             } : row);
             for (const [id, row] of Object.entries(save.dex || {})) if (Array.isArray(row))
                 save.dex[id] = {caught: row[0], firstAt: row[1], shiny: row[3], n: row[4]};
@@ -11521,8 +11531,8 @@
         };
         const groupOf = key => !save.link ? 'all' : (key === 'kanto2' ? 'johto' : key) === save.link.to ? 'to' : 'from';
         const normalCaught = id => save.dex[id]?.n === 1 || save.dex[base(id)]?.n === 1;
-        const stock = [...save.mons, ...(save.pension?.mons || []).map(m=>m.mon),
-            ...(save.under?.slots || []).flatMap(row => row.mons || []).filter(m=>!m.lent)];
+        const under = (save.under?.slots || []).flatMap(row => row?.mons || []).filter(m => m && !m.lent);
+        const stock = [...save.mons, ...(save.pension?.mons || []).map(m=>m?.mon), ...under];
         const ownedNormal = new Set(stock.filter(m=>m && !m.shiny).map(m=>m.id));
         for (const [id,d] of Object.entries(save.dex)) if (d && d.n == null)
             d.n = (!d.shiny || ownedNormal.has(+id) || d.caught >= 2) ? 1 : 0;
@@ -11557,8 +11567,8 @@
             return alive.length === 1 ? alive[0] : null;
         }
         const game = {S:save, DEX:dex, PREVO:parent, familyKids, regionOfDex,groupOf,onSideWild,tierIndex,
-            normalCaught,shinyGot:id=>shiny.has(id),questTrade,shinyTradeOk,roadLastUid,load(){},
-            underMons:()=> (save.under?.slots || []).flatMap(row=>row.mons || []).filter(m=>!m.lent),
+            normalCaught:config.WORLD_TRADE.SHINY_MYST ? undefined : normalCaught,shinyGot:id=>shiny.has(id),questTrade,shinyTradeOk,roadLastUid,load(){},
+            underMons:()=>under,
             pension:()=>save.pension?.mons ? save.pension : {mons:[],eggs:[]},
             tradeBlock(m,{last}) {
                 const id=m.id;
@@ -11745,7 +11755,7 @@
             return entries?.length ? entries[hash(seed)%entries.length] : id;
         }
         return {random,hash,score,shinyScore,lastRegion,trainerFor,trainer,trainers,moodLevel,mood,speed,tier,
-            caps,day,worldForm,shinyDemand,isLast,setTime,delayMin,shinyLast,monScore};
+            caps,day,worldForm,shinyDemand,isLast,setTime,delayMin,shinyLast,monScore,relativeValue};
     }
 
     // Generate the local forecast from an immutable stock list. Only listing
@@ -11756,6 +11766,19 @@
         const minute = 60000, trainer = game.S.trainer?.id || '';
         const base = id => forms.baseOf(id) ?? id;
         const stream = name => random(hash(name));
+        // Layout 18+ adds an independent extra batch and a stable choice per species.
+        const expanded = !!cfg.SHINY_MYST;
+        function selectOffer(ids, key) {
+            const seed = hash(key);
+            let best = -1, selected;
+            for (const id of ids) {
+                let n = Math.imul(seed ^ Math.imul(id, 0x9e3779b1), 0x85ebca6b);
+                n = Math.imul(n ^ (n >>> 13), 0xc2b2ae35);
+                const rank = (n ^ (n >>> 16)) >>> 0;
+                if (rank > best) { best = rank; selected = id; }
+            }
+            return selected;
+        }
         const pick = (rng, ids) => ids[Math.floor(ids.length * rng())];
         const positive = key => stream(key)() || 1e-9;
         const distance = (x,y) => Math.abs(Math.log(x / y));
@@ -11830,18 +11853,38 @@
                 const absent = all.filter(id => !held.has(id));
                 const requests = absent.length ? absent : all;
                 const sorted = requests.slice().sort((x,y) => score(x) - score(y));
-                const common = all.filter(id => game.normalCaught(id));
+                const common = expanded ? [] : all.filter(id => game.normalCaught(id));
                 const missing = all.filter(id => !seen.has(id));
                 const ratio = all.length ? (all.length - missing.length) / all.length : 0;
                 return {level, all, owned, tradable, requests: weights(requests, score), any: weights(all, score),
                     band: weights(sorted, score), prices: sorted.map(score), missing,
-                    standard: common.length && weights(common, rate), both: common.filter(id => seen.has(id)),
+                    standard: !expanded && common.length && weights(common, rate),
+                    shinyPool: expanded && weights(all, shinyScore),
+                    both: (expanded ? all : common).filter(id => seen.has(id)),
                     chance: (cfg.SHINY_ACCEPT ?? .1) * Math.max(cfg.SHINY_FLOOR || 0, ratio), retain: keepRate(ratio)};
             });
             const supply = weights(ids, rate);
             return {groups, ids: new Set(ids), rate, supply, perMinute: supply.total / cfg.LIFE,
                 options, known, held, start: view === 'all' ? 'world-' : 'world-' + view + '-',
                 batches: new Map(), daily: new Map()};
+        }
+        // Reconstruct which shiny entries were known at the opening minute of an offer.
+        const recent = expanded && Array.isArray(game.S.shinyNew) ? game.S.shinyNew.filter(Array.isArray) : [];
+        function atMinute(state, at) {
+            if (!recent.length) return state;
+            const hidden = recent.filter(row => row[1] >= at*minute).map(row => row[0]);
+            if (!hidden.length) return state;
+            if (state.prior?.count === hidden.length && state.prior.multiplier === state.multiplier) return state.prior;
+            const removed = new Set(hidden);
+            const known = id => !removed.has(id) && state.known(id);
+            const groups = state.groups.map(group => {
+                const missing = group.all.filter(id => !known(id));
+                const ratio = group.all.length ? (group.all.length - missing.length) / group.all.length : 0;
+                return {...group, missing, lack: missing.length && weights(missing,shinyScore),
+                    both: group.both.filter(known), chance: (cfg.SHINY_ACCEPT ?? .1) * Math.max(cfg.SHINY_FLOOR || 0, ratio),
+                    retain: keepRate(ratio)};
+            });
+            return state.prior = {...state, prior:null, groups, known, count:hidden.length};
         }
         function balanced(group, id, rng) {
             const {band, prices} = group, value = score(id), family = base(id);
@@ -11860,7 +11903,7 @@
                 owner_wt: person.i, give_id: offer, give_shiny: shiny, give_lv: level, want_id: want,
                 reg: game.regionOfDex(offer), from: start, expires_at: date(end)};
         }
-        function create(state, at, index, offered, rng, wish) {
+        function create(state, at, index, offered, rng, wish, extra = false) {
             const level = game.tierIndex(offered), group = state.groups[level];
             if (offered === 666 && forms.vivillonAll) offered = pick(rng, forms.vivillonAll());
             if (!group || group.all.length < 2) return;
@@ -11884,7 +11927,7 @@
             if (!swap && ask === initial) return;
             const begin = at * minute + Math.floor(rng() * minute);
             const length = Math.min(cfg.LIFE_MAX, 1 - Math.log(1 - rng()) * cfg.LIFE);
-            const shiny = wish ? wish.shiny : rng() < cfg.BOARD_SHINY;
+            const shiny = wish ? wish.shiny : extra || rng() < cfg.BOARD_SHINY;
             const lv = 10 + Math.floor(rng() * 50);
             const tag = key + ':' + offered;
             let any = false, mystery = false, unavailable = false, duplicate = false, min = 0;
@@ -11901,10 +11944,10 @@
                 const allowed = swap ? variants.filter(n => n !== offered && group.tradable.includes(n)) :
                     group.tradable.filter(n => base(n) !== initial);
                 if (acc() < group.chance * boost && (any || allowed.length)) {
-                    if (!any) ask = pick(acc, allowed);
+                    if (!any) ask = expanded ? selectOffer(allowed, 'own:' + key) : pick(acc, allowed);
                 } else if (!swap && !wish && group.both.length > 1 &&
                     acc() < (cfg.SHINY_DUP || 0) * boost && (any || allowed.length)) {
-                    if (!any) ask = pick(acc, allowed);
+                    if (!any) ask = expanded ? selectOffer(allowed, 'own:' + key) : pick(acc, allowed);
                     duplicate = true;
                 } else {
                     unavailable = true;
@@ -11912,14 +11955,20 @@
                     const unseen = swap && variants.filter(n => n !== offered && !state.known(n));
                     if (unseen.length) ask = pick(acc, unseen);
                     else {
-                        if (group.lack) for (let n = 0; n < 6 && (!n || base(ask) === initial); n++)
-                            ask = group.lack.draw(acc);
+                        if (group.lack) for (let n = 0; n < 6 && (!n || base(ask) === initial); n++) {
+                            ask = null;
+                            if (expanded) for (let attempt = 0; attempt < 40 && ask == null; attempt++) {
+                                const candidate = group.shinyPool.draw(acc);
+                                if (!state.known(candidate)) ask = candidate;
+                            }
+                            ask ??= group.lack.draw(acc);
+                        }
                         if (base(ask) === initial) return;
                     }
                 }
                 if (!swap && !wish) {
                     mystery = !any && !duplicate && stream('myst:' + tag)() < (cfg.MYSTERY_SHARE || 0);
-                    if (!mystery && !unavailable && !duplicate && !game.normalCaught(offered) && group.standard) {
+                    if (!mystery && !unavailable && !duplicate && group.standard && !game.normalCaught(offered)) {
                         const draw = stream('lack:' + key);
                         let alternate = group.standard.draw(draw);
                         for (let pass = 0; pass < 6 && alternate === base(ask); pass++) alternate = group.standard.draw(draw);
@@ -11929,11 +11978,11 @@
                         if (any || base(alternate) !== base(ask)) offered = alternate;
                     }
                     const redirect = !unavailable && !duplicate && (mystery || !state.known(base(offered))) &&
-                        stream('new:' + key)() >= group.retain;
+                        (extra || stream('new:' + key)() >= group.retain);
                     if (redirect) { duplicate = true; mystery = false; }
                     if (duplicate) {
                         const both = group.both.filter(n => base(n) !== base(ask) && base(n) !== initial);
-                        if (both.length) offered = pick(stream('lack:' + key), both);
+                        if (both.length) offered = expanded ? selectOffer(both, 'lack:' + key) : pick(stream('lack:' + key), both);
                         else if (redirect) return;
                     }
                 }
@@ -11947,12 +11996,12 @@
                     } else if (choices.length) {
                         const close = choices.filter(n => metric(n) <= Math.log(cfg.SHINY_BAND));
                         const roll = stream('band:' + key);
-                        if (close.length) ask = pick(roll, close);
+                        if (close.length) ask = expanded ? selectOffer(close, 'band:' + key) : pick(roll, close);
                         else if (!latest) ask = nearest(choices, metric);
                         else {
                             const recent = group.missing.filter(n => isLast(n) && n !== base(offered));
                             if (!recent.length) return;
-                            ask = pick(roll, recent);
+                            ask = expanded ? selectOffer(recent, 'band:' + key) : pick(roll, recent);
                         }
                     }
                 }
@@ -11981,7 +12030,7 @@
                 nearest(ids, n => -Math.log(positive(tag + ':' + key + ':' + n)) / rate(n));
             const good = [], fallback = [];
             for (const group of open) for (const id of group.missing) {
-                if (!game.normalCaught(id)) continue;
+                if (!expanded && !game.normalCaught(id)) continue;
                 const metric = n => distance(shinyScore(id),shinyScore(n));
                 const all = group.tradable.filter(n => base(n) !== id);
                 const asks = all.filter(n => metric(n) <= Math.log(cfg.SHINY_BAND || 1.8));
@@ -11995,7 +12044,7 @@
                 const id = race(available.map(r => r.id),'sgive',state.rate);
                 const offer = available.find(r => r.id === id), ask = race(offer.asks,'sask');
                 const variants = (state.options.get(id) || []).filter(n =>
-                    game.tierIndex(n) === offer.level && game.normalCaught(n));
+                    game.tierIndex(n) === offer.level && (expanded || game.normalCaught(n)));
                 const give = variants.length ? race(variants, 'sform') : id;
                 const lv = 10 + Math.floor(positive('slv:' + key) * 50);
                 row = listing(state.start + 's' + slot + '-' + give + '-' + ask,
@@ -12027,14 +12076,24 @@
             for (const at of state.batches.keys()) if (at < first) state.batches.delete(at);
             for (let at = first; at <= current; at++) {
                 let batch = state.batches.get(at);
+                if (!batch && at < current - 5) continue;
+                const frame = atMinute(state, at);
                 if (!batch) {
-                    if (at < current - 5) continue;
                     const rng = stream('world:' + at + ':' + trainer);
                     const count = Math.floor(state.perMinute) + Number(rng() < state.perMinute % 1);
                     const rows = [];
                     for (let i = 0; i < count; i++) {
-                        const row = create(state, at, i, state.supply.draw(rng), rng);
+                        const row = create(frame, at, i, state.supply.draw(rng), rng);
                         if (row) rows.push(row);
+                    }
+                    if (expanded && cfg.SHINY_MORE) {
+                        const extra = stream('more:' + at + ':' + trainer);
+                        const expected = state.perMinute * (cfg.BOARD_SHINY || 0) * cfg.SHINY_MORE;
+                        const n = Math.floor(expected) + Number(extra() < expected % 1);
+                        for (let i=0; i<n; i++) {
+                            const row = create(frame, at, 'x' + i, state.supply.draw(extra), extra, null, true);
+                            if (row) rows.push(row);
+                        }
                     }
                     batch = {rows, wishes:new Map()};
                     state.batches.set(at,batch);
@@ -12048,7 +12107,7 @@
                     if (!batch.wishes.has(id)) {
                         const rng = stream('wish:' + at + '|' + id + ':' + trainer);
                         const chance = (cfg.WISH_RATE || 0) * (target.shiny ? cfg.BOARD_SHINY ?? 1 : 1);
-                        batch.wishes.set(id, rng() < chance ? create(state, at, 'w' + id, target.id, rng, target) : null);
+                        batch.wishes.set(id, rng() < chance ? create(frame, at, 'w' + id, target.id, rng, target) : null);
                     }
                     show(batch.wishes.get(id));
                 }
@@ -12094,9 +12153,10 @@
             }
             return null;
         }
-        function updateMystery(offer) {
+        const mystery = api.config.SHINY_MYST;
+        function poolFor(offer) {
             const family = new Set();
-            const nursery = (game.S.pension?.mons || []).map(row => row.mon);
+            const nursery = (game.S.pension?.mons || []).map(row => row?.mon);
             const own = [offer.mon, ...game.S.mons, ...nursery, ...game.underMons()];
             const base = id => forms?.baseOf?.(id) ?? id;
             for (const mon of own) {
@@ -12117,8 +12177,7 @@
                     }
                 }
             }
-            const unavailable = species => family.has(species) || !game.normalCaught(species);
-            if (!unavailable(offer.anyId)) return;
+            const unavailable = species => family.has(species) || (!mystery && !game.normalCaught(species));
             const ownedTier = game.tierIndex(offer.mon.id);
             const regions = new Set(story.REGIONS.filter(r => r.open && r.dex).map(r => game.regionOfDex(r.dex[0])));
             const valid = [], preferred = [];
@@ -12132,11 +12191,55 @@
                 valid.push(species);
                 if (!unavailable(species)) preferred.push(species);
             }
-            const targets = preferred.length ? preferred : valid;
-            if (targets.length) offer.anyId = targets[listingSeed(offer.id + ':again') % targets.length];
+            return {unavailable, ids: preferred.length ? preferred : valid};
         }
+        function pick(offer, ids, band, key, force) {
+            const [lo, hi] = mystery.BANDS[band];
+            const candidates = [];
+            let best, min = Infinity;
+            for (const id of ids) {
+                const ratio = 1 / api.relativeValue(offer.mon, id);
+                if (ratio >= lo && ratio <= hi) candidates.push(id);
+                if (force && ratio < min) { best = id; min = ratio; }
+            }
+            if (!candidates.length) return best;
+            const roll = api.random(api.hash(offer.id + ':' + key))();
+            return candidates[Math.floor(roll * candidates.length)];
+        }
+        function mystTick(offer, through, pool) {
+            if (!offer.at || offer.no != null || offer.ready) return;
+            const last = offer.expires - 5 * minute;
+            const third = (offer.expires - offer.at) / 3;
+            const band = t => Math.min(2, Math.floor((t - offer.at) / third));
+            const choose = (t, b, key, force) => {
+                const id = pick(offer, pool().ids, b, key, force);
+                if (!id) return false;
+                Object.assign(offer, {ready: Math.round(t), anyId: id, mb: b, no: false});
+                return true;
+            };
+            let t = offer.mt || offer.at;
+            for (let i = offer.mk || 0; i < 1000; i++) {
+                const draw = api.random(api.hash(offer.id + ':' + i));
+                const roll = draw();
+                const wait = i ? mystery.EVERY[band(t)] :
+                    mystery.FIRST[0] + (mystery.FIRST[1] - mystery.FIRST[0]) * draw();
+                t += wait * minute / (api.speed(t) || 1);
+                if (t > last) {
+                    if (through >= last && !(offer.sure && choose(last, 2, 'end', true))) offer.no = true;
+                    return;
+                }
+                if (t > through) return;
+                if (roll < mystery.P[0] + mystery.P[1] * (offer.pop || 0) && choose(t, band(t), i + ':pick')) return;
+                offer.mk = i + 1;
+                offer.mt = t;
+            }
+        }
+        if (mystery) api.mystTick = mystTick;
         return function settle(offer, expires) {
-            if (offer.no == null && !offer.ready && offer.tx && offer.at) {
+            let cached;
+            const pool = () => cached ??= poolFor(offer);
+            if (mystery && offer.myst) mystTick(offer, expires, pool);
+            else if (offer.no == null && !offer.ready && offer.tx && offer.at) {
                 const hit = scan(offer, expires);
                 if (hit != null) {
                     offer.ready = Math.round(hit);
@@ -12148,7 +12251,11 @@
                 const chance = Math.min(0.95, offer.ask * api.mood(offer.ready));
                 offer.no = offer.roll >= chance;
             }
-            if (!offer.no && offer.want === 0 && offer.anyId) updateMystery(offer);
+            if (!offer.no && offer.want === 0 && offer.anyId && pool().unavailable(offer.anyId)) {
+                const {ids} = pool();
+                const choice = mystery && offer.myst && pick(offer, ids, offer.mb || 0, 'again');
+                offer.anyId = choice || ids[listingSeed(offer.id + ':again') % ids.length] || offer.anyId;
+            }
         };
     }
 
@@ -12701,9 +12808,15 @@
         for (const input of [type, when, match]) input.addEventListener('change', filter);
         search.addEventListener('input', filter);
         more.addEventListener('click', page);
+        let current;
         scan.addEventListener('click', async () => {
-            if (scan.disabled) return;
-            scan.disabled = range.disabled = true;
+            if (current) {
+                current.stop();
+                status.textContent = '已停止预测。';
+                return;
+            }
+            scan.textContent = '停止预测';
+            range.disabled = true;
             more.hidden = filters.hidden = true;
             report = null;
             matches = [];
@@ -12712,80 +12825,106 @@
             count.textContent = '';
             status.textContent = '正在读取本机存档并推算挂牌…';
             const controller = new AbortController();
+            const {signal} = controller;
             let url, worker, timer;
-            const preview = {feature: 'trade'};
+            const preview = current = {feature: 'trade', stop};
             runningPreviews.add(preview);
+            // Progress from an aborted fetch must not overwrite a new run.
+            const progress = {set textContent(message) {
+                if (current === preview) status.textContent = message;
+            }};
+            function releaseWorker() {
+                clearTimeout(timer);
+                worker?.terminate();
+                worker = null;
+                if (url) URL.revokeObjectURL(url);
+                url = null;
+            }
+            function stop() {
+                if (current !== preview) return;
+                current = null;
+                runningPreviews.delete(preview);
+                controller.abort();
+                releaseWorker();
+                scan.textContent = '读取并预测';
+                range.disabled = false;
+            }
             try {
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
                 if (problem || !native || !WORLD_TRADE_BUILDS.has(build)) throw Error('此版本的世界交换规则尚未核对。');
                 if (!localStorage.getItem(SAVE_KEY)) throw Error('找不到本机存档，请先进入游戏。');
                 if (loaded?.build !== build) {
-                    const bytes = await verifiedForecastBundle(build, native, status);
+                    const bytes = await verifiedForecastBundle(build, native, progress, signal);
+                    if (signal.aborted) return;
                     loaded = {build, bundle: new TextDecoder().decode(bytes)};
                 }
-                if (!loaded.names || !loaded.names[1]) {
+                if (!loaded.names?.[1]) {
                     // A missing language resource must not prevent local simulation.
-                    timer = setTimeout(() => controller.abort(), 3000);
-                    loaded.names = await undergroundTeamNames(native.names, controller.signal);
+                    const namesJob = new AbortController();
+                    signal.addEventListener('abort', () => namesJob.abort(), {once:true});
+                    timer = setTimeout(() => namesJob.abort(), 3000);
+                    const names = await undergroundTeamNames(native.names, namesJob.signal);
+                    if (signal.aborted) return;
                     clearTimeout(timer);
+                    loaded.names = names;
                 }
                 status.textContent = '正在本机计算世界交换…';
                 const input = {raw: localStorage.getItem(SAVE_KEY), names: {...loaded.names},
                     translations: window.I18N?.['zh-Hans'], now: Date.now(), minutes: Number(range.value)};
-                const portable = native.tradeLayout === 17;
+                const portable = LOCAL_WORLD_TRADE_BUILDS.has(build);
                 let retry = forecastWorkerBlocked || typeof Worker !== 'function' || loaded.useLocal;
+                let result;
                 if (!retry) {
                     try {
                         loaded.blob ??= new Blob([worldTradeWorkerSource(loaded.bundle, native)], {type:'text/javascript'});
                         url = URL.createObjectURL(loaded.blob);
                         worker = new Worker(url);
-                        report = await new Promise((resolve, reject) => {
+                        result = await new Promise((resolve, reject) => {
+                            signal.addEventListener('abort', () => reject(Error('已停止预测。')), {once:true});
                             timer = setTimeout(() => reject(Error('预测超时，请缩短预测时长重试。')),45000);
                             worker.onerror = event => {
                                 event.preventDefault?.();
                                 reject(Error('浏览器未能启动交换计算。'));
                             };
                             worker.onmessageerror = () => reject(Error('浏览器未能读取交换结果。'));
-                            worker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.report);
+                            worker.onmessage = ({data}) => data?.report ? resolve(data.report) :
+                                reject(Error(data?.error || '浏览器未能读取交换结果。'));
                             worker.postMessage(input);
                         });
                     } catch (error) {
+                        if (signal.aborted) return;
                         if (!portable) throw error;
-                        clearTimeout(timer);
-                        worker?.terminate();
-                        worker = null;
+                        releaseWorker();
                         retry = loaded.useLocal = true;
                     }
                 }
                 if (retry) {
                     if (!portable) throw Error('该游戏版本暂不支持无计算线程的交换预测。');
                     let last = -1;
-                    const pause = at => {
+                    const pause = async at => {
                         const done = Math.max(0,Math.min(input.minutes,Math.floor((at - input.now)/60000)));
                         if (done !== last) {
                             last = done;
-                            status.textContent = done ? '本机预测中 · 已计算 ' + done + ' / ' + input.minutes + ' 分钟' : '正在本机核对当前挂牌…';
+                            progress.textContent = done ? '本机预测中 · 已计算 ' + done + ' / ' + input.minutes + ' 分钟' : '正在本机核对当前挂牌…';
                         }
-                        return new Promise(resolve => setTimeout(resolve,0));
+                        await new Promise(resolve => setTimeout(resolve,0));
+                        if (signal.aborted) throw Error('已停止预测。');
                     };
                     await pause(input.now);
                     const engine = localExchangeEngine(loaded.bundle, input.raw, input.now, build);
-                    report = await worldTradeReport(engine, input, pause);
+                    result = await worldTradeReport(engine, input, pause);
                 }
+                if (signal.aborted) return;
+                report = result;
                 status.textContent = '本机时间 ' + clock(report.now) + ' 至 ' + clock(report.end) + ' · 仅预测，不会交换';
                 overview();
                 filters.hidden = false;
                 filter();
             } catch (error) {
-                status.textContent = '预测失败 · ' + error.message;
+                if (!signal.aborted) status.textContent = '预测失败 · ' + error.message;
             } finally {
-                runningPreviews.delete(preview);
-                clearTimeout(timer);
-                controller.abort();
-                worker?.terminate();
-                if (url) URL.revokeObjectURL(url);
-                scan.disabled = range.disabled = false;
+                stop();
             }
         });
     }
@@ -12812,7 +12951,7 @@
         const time = date => new Date(date).toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false});
         const load = (storage, key) => { try { return JSON.parse(storage.getItem(key)); } catch { return null; } };
         const read = () => { try { return pcSnapshot(); } catch { return null; } };
-        const defaults = () => ({gold:0, limits:{}, notify:true, desktop:false, idle:0, heal:false});
+        const defaults = () => ({defaultsVersion:2, gold:0, limits:{}, notify:true, desktop:false, idle:5, heal:true});
         let prefs = defaults(), owner = '', live, carry, seenRaw, lastPulse = 0, lastSignature = '', stage = 0;
         let messageTimer, resetAt = 0, issue = '';
         const banner = el('div', undefined, 'pc-run-alert');
@@ -12841,9 +12980,13 @@
             const v = load(localStorage, prefix + 'prefs.' + id);
             const p = defaults();
             if (!v) return p;
-            for (const k of ['notify','desktop','heal']) if (typeof v[k] === 'boolean') p[k] = v[k];
+            for (const k of ['notify','desktop']) if (typeof v[k] === 'boolean') p[k] = v[k];
             if (isCounter(v.gold)) p.gold = v.gold;
-            if ([2,5,10,15].includes(v.idle)) p.idle = v.idle;
+            // Old clients wrote both disabled defaults even for unrelated preference edits.
+            if (v.defaultsVersion === 2 || v.idle !== 0 || v.heal !== false) {
+                if ([0,2,5,10,15].includes(v.idle)) p.idle = v.idle;
+                if (typeof v.heal === 'boolean') p.heal = v.heal;
+            }
             for (const [k,n] of Object.entries(v.limits || {}))
                 if (isCounter(n) && !Object.hasOwn(Object.prototype,k)) p.limits[k] = n;
             return p;
