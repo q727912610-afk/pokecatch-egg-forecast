@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.86
+// @version      1.3.87
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.87', '地下通道队伍进度改为每坑一张卡，显示楼层、结束时间及晶洞、碎片、糖果和金币。展开可对比当前和全程掉落，按层模拟召回，点道具名查看用途。刷新时保留同一趟的展开状态。'],
         ['1.3.86', '默认开启前台挂机 30 分钟刷新、5 分钟无进展检测、自动恢复和任务完成或异常提醒，可手动关闭。修复浏览器限制计算线程时世界交换预测无法启动的问题，补齐异色挂牌和神秘交换结算，预测中可随时停止。'],
         ['1.3.85', '适配游戏构建 9cd34683c1 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新地下通道多主题配队的战斗模块和简中资源，适配精英配队的首领数据及世界交换的计时、成交、退回和神秘异色重选。同步支持地区图鉴、定向路闪、超级石、推币机和挂机经验预测。'],
         ['1.3.84', '适配游戏构建 69ed3ef602 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新地下通道多主题配队的战斗模块与简中资源，适配精英配队的首领数据和世界交换的成交、退回与神秘异色重选。同步支持地区图鉴、定向路闪、超级石、推币机和挂机经验预测。'],
@@ -2819,10 +2820,11 @@
         return refresh;
     }
 
-    function summarizeUndergroundLoot(floors, count, build) {
+    // Keep one running total per reward. The simulator only changes the comparison column.
+    function summarizeUndergroundLoot(floors, count, build, structured = false) {
         const totals = new Map();
-        const descriptions = new Map();
-        for (const rewards of floors.slice(0, count)) {
+        for (let i = 0; i < Math.min(count, floors.length); i++) {
+            const rewards = floors[i];
             if (!Array.isArray(rewards)) throw new Error('逐层掉落格式无法识别。');
             for (const reward of rewards) {
                 const {k, n, id, t, type} = reward ?? {};
@@ -2833,9 +2835,6 @@
                     case 'shards': label = '碎片'; amount = n; break;
                     case 'item':
                         label = UNDERGROUND_ITEM_NAMES.get(id) ?? globalThis.I18N_DATA?.['zh-Hans']?.items?.[id] ?? ('未收录道具 · ' + id);
-                        if (UNDERGROUND_ITEM_DESCRIPTIONS.has(id)) {
-                            descriptions.set(label, UNDERGROUND_ITEM_DESCRIPTIONS.get(id));
-                        }
                         break;
                     case 'geode':
                         label = t === 4 ? (SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEODE_NAME : OPAL_TIER + '晶洞')
@@ -2851,13 +2850,31 @@
                 if (!label || !Number.isSafeInteger(amount) || amount < 0) {
                     throw new Error('掉落类型或数量无法识别。');
                 }
-                totals.set(label, (totals.get(label) ?? 0) + amount);
+                if (!amount) continue;
+                let row = totals.get(label);
+                if (!row) {
+                    const category = k === 'item' ? (/^(?:rare-candy|exp-candy-)/.test(id) ? 'candy' : 'item') : k;
+                    row = {label, category, tier: t, total: 0, steps: [],
+                        description: k === 'item' ? UNDERGROUND_ITEM_DESCRIPTIONS.get(id) : undefined};
+                    totals.set(label, row);
+                }
+                row.total += amount;
+                row.steps.push({floor: i + 1, total: row.total});
             }
         }
-        return [...totals].filter(([, amount]) => amount).map(([label, amount]) => {
-            const description = descriptions.get(label);
-            return label + ' × ' + amount + (description ? '（' + description + '）' : '');
-        }).join('、') || '无';
+        const rows = Array.from(totals.values());
+        if (structured) return rows;
+        return rows.map(row => row.label + ' × ' + row.total +
+            (row.description ? '（' + row.description + '）' : '')).join('、') || '无';
+    }
+
+    function undergroundLootAt(row, floor) {
+        let total = 0;
+        for (const step of row.steps) {
+            if (step.floor > floor) break;
+            total = step.total;
+        }
+        return total;
     }
 
     function undergroundProgress(slot, now) {
@@ -8262,13 +8279,16 @@
         const tabs = element('nav', undefined, 'ug-tabs');
         tabs.setAttribute('aria-label', '地下通道功能');
         const team = element('div', undefined, 'ug-team');
-        const preview = element('div', undefined, 'ug-scroll');
+        const preview = element('div', undefined, 'ug-scroll ug-progress');
         const geode = element('div', undefined, 'ug-scroll');
-        const refresh = element('button', '读取队伍进度');
+        const progressBar = element('div', undefined, 'ug-progress-head');
+        const attemptsText = element('span', undefined, 'muted');
+        const refresh = element('button', '刷新进度', 'ug-progress-refresh');
         refresh.type = 'button';
         const output = element('div', undefined, 'output');
-        output.setAttribute('role', 'status');
-        preview.append(refresh, output);
+        attemptsText.setAttribute('role', 'status');
+        progressBar.append(element('strong', '当前掉落'), attemptsText, refresh);
+        preview.append(progressBar, output);
         const predict = mountGeodeForecast(geode);
         const pages = {team, progress: preview, geode};
         function selectPage(key) {
@@ -8288,54 +8308,189 @@
         selectPage('team');
         mountUndergroundTeams(team, automation);
 
-        function renderSlot(slot, index, now, build) {
-            const group = element('details');
-            group.open = true;
-            group.append(element('summary', '槽位 ' + ((Number.isSafeInteger(slot?.bay) ? slot.bay : index) + 1)));
-            try {
-                const {completed, floors, from, loot, end, recalled} = undergroundProgress(slot, now);
-                const reaching = completed < from ? '尚未完成起始层' : '第 ' + completed + ' 层';
-                const currentLabel = recalled != null ? '已召回 · ' : end <= now ? '已结束 · ' : '';
-                field(group, '主题　', UNDERGROUND_THEME_NAMES[slot.theme] ?? String(slot.theme ?? '未知'));
-                const guest = Array.isArray(slot.mons) && slot.mons.find(mon => mon?.lent);
-                if (guest || slot.fb > 0) {
-                    const source = String(guest?.lent?.name || '好友').split('#')[0];
-                    field(group, '好友借用　', source + ' · 已随队出发 · 金币、碎片和道具 +' + Math.round((slot.fb || 0) * 100) + '%');
-                    group.append(element('p', '以下为原始掉落，友谊加成在领取时结算，晶洞不加成。', 'muted'));
+        const exact = new Intl.NumberFormat('zh-CN');
+        const compact = new Intl.NumberFormat('zh-CN', {notation:'compact', maximumFractionDigits:1});
+        const lootGroups = [
+            ['晶洞', ['geode']], ['糖果', ['candy']], ['资源', ['shards','money']],
+            ['化石', ['fossil']], ['石板', ['plate']], ['道具', ['item']],
+        ];
+        function progressSummary(name, progress, now, rows) {
+            const {completed, floors, from, end, recalled} = progress;
+            const summary = element('summary');
+            const heading = element('span', undefined, 'ug-run-title');
+            const day = new Date(end);
+            const clock = day.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', hour12:false});
+            const time = (day.toDateString() === new Date(now).toDateString() ? '' :
+                (day.getMonth() + 1) + '/' + day.getDate() + ' ') + clock;
+            const state = recalled != null ? '已召回' : end <= now ? '已结束' : time + ' 结束';
+            const floorText = completed < from ? (floors < from ? '未通过起始层' : from + ' 层出发') :
+                completed + ' / ' + floors + ' 层';
+            const status = element('span', state, recalled != null || end <= now ? 'ug-run-done' : '');
+            status.title = '预计结束 ' + day.toLocaleString();
+            heading.append(element('strong', name), element('span', floorText), status, panelIcon('right'));
+            const track = element('span', undefined, 'ug-run-track');
+            const bar = element('span');
+            const length = floors - from + 1;
+            const fraction = length > 0 ? Math.max(0, completed - from + 1) / length : 0;
+            bar.style.width = (100 * fraction) + '%';
+            track.append(bar);
+            summary.append(heading, track);
+            const metrics = element('span', undefined, 'ug-run-stats');
+            const main = [['geode','晶洞'], ['shards','碎片'], ['candy','糖果'], ['money','金币']];
+            if (rows.some(row => row.current && main.some(([key]) => row.category === key))) {
+                for (const [key, label] of main) {
+                    const n = rows.reduce((sum, row) => sum + (row.category === key ? row.current : 0), 0);
+                    const stat = element('span');
+                    stat.title = label + ' ' + exact.format(n);
+                    stat.append(element('span', label), element('b', n >= 10000 ? compact.format(n) : exact.format(n)));
+                    metrics.append(stat);
                 }
-                field(group, '起始楼层　', String(from));
-                field(group, '当前进度　', currentLabel + reaching);
-                field(group, '预计最终楼层　', String(floors));
-                field(group, '预计结束　', new Date(end).toLocaleString());
-                field(group, recalled != null ? '召回时的原始掉落　' : '现在召回的原始掉落　', summarizeUndergroundLoot(loot, completed, build));
-                field(group, '跑完整趟的原始掉落　', summarizeUndergroundLoot(loot, floors, build));
+            } else {
+                const extras = rows.filter(row => row.current);
+                const note = lootGroups.flatMap(([title, keys]) => {
+                    const n = extras.reduce((sum, row) => sum + (keys.includes(row.category) ? row.current : 0), 0);
+                    return n ? [title + ' × ' + n] : [];
+                }).join('　') || '暂无掉落';
+                metrics.append(element('span', note, 'ug-run-none'));
+            }
+            summary.append(metrics);
+            return summary;
+        }
 
-                if (floors > from) {
-                    const label = element('label', '模拟完成到第几层后召回　');
-                    const floor = element('input');
-                    floor.type = 'number';
-                    floor.min = String(from);
-                    floor.max = String(floors);
-                    floor.step = '1';
-                    floor.value = String(Math.max(from, completed));
-                    const result = element('p');
-                    function showRecall() {
-                        result.textContent = floor.value && floor.validity.valid
-                            ? summarizeUndergroundLoot(loot, Number(floor.value), build)
-                            : '请输入 ' + from + ' 至 ' + floors + ' 之间的整数。';
+        function showLoot(group, slot, progress, rows) {
+            const {completed, floors, from, recalled} = progress;
+            const tools = element('div', undefined, 'ug-run-tools');
+            const compare = element('button', '模拟召回', 'ug-compare');
+            compare.type = 'button';
+            compare.setAttribute('aria-expanded', 'false');
+            tools.append(element('span', '第 ' + from + ' 层出发'));
+            if (floors > from) tools.append(compare);
+            group.append(tools);
+            const guest = Array.isArray(slot.mons) && slot.mons.find(mon => mon?.lent);
+            if (guest || slot.fb > 0) {
+                const source = String(guest?.lent?.name || '好友').split('#')[0];
+                group.append(element('p', '借用 ' + source + ' · 领取时金币、碎片和道具 +' +
+                    Math.round((slot.fb || 0) * 100) + '%', 'ug-run-friend'));
+            }
+            const control = element('label', undefined, 'ug-floor-choice');
+            const floor = element('input');
+            floor.type = 'number';
+            floor.min = String(from);
+            floor.max = String(floors);
+            floor.step = '1';
+            floor.inputMode = 'numeric';
+            floor.value = String(Math.min(floors, Math.max(from, completed)));
+            control.append(document.createTextNode('模拟到第 '), floor, document.createTextNode(' 层召回'));
+            const invalid = element('p', '请输入 ' + from + ' 至 ' + floors + ' 之间的整数。', 'notice');
+            invalid.setAttribute('role', 'alert');
+            control.hidden = invalid.hidden = true;
+            if (floors > from) group.append(control, invalid);
+
+            const table = element('table', undefined, 'ug-loot-table');
+            table.setAttribute('aria-label', '原始掉落对比');
+            const head = table.createTHead().insertRow();
+            const target = element('th');
+            const current = element('th', recalled != null ? '召回时' : '当前');
+            head.append(element('th', '掉落明细'), current, target);
+            const sections = [];
+            for (const [title, keys] of lootGroups) {
+                const items = rows.filter(row => keys.includes(row.category));
+                if (!items.length) continue;
+                if (keys[0] === 'geode') items.sort((a,b) => b.tier - a.tier);
+                if (keys.length > 1) items.sort((a,b) => keys.indexOf(a.category) - keys.indexOf(b.category));
+                const body = table.createTBody();
+                const category = element('th', title);
+                category.scope = 'rowgroup';
+                category.className = 'ug-loot-group';
+                body.insertRow().append(category);
+                const cells = [];
+                for (const row of items) {
+                    const line = body.insertRow();
+                    const label = element('th');
+                    label.scope = 'row';
+                    if (row.description) {
+                        const info = element('details');
+                        info.append(element('summary', row.label), element('span', row.description, 'muted'));
+                        label.append(info);
+                    } else label.textContent = row.label;
+                    if (row.category === 'geode' && row.tier >= 3) label.className = 'ug-loot-rare';
+                    const value = element('td', row.current ? exact.format(row.current) : '–');
+                    const other = element('td');
+                    line.append(label, value, other);
+                    cells.push({row, line, other});
+                }
+                sections.push({body, category, cells});
+            }
+            const empty = element('p', '暂无掉落', 'muted');
+            group.append(table, empty);
+            function updateComparison() {
+                const simulate = !control.hidden;
+                const valid = !simulate || (floor.value !== '' && floor.validity.valid);
+                const at = simulate ? floor.valueAsNumber : floors;
+                const single = !simulate && completed === floors;
+                invalid.hidden = valid;
+                floor.setAttribute('aria-invalid', String(!valid));
+                current.textContent = recalled != null ? '召回时' : single ? '合计' : '当前';
+                target.hidden = single;
+                target.textContent = simulate ? (valid ? '第 ' + at + ' 层' : '模拟') : recalled != null ? '原预计' : '全程';
+                let any = false;
+                for (const {body, category, cells} of sections) {
+                    category.colSpan = single ? 2 : 3;
+                    let visible = false;
+                    for (const {row, line, other} of cells) {
+                        const count = valid ? (simulate ? undergroundLootAt(row, at) : row.total) : 0;
+                        other.hidden = single;
+                        other.textContent = count ? exact.format(count) : '–';
+                        line.hidden = !row.current && !count;
+                        if (!line.hidden) visible = true;
                     }
-                    floor.addEventListener('input', showRecall);
-                    label.append(floor);
-                    group.append(label, result);
-                    showRecall();
+                    body.hidden = !visible;
+                    if (visible) any = true;
+                }
+                empty.hidden = any || !valid;
+                table.hidden = !any;
+            }
+            compare.addEventListener('click', () => {
+                control.hidden = !control.hidden;
+                compare.textContent = control.hidden ? '模拟召回' : '返回全程';
+                compare.setAttribute('aria-expanded', String(!control.hidden));
+                updateComparison();
+            });
+            floor.addEventListener('input', updateComparison);
+            updateComparison();
+        }
+
+        function renderSlot(slot, index, now, build, opened) {
+            const bay = Number.isSafeInteger(slot?.bay) ? slot.bay : index;
+            const theme = UNDERGROUND_THEME_NAMES[slot.theme] ?? String(slot.theme ?? '未知');
+            const name = (bay + 1) + ' 号坑 · ' + theme;
+            const group = element('details', undefined, 'ug-run');
+            group.dataset.run = [bay, slot.start, slot.theme].join('/');
+            try {
+                const progress = undergroundProgress(slot, now);
+                const rows = summarizeUndergroundLoot(progress.loot, progress.floors, build, true);
+                for (const row of rows) row.current = undergroundLootAt(row, progress.completed);
+                group.append(progressSummary(name, progress, now, rows));
+                function expand() {
+                    if (!group.open || group.children.length > 1) return;
+                    showLoot(group, slot, progress, rows);
+                }
+                group.addEventListener('toggle', expand);
+                if (opened.has(group.dataset.run)) {
+                    group.open = true;
+                    expand();
                 }
             } catch (error) {
-                group.append(element('p', error.message, 'notice'));
+                group.append(element('summary', name), element('p', error.message, 'notice'));
+                group.open = true;
             }
             return group;
         }
 
         refresh.addEventListener('click', () => {
+            const opened = new Set([...output.querySelectorAll('.ug-run[open]')].map(el => el.dataset.run));
+            const position = preview.scrollTop;
+            attemptsText.textContent = '';
             output.replaceChildren();
             try {
                 const {build, problem} = gameBuild();
@@ -8348,20 +8503,19 @@
                 const save = JSON.parse(raw);
                 const slots = save?.under?.slots;
                 if (slots != null && !Array.isArray(slots)) throw new Error('地下通道槽位格式无法识别。');
-                const active = slots?.filter(Boolean) ?? [];
                 const now = undergroundNow();
                 const attempts = undergroundAttempts(save, now, build);
-                if (attempts) {
-                    const message = attempts.remaining === 0 ? '今日探险次数已用完。' :
-                        `今日探险还剩 ${attempts.remaining} 次（每日共 ${attempts.limit} 次）。`;
-                    output.append(element('p', message, attempts.remaining === 0 ? 'notice' : 'muted'));
-                }
-                if (active.length === 0) {
-                    if (attempts?.remaining !== 0) output.append(element('p', '没有已出发的探险。', 'muted'));
+                if (attempts) attemptsText.textContent = '今日剩余 ' + attempts.remaining + '/' + attempts.limit + ' 次';
+                if (!slots?.some(Boolean)) {
+                    output.append(element('p', attempts?.remaining === 0 ? '今日探险次数已用完。' :
+                        '没有已出发的探险。', 'muted'));
                     return;
                 }
-                active.forEach((slot, index) => output.append(renderSlot(slot, index, now, build)));
-                output.append(element('p', '显示存档中的原始掉落。领取时游戏可能转换重复石板，并另行判定化石异色。', 'muted'));
+                slots.forEach((slot, index) => {
+                    if (slot) output.append(renderSlot(slot, index, now, build, opened));
+                });
+                output.append(element('p', '未计好友加成，石板转换和化石异色以领取为准。', 'muted'));
+                preview.scrollTop = position;
             } catch (error) {
                 output.append(element('p', error.message, 'notice'));
             }
@@ -15000,6 +15154,62 @@
             .ug-scroll summary::before { content:''; width:5px; height:5px; transform:rotate(45deg);
                 border-right:1.5px solid; border-top:1.5px solid; margin:0 3px; flex:none; }
             .ug-scroll details[open] > summary::before { transform:rotate(135deg); }
+            .ug-scroll.ug-progress { padding-block:0 10px; font-variant-numeric:tabular-nums; }
+            .ug-progress-head, .ug-run-tools, .ug-run-title, .ug-floor-choice {
+                display:flex; align-items:center; gap:8px; }
+            .ug-progress-head { min-height:46px; font-size:13px; }
+            .ug-progress-head .muted { margin-right:auto; }
+            .ug-progress .ug-progress-refresh, .ug-run .ug-compare {
+                min-height:34px; color:var(--mint); font-size:12px; font-weight:600; padding:3px 8px;
+                border:1px solid #41635f; background:transparent; }
+            .ug-progress .ug-run { background:var(--card); border:1px solid #344e50; border-radius:12px;
+                margin:0 0 7px; padding:0 11px; }
+            .ug-run[open] { border-color:#527b71; padding-bottom:9px; }
+            .ug-run > summary { display:block; padding:10px 11px 9px; margin-inline:-11px; border-radius:11px; }
+            .ug-run > summary::before { display:none; }
+            .ug-run-title { line-height:20px; flex-wrap:wrap; gap:2px 7px; }
+            .ug-run-title strong { color:#eef8f7; font-size:14px; }
+            .ug-run-title span:nth-child(2) { margin-right:auto; }
+            .panel .ug-run-title svg { width:15px; height:15px; transform:rotate(90deg); }
+            .ug-run[open] > summary svg { transform:rotate(-90deg); }
+            .ug-run-title .ug-run-done { color:var(--mint); }
+            .ug-run-track, .ug-run-track span { display:block; height:4px; border-radius:3px; }
+            .ug-run-track { margin:7px 0; background:#365153; overflow:hidden; }
+            .ug-run-track span { background:#73d7b0; }
+            .ug-run-stats { display:grid; grid-template-columns:1fr 1fr 1fr 1.15fr; text-align:center; }
+            .ug-run-stats > span + span { border-left:1px solid #375053; }
+            .ug-run-stats b { display:block; color:#edf7f4; font-size:15px; line-height:1.3; }
+            .ug-run-stats > span:first-child b { color:var(--mint); }
+            .ug-run-stats .ug-run-none { grid-column:1/-1; text-align:left; }
+            .ug-run-tools { border-top:1px solid #375053; min-height:35px; padding-top:7px;
+                justify-content:space-between; color:var(--dim); font-size:12px; }
+            .ug-run-friend { font-size:12px; color:#bfdbd6; }
+            .ug-floor-choice { margin-top:6px; }
+            .ug-floor-choice input { color:#eef8f7; background:#112426; border:1px solid #476b66; border-radius:7px;
+                min-height:36px; width:76px; padding:4px; font-size:16px; text-align:center; }
+            .ug-floor-choice input[aria-invalid=true] { border-color:#ffcf90; }
+            .ug-loot-table { width:100%; margin-top:8px; table-layout:fixed; border-collapse:collapse; }
+            .ug-loot-table :is(th,td) { text-align:right; font-weight:500; padding:5px 2px; }
+            .ug-loot-table th:first-child { width:44%; text-align:left; }
+            .ug-loot-table thead { position:sticky; top:0; z-index:1; background:var(--card); box-shadow:0 1px #375053; }
+            .ug-loot-table thead th { font-size:12px; color:var(--dim); border-bottom:1px solid #375053; }
+            .ug-loot-table th.ug-loot-group { color:var(--mint); font-size:12px; padding-top:9px; }
+            .ug-loot-table tbody + tbody .ug-loot-group { border-top:1px solid #375053; }
+            .ug-loot-table td:last-child { color:#bfd4d3; }
+            .ug-loot-table td:nth-child(2) { font-weight:650; }
+            .ug-loot-table .ug-loot-rare { color:#ffda94; }
+            .ug-loot-table th:has(details) { padding-block:0; }
+            .ug-loot-table summary { color:inherit; font-size:13px; gap:4px; }
+            .ug-loot-table summary::before { order:1; color:var(--dim); }
+            .ug-loot-table .muted { display:block; padding-bottom:6px; line-height:1.5; }
+            @media(max-width:350px) {
+                .ug-progress .ug-run { padding-inline:8px; }
+                .ug-run > summary { margin-inline:-8px; padding-inline:8px; }
+                .ug-run-title { gap:2px 5px; }
+                .ug-run-title strong { font-size:13px; }
+                .ug-run-stats b { font-size:14px; }
+                .ug-loot-table td { font-size:12px; }
+            }
             .ug-picks { justify-content:flex-end; }
             .ug-wave { flex:none; min-height:66px; padding:6px 15px; background:#192f31; border-top:1px solid var(--line); }
             .ug-wave p { margin:0; }
