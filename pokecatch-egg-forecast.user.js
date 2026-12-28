@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.92
+// @version      1.3.93
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.93', '定向路闪新增百变怪，目标为关都冠军之路的 23 号道路，无需先捕捉普通百变怪。按关都图鉴、时段、天气和树果预测。自动获取会换章、重开，错过或漏抓后继续预测，确认新捕获闪光百变怪才完成。兼容无法使用计算线程的浏览器，樱子果排除目标时会提示。'],
         ['1.3.92', '适配游戏构建 443c0fff1a 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新多主题配队的战斗模块与简中资源，修复精英配队提示表和地区图鉴、定向路闪的遭遇表读取，适配世界交换的跨日挂牌、成交、退回与神秘异色重选。同步支持超级石、推币机和挂机经验。'],
         ['1.3.91', '适配游戏构建 60316f0bbb 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。更新精英配队的异色挑战和提示数据读取，适配世界交换的跨日挂牌、成交与退回。同步支持地区图鉴、定向路闪、超级石、推币机和挂机经验。'],
         ['1.3.90', '跟进游戏 v0.6.35 的队伍占位和通道结算。精英一键上阵、收藏和还原跳过忙碌队员，挤占自动归队名额前先确认。地下通道支持 12 个主题，详情显示主题属性，派遣时处理已领取的结算卡，并复核选队页起始层。修复切换训练家后旧好友名单延迟返回的问题，区分寄养赠蛋和异色奖励蛋。'],
@@ -11321,11 +11322,11 @@
         game.load();
         const save = game.S;
         const {chapter, area, id, once} = target;
-        if (!save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
+        if (once && !save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
         if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
         if (!save.team?.length) throw Error('请先配置冒险队伍。');
         const count = game.nextWild();
-        const state = {...save, adv: {...save.adv, chapter, zone: null, event: null, league: null,
+        const state = {...save, adv: {...save.adv, nodes: save.adv.nodes ?? [], chapter, zone: null, event: null, league: null,
             tower: null, battle: null, pending: null}, road: null};
         return game.sandbox(state, () => {
             adventure.ensure();
@@ -11336,9 +11337,11 @@
             const nodes = adv.nodes.filter(n => n.type === 'wild' && !n.roamer && !n.megaRaid);
             const node = nodes.find(n => n.name === area && !n.phenom && !n.roamer && !n.megaRaid);
             if (!node) throw Error('当前路线没有常规目标遭遇点，请稍后重试。');
+            if (id === 132 && game.buff?.('rare')?.key === 'cheri-berry')
+                throw Error('樱子果生效时不会遇到百变怪，请等待效果结束。');
             const pool = adventure.zonePool(node, chapter, true, null, true);
             if (!pool.some(row => row.id === id && row.on)) throw Error('当前遇敌池没有目标，请检查时段和天气。');
-            const chance = game.shinyRate('sinnoh') * game.buffMult('shiny');
+            const chance = game.shinyRate(target.region) * game.buffMult('shiny');
             const hits = [];
             const end = count + 300000;
             for (let k = Math.max(count, skip + 1); k < end && hits.length < 3; k++) {
@@ -11363,7 +11366,7 @@
     async function localTargetWildPlan(bundle, build, {raw, now, target, skip = -1}, signal) {
         const save = JSON.parse(raw);
         const {chapter, area, id, once} = target;
-        if (!save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
+        if (once && !save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
         if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
         if (!save.team?.length) throw Error('请先配置冒险队伍。');
         if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
@@ -11377,20 +11380,21 @@
             return buff?.until > now && !(buff.side === 'from' && save.link?.side === 'to') ? buff.key : '';
         };
         const rare = activeBerry('rare');
+        if (id === 132 && rare === 'cheri-berry') throw Error('樱子果生效时不会遇到百变怪，请等待效果结束。');
         const dex = activeBerry('dex') === 'enigma-berry';
         const rows = zonePool(routes[index], chapter, !!(rare || dex)).filter(row => row.on && row.w > 0);
         const goal = rows.find(row => row.id === id);
         if (!goal) throw Error('当前遇敌池没有目标，请检查时段和天气。');
-        // These seven targets are terminal forms. On honey days Munchlax follows Spiritomb.
+        // The target is last in each active base pool, except for Munchlax after Spiritomb on honey days.
         // For berry effects the sum over evolution stages is the denominator of the species roll.
         const uncommon = new Set([185,280,281,397,400,42,93,266,267,413,416,420,421,446,404,73,224,
             279,419,441,42301,398,402,164,53,184,311,312,352,67,221,473,308,460,362,478,22,61,75,
-            110,111,112,227,323,354]);
-        const scarce = new Set([113,130,442,214,479,47904,47902,47905,47903,126,47901]);
-        const region = save.mz?.r?.indexOf('sinnoh') ?? -1;
+            110,111,112,227,323,354,24,28,80,99,117,119]);
+        const scarce = new Set([113,130,132,442,214,479,47904,47902,47905,47903,126,47901]);
+        const region = save.mz?.r?.indexOf(target.region) ?? -1;
         const weight = row => {
             const entry = save.dex?.[row.id];
-            const caught = Array.isArray(entry) ? region >= 0 && (entry[2] & (1 << region)) : entry?.regs?.sinnoh;
+            const caught = Array.isArray(entry) ? region >= 0 && (entry[2] & (1 << region)) : entry?.regs?.[target.region];
             let w = row.w * (dex && !caught ? 3 : 1);
             if (rare === 'cheri-berry' && (scarce.has(row.id) || uncommon.has(row.id))) return 0;
             if (rare === 'bluk-berry' && uncommon.has(row.id) || rare === 'nanab-berry' && scarce.has(row.id)) w *= 2;
@@ -11401,7 +11405,7 @@
         const tail = id === 442 ? rows.find(row => row.id === 446) : null;
         const upper = 1 - (tail ? weight(tail) / total : 0);
         const lower = upper - weight(goal) / total;
-        const {count, denominator} = wildShinyForecast(save, 'sinnoh', now, build);
+        const {count, denominator} = wildShinyForecast(save, target.region, now, build);
         const seed = encounterSeed(save);
         const end = count + 300000;
         if (!isCounter(end)) throw Error('无法读取野外遇敌计数。');
@@ -11426,6 +11430,7 @@
             47903: 'Route 217', 47904: 'Les Éoliennes', 47905: 'Jardin Trophée'};
         const targets = SPECIAL_TARGETS.filter(t => areas[t.id]).map(t => ({...t, area: areas[t.id],
             once: t.once || 'spiritomb', place: t.id === 442 ? '209号道路' : t.place}));
+        targets.push({id: 132, name: '百变怪', region: 'kanto', chapter: 8, area: 'Route 23', place: '关都冠军之路 · 23号道路'});
         const box = element('details');
         const select = element('select');
         select.setAttribute('aria-label', '定向闪光目标');
@@ -11439,7 +11444,7 @@
         const last = element('p', '', 'muted');
         const cardNote = element('p', '', 'muted');
         box.append(element('summary', '定向路闪'), controls, info, status, last, cardNote,
-            element('p', '需先完成对应首次捕捉。按当前环境推算未来 30 万次野外判定。自动模式会换章、重开并使用游戏自动捕捉，自动点掉途中闪光捕获卡的「继续」。请保持前台。', 'muted'));
+            element('p', '百变怪只需解锁关都冠军之路。花岩怪和洛托姆需先完成对应首次捕捉。按当前条件预测未来 30 万次野外判定。自动获取会换章、重开并点掉途中其他闪光卡的「继续」。请开启自动捕捉，保持游戏在前台。', 'muted'));
         view.append(box);
         let job, source, bundle, cachedBuild;
         const taskControl = registerAutoTask(automation, 'targetWild', status, () => ({
@@ -11461,17 +11466,17 @@
         }
         const caught = (save, id) => (save.fmt === 2 ? save.mz.m : save.mons).filter(mon =>
             Array.isArray(mon) ? (mon[7]?.id ?? mon[1]) === id && mon[7]?.shiny : mon.id === id && mon.shiny).length;
-        function slot(save, now) {
+        function slot(save, now, regionKey) {
             const buffs = ['shiny','rare','dex'].map(k => {
                 const b = save.buffs?.[k];
                 return b?.until > now && !(b.side === 'from' && save.link?.side === 'to') ? b.key : '';
             });
             const dex = save.dex ?? {};
             const ids = Object.keys(dex);
-            const region = save.mz?.r?.indexOf('sinnoh') ?? -1;
+            const region = save.mz?.r?.indexOf(regionKey) ?? -1;
             const seen = buffs[2] === 'enigma-berry' ? ids.filter(id => {
                 const entry = dex[id];
-                return Array.isArray(entry) ? region >= 0 && (entry[2] & (1 << region)) : entry?.regs?.sinnoh;
+                return Array.isArray(entry) ? region >= 0 && (entry[2] & (1 << region)) : entry?.regs?.[regionKey];
             }).join(',') : '';
             return [Math.floor(now / 3600000), ...buffs, ids.length, seen].join('|');
         }
@@ -11490,7 +11495,7 @@
         }
         function scan(task, raw, save, now) {
             task.pending = true;
-            task.slot = slot(save, now);
+            task.slot = slot(save, now, task.target.region);
             status.textContent = '正在核对当前遇敌池和闪光序号…';
             task.input = {raw, now, target: task.target, skip: task.skip};
             if (!task.worker) return scanLocal(task);
@@ -11613,7 +11618,7 @@
                     return;
                 }
                 const count = save.wildN ?? save.stats?.battles ?? 0;
-                if (slot(save, now) !== job.slot || count > hit) {
+                if (slot(save, now, target.region) !== job.slot || count > hit) {
                     last.textContent = count > hit ? '上次序号 ' + hit + (job.seen === hit ? ' 已遇到，未确认入库。' : ' 已经过，未确认命中。') : '时段、树果或图鉴变化，已重新预测。';
                     return scan(job, raw, save, now);
                 }
