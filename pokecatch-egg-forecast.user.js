@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.97
+// @version      1.3.98
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.98', '定向路闪的未收集列表新增「仅显示可精准定向」。开启后，最近预测和自动连抓只选形态唯一的路闪，跳过仍需随机决定进化阶段的机会。暂时排除的勾选会在关闭筛选后恢复。'],
         ['1.3.97', '定向路闪新增未收集闪光多选，可跨地区筛选、预测最近可达目标并自动连抓。按闪光图鉴确认，抓到后重新排序，漏抓或出现其他进化阶段时保留目标。'],
         ['1.3.96', '定向路闪自动获取改为先在关都灰色徽章刷进度，遇到首个训练家就重开，剩 50 次野外判定时切回目标章节并复核路线。修正跨地区树果判定，防止计数回退后反复换章。'],
         ['1.3.95', '口味标记改为头像左侧红黄色条，每项加成一条。游戏仓库和配队页可点「口味」切换等级与加减属性。未解锁不显示。各章节路闪使用游戏地图的地区内章节编号。'],
@@ -11548,7 +11549,7 @@
     }
 
     // Use a single sequence for every region. Each region applies its own shiny rate.
-    async function wildCollectionPlan(bundle, build, raw, now, names, signal, ids, skip = -1) {
+    async function wildCollectionPlan(bundle, build, raw, now, names, signal, ids, skip = -1, preciseOnly = false) {
         const save = pcSnapshot(raw);
         if (!save?.adv || !save.dex) throw Error('未找到本地冒险存档或图鉴。');
         const got = shinyFamilyDex(save.dex,build);
@@ -11561,13 +11562,17 @@
             const before = keep.size;
             for (const row of rows) {
                 if (ids) {
-                    if (row.ids.some(id=>ids.has(id) && !got.has(id) && !row.blocked.includes(id))) keep.add(row.step);
+                    if (row.ids.some(id=>ids.has(id) && !got.has(id) && !row.blocked.includes(id) &&
+                        (!preciseOnly || row.preciseIds.has(id)))) keep.add(row.step);
                     continue;
                 }
                 for (const m of routeWildLabels([row],names)[0].options) {
-                    if (m.blocked || got.has(m.id)) continue;
-                    if (!catalog.has(m.id)) catalog.set(m.id,{...m,regions:new Set()});
-                    catalog.get(m.id).regions.add(region);
+                    const precise = row.preciseIds.has(m.id);
+                    if (m.blocked || got.has(m.id) || (preciseOnly && !precise)) continue;
+                    if (!catalog.has(m.id)) catalog.set(m.id,{...m,regions:new Set(),preciseRegions:new Set()});
+                    const entry = catalog.get(m.id);
+                    entry.regions.add(region);
+                    if (precise) entry.preciseRegions.add(region);
                 }
             }
             if (keep.size > before) {
@@ -11577,7 +11582,8 @@
             }
         }
         if (!ids) return catalog;
-        if (!groups.length) throw Error('所选目标当前都无法路遇，请检查时段、天气或树果。');
+        if (!groups.length) throw Error(preciseOnly ? '所选目标当前无法精准定向，请检查时段、天气或树果。' :
+            '所选目标当前都无法路遇，请检查时段、天气或树果。');
         cache.catalog = false;
         cache.keep = keep;
         const adv = save.adv;
@@ -11599,6 +11605,8 @@
                 if (roll >= rate) continue;
                 const rows = await localRouteWildForecast(bundle,build,{raw,now,region,k},signal,cache);
                 for (const row of rows) {
+                    // Check the actual level roll before combining selected species or excluding blocked forms.
+                    if (preciseOnly && (row.ids.length !== 1 || row.probs[0] !== 1)) continue;
                     const aligned = adv.chapter===row.chapter && wildMatches(remaining[k-count],row);
                     if (!aligned && k-count+rewind < row.first) continue;
                     let chance=0, p=0, index=-1;
@@ -11620,10 +11628,10 @@
             const target = {region,chapter:row.chapter,area:row.area,lv:row.lv,id,name,place,p,chance};
             return {target,hits:[k],count,first:row.first};
         }
-        throw Error('当前条件下未来 30 万次未找到可赶到的目标，已保留未完成选择。');
+        throw Error('当前条件下未来 30 万次未找到可赶到的' + (preciseOnly ? '精准' : '') + '目标，已保留未完成选择。');
     }
 
-    function mountWildCollection(box, start) {
+    function mountWildCollection(box, start, onFilterChange) {
         const root = element('div', '', 'pc-wild-multi');
         const bar = element('div', '', 'toolbar');
         const load = pcButton('读取未收集',()=>start(false,'list'),'pc-outline');
@@ -11641,31 +11649,44 @@
         search.placeholder = '名称或图鉴编号';
         search.setAttribute('aria-label',search.placeholder);
         filters.append(region,search);
+        const preciseLabel = element('label','','wm-precise');
+        const precise = element('input');
+        precise.type = 'checkbox';
+        preciseLabel.append(precise,element('span','仅显示可精准定向'));
+        const hint = element('div','仅选能确定具体形态的路闪，捕捉仍可能失败。','muted');
         const actions = element('div','','toolbar');
         const list = element('div','','wm-list');
         const all = pcButton('全选筛选结果',()=>{ for (const m of shown) ids.add(m.id); render(); },'pc-outline');
         const clear = pcButton('清空已选',()=>{ ids.clear(); render(); },'pc-outline');
         actions.append(all,clear);
-        body.append(filters,actions,list);
+        body.append(filters,preciseLabel,hint,actions,list);
         root.append(bar,summary,body);
         box.append(root);
         let catalog, owner, busy, shown = [];
         const ids = new Set();
+        const regionsFor = m => precise.checked ? m.preciseRegions : m.regions;
+        const activeIds = () => new Set([...ids].filter(id=>regionsFor(catalog.get(id)).size));
         function update() {
+            const count = activeIds().size;
             load.disabled = !!busy;
-            go.disabled = !busy && !ids.size;
-            preview.disabled = !!busy || !ids.size;
+            go.disabled = !busy && !count;
+            preview.disabled = !!busy || !count;
             preview.hidden = go.hidden = !busy && !catalog;
             go.textContent = busy ? '停止' : '自动连抓';
             body.hidden = !catalog || !!busy;
+            hint.hidden = !precise.checked;
             summary.textContent = !catalog ? '多选未收集闪光，优先最近可达的目标。' :
-                '已选 ' + ids.size + ' 种 · 可路遇 ' + catalog.size + ' 种未收集闪光';
+                precise.checked ? '精准定向 · 已选 ' + count + ' 种 · 符合 ' +
+                    [...catalog.values()].filter(m=>m.preciseRegions.size).length + ' 种' +
+                    (ids.size > count ? ' · 暂不参与 ' + (ids.size-count) + ' 种' : '') :
+                '已选 ' + count + ' 种 · 可路遇 ' + catalog.size + ' 种未收集闪光';
         }
         function render() {
             if (!catalog) return update();
             const q = search.value.trim().toLowerCase().replace(/^#/,'');
             const r = region.value;
-            shown = [...catalog.values()].filter(m => (!r || (r==='selected' ? ids.has(m.id) : m.regions.has(r))) &&
+            shown = [...catalog.values()].filter(m => regionsFor(m).size &&
+                (!r || (r==='selected' ? ids.has(m.id) : regionsFor(m).has(r))) &&
                 (!q || m.name.toLowerCase().includes(q) || m.base===+q || m.id===+q)).sort((a,b)=>a.base-b.base || a.id-b.id);
             list.replaceChildren();
             for (const m of shown) {
@@ -11681,7 +11702,7 @@
                     else update();
                 };
                 label.append(check,element('span',m.name));
-                label.title = '#' + m.id + ' · ' + [...m.regions].map(k=>DEX_REGIONS[k]).join('、');
+                label.title = '#' + m.id + ' · ' + [...regionsFor(m)].map(k=>DEX_REGIONS[k]).join('、');
                 list.append(label);
             }
             if (!shown.length) list.append(element('span','没有符合条件的目标。','muted'));
@@ -11689,6 +11710,10 @@
             update();
         }
         search.oninput = region.onchange = render;
+        precise.onchange = () => {
+            render();
+            onFilterChange?.();
+        };
         update();
         return {
             busy(mode) {
@@ -11704,10 +11729,12 @@
             },
             selection(seed) {
                 if (seed !== owner) throw Error('存档已切换，请重新读取未收集闪光。');
-                if (!ids.size) throw Error('请先勾选目标。');
-                return new Set(ids);
+                const selected = activeIds();
+                if (!selected.size) throw Error('请先勾选目标。');
+                return selected;
             },
-            labels() { return new Map([...ids].map(id=>[id,catalog.get(id)?.name])); },
+            get preciseOnly() { return precise.checked; },
+            labels() { return new Map([...activeIds()].map(id=>[id,catalog.get(id)?.name])); },
             prune(got) {
                 const size = catalog.size;
                 for (const id of got) {
@@ -11739,7 +11766,9 @@
         const last = element('p', '', 'muted');
         const cardNote = element('p', '', 'muted');
         box.append(element('summary', '定向路闪'), controls, info, status, last, cardNote);
-        const collection = mountWildCollection(box,start);
+        const collection = mountWildCollection(box,start,()=>{
+            info.textContent = status.textContent = last.textContent = cardNote.textContent = '';
+        });
         box.append(
             element('p', '自动获取会先刷关都「灰色徽章」，遇到首个训练家就重开。剩 50 次野外判定时切回目标章节并复核。途中会确认其他闪光的捕获卡。', 'muted'),
             element('p', '百变怪需解锁关都冠军之路，花岩怪和洛托姆需先完成首次捕捉。预测未来 30 万次野外判定。请开启自动捕捉，保持游戏在前台。', 'muted'));
@@ -11807,7 +11836,7 @@
                     task.replan = false;
                     task.slot = collectionSlot(save,now);
                 }
-                const result = await wildCollectionPlan(bundle,task.build,raw,now,task.names,task.controller.signal,task.ids,task.skip);
+                const result = await wildCollectionPlan(bundle,task.build,raw,now,task.names,task.controller.signal,task.ids,task.skip,task.preciseOnly);
                 if (job!==task) return;
                 if (encounterSeed(pcSnapshot())!==task.seed || gameBuild().build!==task.build) return finish('存档或版本已切换，请重新读取。');
                 if (!task.ids) {
@@ -11815,7 +11844,7 @@
                     return finish(result.size ? '仅列已开放章节中当前可捕的普通路闪。可跨地区多选。' : '当前没有可路遇的未收集闪光。');
                 }
                 const {target,hits,count} = result;
-                const chance = target.p<1 ? ' · 形态概率 ' + +(target.p*100).toFixed(1) + '%' : '';
+                const chance = task.preciseOnly ? ' · 形态确定' : target.p<1 ? ' · 形态概率 ' + +(target.p*100).toFixed(1) + '%' : '';
                 const total = target.chance>target.p ? '（已选合计 ' + +(target.chance*100).toFixed(1) + '%）' : '';
                 info.textContent = '最近目标　' + target.name + chance + total + '\n' + target.place + ' · 第 ' + (hits[0]-count+1) + ' 次';
                 if (!task.auto) return finish('按当前条件预测最近可达目标。开启自动捕捉和闪光优先后可自动连抓。');
@@ -11895,6 +11924,7 @@
                     if (batch!=='list') {
                         task.ids = collection.selection(task.seed);
                         task.labels = collection.labels();
+                        task.preciseOnly = collection.preciseOnly;
                     }
                     return scanCollection(task,raw,save,undergroundNow());
                 }
@@ -12219,7 +12249,7 @@
             const weight = adjusted.reduce((n, row) => n + row.p, 0);
             return {weight, outcomes:weight ? adjusted.map(({id, p}) => ({id, p:p / weight})) : normal};
         }
-        function draw(step, chapter) {
+        function draw(step, chapter, preciseIds) {
             if (!cache.catalog && myth) return [{id:meta.mythical.id, p:1}];
             // Only share weighted pools within one snapshot (same time, buffs and dex).
             const pools = cache.pools ||= new Map();
@@ -12235,11 +12265,21 @@
             if (!pool.length) return [];
             if (cache.catalog) {
                 const ids = new Set();
+                // A level range can straddle an evolution threshold. Gender and pattern are
+                // resolved by the encounter counter, while the evolution stage is not.
+                const add = (id, precise) => {
+                    ids.add(id);
+                    if (precise) preciseIds.add(id);
+                };
                 for (const r of pool) if (r.w > 0) {
-                    for (const {id,p} of chances(r.id,r.max).outcomes) if (p > 0) {
-                        if (id === 666) vivillonGroups.flat().forEach(n => ids.add(n));
-                        else ids.add(id);
-                        if (female.has(id)) ids.add(female.get(id));
+                    for (let level = r.min; level <= r.max; level++) {
+                        const possible = chances(r.id,level).outcomes.filter(o=>o.p>0);
+                        const precise = possible.length === 1 && possible[0].p === 1;
+                        for (const {id} of possible) {
+                            if (id === 666) vivillonGroups.flat().forEach(n=>add(n,precise));
+                            else add(id,precise);
+                            if (female.has(id)) add(female.get(id),precise);
+                        }
                     }
                 }
                 return [...ids].map(id=>({id,p:1}));
@@ -12261,13 +12301,15 @@
                 const row = {chapter, chapterName:c.name, area:step.name, first, ids:[], probs:[], blocked:[], forms:{}};
                 first += step.wild;
                 if (cache.keep && !cache.keep.has(step)) continue;
-                if (cache.catalog) row.step = step;
-                else if (cache.keep) {
+                if (cache.catalog) {
+                    row.step = step;
+                    row.preciseIds = new Set();
+                } else if (cache.keep) {
                     if (c.steps.some(s=>s!==step && s.wild && s.name===step.name)) row.lv=step.lv;
                 } else row.weather = map.conditions(step, chapter).weather || null;
 
                 const veil = step.veil && !save.adv.gifts?.[step.veil.after] ? step.veil : null;
-                for (const outcome of draw(step, chapter)) {
+                for (const outcome of draw(step, chapter, row.preciseIds)) {
                     if (!(outcome.p > 0)) continue;
                     let id = outcome.id;
                     if (!cache.catalog && id === 666) {
@@ -16348,12 +16390,15 @@
             .pc-wild-multi { border-top:1px solid var(--line); padding-top:10px; margin:9px 0; }
             .pc-wild-multi .toolbar { gap:5px; margin-bottom:6px; }
             .pc-wild-multi button { font-size:12px; padding:4px 7px; }
+            .wm-precise { display:flex; align-items:center; gap:7px; min-height:34px; cursor:pointer; font-size:13px; }
+            .wm-precise:has(:checked) { color:var(--mint); }
+            .wm-precise + .muted { margin:0 0 6px; }
             .wm-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px;
                 max-height:min(220px,34vh); overflow:auto; overscroll-behavior:contain; }
             .wm-list label { display:flex; align-items:center; gap:5px; min-height:36px; cursor:pointer;
                 padding:4px 6px; font-size:13px; background:#132427; border-radius:6px; }
             .wm-list label:has(:checked) { color:var(--mint); background:#244846; }
-            .wm-list input { flex:none; height:15px; width:15px; margin:0; }
+            .wm-list input, .wm-precise input { flex:none; height:15px; width:15px; margin:0; }
             .rw-help { margin:6px 0; line-height:1.55; }
             .rw-x { color:#ff8186; margin:0 3px; font-size:16px; line-height:1; font-weight:800; }
             .rw-group { border-top:1px solid var(--line); font-size:13px; }
