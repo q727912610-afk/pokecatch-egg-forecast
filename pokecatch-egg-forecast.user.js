@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.95
+// @version      1.3.96
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.96', '定向路闪自动获取改为先在关都灰色徽章刷进度，遇到首个训练家就重开，剩 50 次野外判定时切回目标章节并复核路线。修正跨地区树果判定，防止计数回退后反复换章。'],
         ['1.3.95', '口味标记改为头像左侧红黄色条，每项加成一条。游戏仓库和配队页可点「口味」切换等级与加减属性。未解锁不显示。各章节路闪使用游戏地图的地区内章节编号。'],
         ['1.3.94', '路闪预测新增按章节查看下一次闪光。按地区和地点列出普通野怪候选及进化阶段概率，红色 × 标记未解锁的闪光图鉴。支持仅看未收集、按名称或编号搜索，标明无法捕捉的遭遇。'],
         ['1.3.93', '定向路闪新增百变怪，目标为关都冠军之路的 23 号道路，无需先捕捉普通百变怪。按关都图鉴、时段、天气和树果预测。自动获取会换章、重开，错过或漏抓后继续预测，确认新捕获闪光百变怪才完成。兼容无法使用计算线程的浏览器，樱子果排除目标时会提示。'],
@@ -11479,7 +11480,7 @@
     }
 
     async function localTargetWildPlan(bundle, build, {raw, now, target, skip = -1}, signal) {
-        const save = JSON.parse(raw);
+        const save = routeWildRegion(JSON.parse(raw), target.region);
         const {chapter, area, id, once} = target;
         if (once && !save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
         if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
@@ -11559,7 +11560,8 @@
         const last = element('p', '', 'muted');
         const cardNote = element('p', '', 'muted');
         box.append(element('summary', '定向路闪'), controls, info, status, last, cardNote,
-            element('p', '百变怪只需解锁关都冠军之路。花岩怪和洛托姆需先完成对应首次捕捉。按当前条件预测未来 30 万次野外判定。自动获取会换章、重开并点掉途中其他闪光卡的「继续」。请开启自动捕捉，保持游戏在前台。', 'muted'));
+            element('p', '自动获取会先刷关都「灰色徽章」，遇到首个训练家就重开。剩 50 次野外判定时切回目标章节并复核。途中会确认其他闪光的捕获卡。', 'muted'),
+            element('p', '百变怪需解锁关都冠军之路，花岩怪和洛托姆需先完成首次捕捉。预测未来 30 万次野外判定。请开启自动捕捉，保持游戏在前台。', 'muted'));
         view.append(box);
         let job, source, bundle, cachedBuild;
         const taskControl = registerAutoTask(automation, 'targetWild', status, () => ({
@@ -11582,6 +11584,7 @@
         const caught = (save, id) => (save.fmt === 2 ? save.mz.m : save.mons).filter(mon =>
             Array.isArray(mon) ? (mon[7]?.id ?? mon[1]) === id && mon[7]?.shiny : mon.id === id && mon.shiny).length;
         function slot(save, now, regionKey) {
+            save = routeWildRegion(save, regionKey);
             const buffs = ['shiny','rare','dex'].map(k => {
                 const b = save.buffs?.[k];
                 return b?.until > now && !(b.side === 'from' && save.link?.side === 'to') ? b.key : '';
@@ -11680,6 +11683,26 @@
                 scan(task, raw, save, undergroundNow());
             } catch (e) { if (job === task) finish(e.message); }
         }
+        const gray = {region:'kanto', chapter:0};
+        const returnAt = 50;
+        function firstTrainerReached(adv) {
+            if (adv.chapter !== gray.chapter) return false;
+            if (adv.battle?.kind === 'trainer') return true;
+            const first = adv.nodes?.findIndex(node => node.type === 'trainer') ?? -1;
+            return first >= 0 && adv.node >= first && (adv.node > first || adv.battle?.kind !== 'wild');
+        }
+        function move(route, restart, text) {
+            if (Date.now() < job.retry) return;
+            if (!goChapter(route, restart)) {
+                closeMap();
+                return finish('无法' + (restart ? '重开' : '进入') + (route === gray ? '灰色徽章' : '目标章节') + '，请检查地图和队伍。');
+            }
+            closeMap();
+            job.syncAt = 0;
+            job.retry = Date.now() + 1200;
+            job.destination = route.chapter;
+            status.textContent = text;
+        }
         function tick() {
             if (!job?.auto || job.pending || taskControl.paused || document.hidden) return;
             try {
@@ -11699,15 +11722,20 @@
                 }
                 checkState();
                 if (automation.monitor?.protect('targetWild',save)) return;
-                // The game's regular autosave can lag several encounters behind live play.
-                if (Date.now() >= (job.syncAt || 0)) {
+                // An autosave can be several battles behind. Refresh before changing chapters,
+                // when a trainer is near and while approaching the 50-encounter boundary.
+                const hit = plan.hits[0];
+                const prior = hit - (save.wildN ?? save.stats?.battles ?? 0) + 1;
+                const farming = prior > returnAt && job.returnHit !== hit;
+                const change = adv.chapter !== (farming ? gray.chapter : target.chapter);
+                if (Date.now() >= (job.syncAt || 0) || change || firstTrainerReached(adv)) {
                     document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
-                    job.syncAt = Date.now() + (job.near ? 650 : 5000);
+                    const close = prior <= returnAt + 5 || !farming || adv.chapter === gray.chapter && adv.node >= 5;
+                    job.syncAt = Date.now() + (close ? 650 : 1050);
                     checkState();
                 }
                 const now = undergroundNow();
                 const battle = adv.battle;
-                const hit = plan.hits[0];
                 const card = document.querySelector('#modal-root.open .modal.dexcard-modal:not(.pl-modal)');
                 const next = card?.querySelector('.modal-actions.solo > button.gold:only-child');
                 const title = card?.querySelector('.dexcard .dc-head h2');
@@ -11733,19 +11761,46 @@
                     return;
                 }
                 const count = save.wildN ?? save.stats?.battles ?? 0;
-                if (slot(save, now, target.region) !== job.slot || count > hit) {
-                    last.textContent = count > hit ? '上次序号 ' + hit + (job.seen === hit ? ' 已遇到，未确认入库。' : ' 已经过，未确认命中。') : '时段、树果或图鉴变化，已重新预测。';
+                if (!isCounter(count) || !isCounter(hit)) return finish('无法核对野外遇敌计数，已停止。');
+                if (job.destination !== undefined) {
+                    if (adv.chapter !== job.destination) {
+                        if (Date.now() < job.retry) return;
+                        return finish('未确认章节切换，已停止。请检查地图和冒险队伍。');
+                    }
+                    job.destination = undefined;
+                }
+                const same = adv.chapter === target.chapter;
+                // Recheck the actual target-side save once after leaving Kanto, including
+                // the game's possible one-count rollback for an unfinished encounter.
+                const arrived = same && job.verifyTarget;
+                if (arrived) job.verifyTarget = false;
+                if (count > hit || arrived || slot(save, now, target.region) !== job.slot) {
+                    last.textContent = count > hit ? '上次序号 ' + hit + (job.seen === hit ? ' 已遇到，未确认入库。' : ' 已经过，未确认命中。') :
+                        arrived ? '已进入目标章节，正在复核闪光序号和路线。' : '时段、树果或图鉴变化，已重新预测。';
                     return scan(job, raw, save, now);
                 }
                 const remaining = hit - count;
-                if (!job.near && remaining < 50) { job.near = true; job.syncAt = 0; return; }
-                job.near = remaining < 50;
-                const same = adv.chapter === target.chapter;
+                const left = remaining + 1;
+                if (left <= returnAt && job.returnHit !== hit) {
+                    job.returnHit = hit;
+                    // The previous farm restart must not delay the first return to the target.
+                    job.retry = 0;
+                }
+                // Once returned for this hit, do not switch back to the farm at 51.
+                if (job.returnHit !== hit) {
+                    const here = adv.chapter === gray.chapter;
+                    const detail = ' · 距目标还有 ' + left + ' 次野外判定';
+                    job.verifyTarget = true;
+                    if (!here) return move(gray, false, '前往关都 · 灰色徽章' + detail);
+                    if (firstTrainerReached(adv)) return move(gray, true, '灰色徽章 · 首个训练家处重开' + detail);
+                    status.textContent = '灰色徽章 · 刷进度' + detail + '，剩 50 次切回';
+                    return;
+                }
                 const nodes = same ? adv.nodes.slice(adv.node + (battle ? 1 : 0))
                     .filter(n => n.type === 'wild' && !n.roamer && !n.megaRaid) : [];
                 const aim = nodes[remaining];
                 const aligned = aim?.name === target.area && !aim.phenom && !aim.roamer && !aim.megaRaid;
-                status.textContent = (aligned ? '路线已对齐，等待实际遭遇' : '正在推进') + ' · 距目标还有 ' + (remaining + 1) + ' 次野外判定';
+                status.textContent = (aligned ? '路线已对齐，等待实际遭遇' : '目标章节 · 正在推进') + ' · 距目标还有 ' + left + ' 次野外判定';
                 if (aligned || Date.now() < job.retry) return;
                 // An interrupted wild battle returns its index to the game.
                 const rewind = battle?.kind === 'wild' && battle.wk === count - 1 ? 1 : 0;
@@ -11756,9 +11811,8 @@
                     return scan(job, raw, save, now);
                 }
                 if (same && distance > plan.first + 1 && nodes.length > 1) return;
-                if (!goChapter(target, same)) return finish('无法进入目标章节，请检查地图和队伍。');
-                closeMap();
-                job.retry = Date.now() + 1200;
+                if (!same && adv.chapter === gray.chapter) job.verifyTarget = true;
+                return move(target, same, (same ? '正在重开' : '切回目标章节 · ') + target.place + ' · 剩 ' + left + ' 次');
             } catch (e) { finish(e.message); }
         }
         read.onclick = () => start(false);
