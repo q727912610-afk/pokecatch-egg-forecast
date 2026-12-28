@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.96
+// @version      1.3.97
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.97', '定向路闪新增未收集闪光多选，可跨地区筛选、预测最近可达目标并自动连抓。按闪光图鉴确认，抓到后重新排序，漏抓或出现其他进化阶段时保留目标。'],
         ['1.3.96', '定向路闪自动获取改为先在关都灰色徽章刷进度，遇到首个训练家就重开，剩 50 次野外判定时切回目标章节并复核路线。修正跨地区树果判定，防止计数回退后反复换章。'],
         ['1.3.95', '口味标记改为头像左侧红黄色条，每项加成一条。游戏仓库和配队页可点「口味」切换等级与加减属性。未解锁不显示。各章节路闪使用游戏地图的地区内章节编号。'],
         ['1.3.94', '路闪预测新增按章节查看下一次闪光。按地区和地点列出普通野怪候选及进化阶段概率，红色 × 标记未解锁的闪光图鉴。支持仅看未收集、按名称或编号搜索，标明无法捕捉的遭遇。'],
@@ -11104,7 +11105,7 @@
         return `${since}:${id}`;
     }
 
-    function wildShinyForecast(save, region, now, build) {
+    function wildShinyForecast(save, region, now, build, limit = 5) {
         const [, first, last] = WILD_FORECAST_REGIONS[region];
         const dex = save.dex ?? {};
         let complete = true;
@@ -11123,7 +11124,7 @@
         if (!isCounter(count) || !isCounter(count + ENCOUNTER_SCAN_LIMIT)) throw Error('无法读取野外遇敌计数。');
         const seed = encounterSeed(save);
         const hits = [];
-        for (let offset = 0; offset < ENCOUNTER_SCAN_LIMIT && hits.length < 5; offset++) {
+        for (let offset = 0; offset < ENCOUNTER_SCAN_LIMIT && hits.length < limit; offset++) {
             if (hashRoll(`${seed}|wild|${count + offset}|0`) < 1 / denominator) hits.push(offset + 1);
         }
         const battle = save.adv?.battle;
@@ -11541,6 +11542,183 @@
         return {hits, count, end, first};
     }
 
+    function wildMatches(node, target) {
+        return !!node && node.name === target.area && !node.phenom && !node.roamer && !node.megaRaid &&
+            (!target.lv || target.lv.every((n,i)=>node.lv?.[i] === n));
+    }
+
+    // Use a single sequence for every region. Each region applies its own shiny rate.
+    async function wildCollectionPlan(bundle, build, raw, now, names, signal, ids, skip = -1) {
+        const save = pcSnapshot(raw);
+        if (!save?.adv || !save.dex) throw Error('未找到本地冒险存档或图鉴。');
+        const got = shinyFamilyDex(save.dex,build);
+        const seed = encounterSeed(save);
+        const cache = {catalog:true}, catalog = new Map(), groups = [], keep = new Set();
+        let count = 0;
+        for (const [region,[start]] of Object.entries(WILD_FORECAST_REGIONS)) {
+            if (save.adv.unlocked < start) continue;
+            const rows = await localRouteWildForecast(bundle,build,{raw,now,region,k:0},signal,cache);
+            const before = keep.size;
+            for (const row of rows) {
+                if (ids) {
+                    if (row.ids.some(id=>ids.has(id) && !got.has(id) && !row.blocked.includes(id))) keep.add(row.step);
+                    continue;
+                }
+                for (const m of routeWildLabels([row],names)[0].options) {
+                    if (m.blocked || got.has(m.id)) continue;
+                    if (!catalog.has(m.id)) catalog.set(m.id,{...m,regions:new Set()});
+                    catalog.get(m.id).regions.add(region);
+                }
+            }
+            if (keep.size > before) {
+                const rate = wildShinyForecast(routeWildRegion(save,region),region,now,build,0);
+                count = rate.count;
+                groups.push({region,rate:1/rate.denominator});
+            }
+        }
+        if (!ids) return catalog;
+        if (!groups.length) throw Error('所选目标当前都无法路遇，请检查时段、天气或树果。');
+        cache.catalog = false;
+        cache.keep = keep;
+        const adv = save.adv;
+        const remaining = (adv.nodes || []).slice(adv.node + (adv.battle ? 1 : 0))
+            .filter(n=>n.type==='wild' && !n.roamer && !n.megaRaid);
+        const rewind = adv.battle?.kind==='wild' && adv.battle.wk===count-1 ? 1 : 0;
+        let last = Date.now();
+        const end = count + 300000;
+        if (!isCounter(end)) throw Error('无法核对野外遇敌计数。');
+        for (let k = Math.max(count,skip+1); k < end; k++) {
+            if ((k & 2047) === 0 && Date.now()-last >= 10) {
+                await new Promise(resolve=>setTimeout(resolve,0));
+                last = Date.now();
+            }
+            if (signal.aborted) throw Error('已停止。');
+            const roll = hashRoll(seed + '|wild|' + k + '|0');
+            let best;
+            for (const {region,rate} of groups) {
+                if (roll >= rate) continue;
+                const rows = await localRouteWildForecast(bundle,build,{raw,now,region,k},signal,cache);
+                for (const row of rows) {
+                    const aligned = adv.chapter===row.chapter && wildMatches(remaining[k-count],row);
+                    if (!aligned && k-count+rewind < row.first) continue;
+                    let chance=0, p=0, index=-1;
+                    row.ids.forEach((id,i) => {
+                        if (!ids.has(id) || got.has(id) || row.blocked.includes(id)) return;
+                        chance += row.probs[i];
+                        if (row.probs[i]>p) { p=row.probs[i]; index=i; }
+                    });
+                    if (index < 0) continue;
+                    if (!best || chance>best.chance || chance===best.chance && (aligned>best.aligned ||
+                        aligned===best.aligned && row.first<best.row.first)) best={row,region,chance,p,index,aligned};
+                }
+            }
+            if (!best) continue;
+            const {row,region,index,p,chance} = best;
+            const {area,title,options} = routeWildLabels([row],names)[0];
+            const {id,name} = options[index];
+            const place = DEX_REGIONS[region] + ' · ' + title + ' · ' + area;
+            const target = {region,chapter:row.chapter,area:row.area,lv:row.lv,id,name,place,p,chance};
+            return {target,hits:[k],count,first:row.first};
+        }
+        throw Error('当前条件下未来 30 万次未找到可赶到的目标，已保留未完成选择。');
+    }
+
+    function mountWildCollection(box, start) {
+        const root = element('div', '', 'pc-wild-multi');
+        const bar = element('div', '', 'toolbar');
+        const load = pcButton('读取未收集',()=>start(false,'list'),'pc-outline');
+        const go = pcButton('自动连抓',()=>start(true,'auto'));
+        const preview = pcButton('最近预测',()=>start(false,'preview'),'pc-outline');
+        load.dataset.wildRead = '';
+        go.dataset.wildRun = '';
+        bar.append(load,preview,go);
+        const summary = element('div','','muted');
+        const body = element('div');
+        const filters = element('div','','pc-search-bar');
+        const region = pcSelect('按遇敌地区筛选',[['','全部地区'],['selected','只看已选'],...Object.entries(DEX_REGIONS)]);
+        const search = element('input','','pc-search');
+        search.type = 'search';
+        search.placeholder = '名称或图鉴编号';
+        search.setAttribute('aria-label',search.placeholder);
+        filters.append(region,search);
+        const actions = element('div','','toolbar');
+        const list = element('div','','wm-list');
+        const all = pcButton('全选筛选结果',()=>{ for (const m of shown) ids.add(m.id); render(); },'pc-outline');
+        const clear = pcButton('清空已选',()=>{ ids.clear(); render(); },'pc-outline');
+        actions.append(all,clear);
+        body.append(filters,actions,list);
+        root.append(bar,summary,body);
+        box.append(root);
+        let catalog, owner, busy, shown = [];
+        const ids = new Set();
+        function update() {
+            load.disabled = !!busy;
+            go.disabled = !busy && !ids.size;
+            preview.disabled = !!busy || !ids.size;
+            preview.hidden = go.hidden = !busy && !catalog;
+            go.textContent = busy ? '停止' : '自动连抓';
+            body.hidden = !catalog || !!busy;
+            summary.textContent = !catalog ? '多选未收集闪光，优先最近可达的目标。' :
+                '已选 ' + ids.size + ' 种 · 可路遇 ' + catalog.size + ' 种未收集闪光';
+        }
+        function render() {
+            if (!catalog) return update();
+            const q = search.value.trim().toLowerCase().replace(/^#/,'');
+            const r = region.value;
+            shown = [...catalog.values()].filter(m => (!r || (r==='selected' ? ids.has(m.id) : m.regions.has(r))) &&
+                (!q || m.name.toLowerCase().includes(q) || m.base===+q || m.id===+q)).sort((a,b)=>a.base-b.base || a.id-b.id);
+            list.replaceChildren();
+            for (const m of shown) {
+                const label = element('label');
+                const check = element('input');
+                check.type = 'checkbox';
+                check.value = String(m.id);
+                check.checked = ids.has(m.id);
+                check.onchange = () => {
+                    if (check.checked) ids.add(m.id);
+                    else ids.delete(m.id);
+                    if (region.value==='selected') render();
+                    else update();
+                };
+                label.append(check,element('span',m.name));
+                label.title = '#' + m.id + ' · ' + [...m.regions].map(k=>DEX_REGIONS[k]).join('、');
+                list.append(label);
+            }
+            if (!shown.length) list.append(element('span','没有符合条件的目标。','muted'));
+            all.disabled = !shown.length;
+            update();
+        }
+        search.oninput = region.onchange = render;
+        update();
+        return {
+            busy(mode) {
+                busy = mode;
+                root.hidden = mode === 'single';
+                if (busy) update(); else render();
+            },
+            load(rows,seed) {
+                for (const id of ids) if (owner!==seed || !rows.has(id)) ids.delete(id);
+                catalog = rows;
+                owner = seed;
+                search.value = region.value = '';
+            },
+            selection(seed) {
+                if (seed !== owner) throw Error('存档已切换，请重新读取未收集闪光。');
+                if (!ids.size) throw Error('请先勾选目标。');
+                return new Set(ids);
+            },
+            labels() { return new Map([...ids].map(id=>[id,catalog.get(id)?.name])); },
+            prune(got) {
+                const size = catalog.size;
+                for (const id of got) {
+                    ids.delete(id);
+                    catalog.delete(id);
+                }
+                if (catalog.size !== size) update();
+            },
+        };
+    }
+
     function mountTargetWild(view, automation) {
         const areas = {442: 'Route 209', 479: 'Vieux Château', 47901: 'Route 227', 47902: 'Route 213',
             47903: 'Route 217', 47904: 'Les Éoliennes', 47905: 'Jardin Trophée'};
@@ -11555,11 +11733,14 @@
         const run = element('button', '自动获取');
         const info = element('div', '', 'output');
         const status = element('p', '', 'muted');
+        info.style.whiteSpace = 'pre-line';
         const controls = element('div', undefined, 'toolbar');
         controls.append(select, read, run);
         const last = element('p', '', 'muted');
         const cardNote = element('p', '', 'muted');
-        box.append(element('summary', '定向路闪'), controls, info, status, last, cardNote,
+        box.append(element('summary', '定向路闪'), controls, info, status, last, cardNote);
+        const collection = mountWildCollection(box,start);
+        box.append(
             element('p', '自动获取会先刷关都「灰色徽章」，遇到首个训练家就重开。剩 50 次野外判定时切回目标章节并复核。途中会确认其他闪光的捕获卡。', 'muted'),
             element('p', '百变怪需解锁关都冠军之路，花岩怪和洛托姆需先完成首次捕捉。预测未来 30 万次野外判定。请开启自动捕捉，保持游戏在前台。', 'muted'));
         view.append(box);
@@ -11575,9 +11756,11 @@
             clearTimeout(job?.timer);
             job?.worker?.terminate();
             if (job?.url) URL.revokeObjectURL(job.url);
-            taskControl.stop(/^已捕获闪光/.test(message), message);
+            taskControl.stop(/^(已捕获闪光|已完成全部)/.test(message), message);
             job = null;
-            select.disabled = read.disabled = false;
+            controls.hidden = false;
+            collection.busy(null);
+            run.disabled = select.disabled = read.disabled = false;
             run.textContent = '自动获取';
             status.textContent = message;
         }
@@ -11598,6 +11781,51 @@
             }).join(',') : '';
             return [Math.floor(now / 3600000), ...buffs, ids.length, seen].join('|');
         }
+        function collectionSlot(save, now) {
+            return JSON.stringify([slot(save,now,'kanto'),save.link?.to && slot(save,now,save.link.to),
+                save.adv.unlocked,save.adv.gifts,Object.entries(save.roam?.at || {}).filter(([,v])=>v.until>now),
+                save.buffs?.dex?.until>now && Object.values(save.dex).map(d=>Array.isArray(d)?d[2]:d.regs)]);
+        }
+        function checkCollection(task,save) {
+            if (task.snapshot===save) return;
+            task.snapshot = save;
+            const got = shinyFamilyDex(save.dex || {},task.build);
+            collection.prune(got);
+            for (const id of task.ids) if (got.has(id)) {
+                task.ids.delete(id);
+                task.replan = true;
+                last.textContent = '闪光图鉴已登记 ' + (task.labels.get(id) || '#'+id) + ' · 剩余 ' + task.ids.size + ' 种';
+            }
+        }
+        async function scanCollection(task,raw,save,now) {
+            task.pending = true;
+            status.textContent = '正在核对各地区的未收集闪光…';
+            try {
+                if (task.batch!=='list') {
+                    checkCollection(task,save);
+                    if (!task.ids.size) return finish('已完成全部所选闪光图鉴。');
+                    task.replan = false;
+                    task.slot = collectionSlot(save,now);
+                }
+                const result = await wildCollectionPlan(bundle,task.build,raw,now,task.names,task.controller.signal,task.ids,task.skip);
+                if (job!==task) return;
+                if (encounterSeed(pcSnapshot())!==task.seed || gameBuild().build!==task.build) return finish('存档或版本已切换，请重新读取。');
+                if (!task.ids) {
+                    collection.load(result,task.seed);
+                    return finish(result.size ? '仅列已开放章节中当前可捕的普通路闪。可跨地区多选。' : '当前没有可路遇的未收集闪光。');
+                }
+                const {target,hits,count} = result;
+                const chance = target.p<1 ? ' · 形态概率 ' + +(target.p*100).toFixed(1) + '%' : '';
+                const total = target.chance>target.p ? '（已选合计 ' + +(target.chance*100).toFixed(1) + '%）' : '';
+                info.textContent = '最近目标　' + target.name + chance + total + '\n' + target.place + ' · 第 ' + (hits[0]-count+1) + ' 次';
+                if (!task.auto) return finish('按当前条件预测最近可达目标。开启自动捕捉和闪光优先后可自动连抓。');
+                task.target = target;
+                task.plan = result;
+                task.pending = false;
+                task.syncAt = 0;
+                tick();
+            } catch (e) { if (job===task) finish(e.message); }
+        }
         async function scanLocal(task) {
             if (job !== task || !task.pending || task.localPending) return;
             clearTimeout(task.timer);
@@ -11612,6 +11840,7 @@
             } catch (e) { if (job === task) finish(e.message); }
         }
         function scan(task, raw, save, now) {
+            if (task.batch) return scanCollection(task,raw,save,now);
             task.pending = true;
             task.slot = slot(save, now, task.target.region);
             status.textContent = '正在核对当前遇敌池和闪光序号…';
@@ -11621,13 +11850,16 @@
             try { task.worker.postMessage(task.input); }
             catch { return scanLocal(task); }
         }
-        async function start(auto) {
+        async function start(auto, batch) {
             if (job) return finish('已停止。');
             if (auto && automation.owner) return finish('请先停止其他自动任务。');
-            const target = targets[select.selectedIndex];
-            const task = job = {feature: 'targetWild', target, auto, controller: new AbortController(), pending: true, retry: 0};
+            const target = batch ? {name:'未收集闪光'} : targets[select.selectedIndex];
+            const task = job = {feature:'targetWild',target,auto,batch,controller:new AbortController(),pending:true,retry:0};
+            controls.hidden = !!batch;
+            collection.busy(batch || 'single');
+            run.disabled = !!batch;
             select.disabled = read.disabled = true;
-            run.textContent = '停止';
+            run.textContent = batch ? '自动获取' : '停止';
             if (auto) taskControl.start();
             else runningPreviews.add(task);
             info.textContent = '';
@@ -11638,7 +11870,13 @@
                 const owner = trainerKey(pcSnapshot());
                 if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
                 task.build = build;
-                if (cachedBuild !== build) {
+                if (batch) {
+                    const assets = await forecastAssets(build, UNDERGROUND_TEAM_BUILDS.get(build), status, task.controller.signal);
+                    if (job!==task) return;
+                    task.names = assets.names;
+                    bundle = assets.bundle;
+                    if (cachedBuild !== build) cachedBuild = null;
+                } else if (cachedBuild !== build) {
                     const native = UNDERGROUND_TEAM_BUILDS.get(build);
                     const sourceText = await publicForecastSource(build, native, status, task.controller.signal);
                     if (job !== task) return;
@@ -11653,6 +11891,13 @@
                 if (!save?.adv) throw Error('没有冒险存档。');
                 if (!owner || trainerKey(save) !== owner) throw Error('存档已切换，请重新读取。');
                 task.seed = encounterSeed(save);
+                if (batch) {
+                    if (batch!=='list') {
+                        task.ids = collection.selection(task.seed);
+                        task.labels = collection.labels();
+                    }
+                    return scanCollection(task,raw,save,undergroundNow());
+                }
                 task.initial = caught(save, target.id);
                 task.accept = data => {
                     if (job !== task) return;
@@ -11716,7 +11961,9 @@
                     const version = gameBuild();
                     if (!adv || version.problem || version.build !== job.build || encounterSeed(save) !== job.seed)
                         throw Error('账号或版本变化，已停止。');
-                    if (caught(save, target.id) > job.initial) throw Error('已捕获闪光' + target.name + '，已停止。');
+                    if (!job.batch && caught(save, target.id) > job.initial) throw Error('已捕获闪光' + target.name + '，已停止。');
+                    if (job.batch && adv.capture?.shiny===false && ['new','missing'].includes(adv.capture.target))
+                        throw Error('当前捕捉设置会跳过部分闪光，请开启闪光捕捉或选择全部捕捉。');
                     if (adv.zone || adv.event || adv.league || adv.tower || !save.team?.length || adv.capture?.on === false)
                         throw Error('已停止，请回到普通冒险并开启自动捕捉。');
                 }
@@ -11736,6 +11983,7 @@
                 }
                 const now = undergroundNow();
                 const battle = adv.battle;
+                if (job.batch) checkCollection(job,save);
                 const card = document.querySelector('#modal-root.open .modal.dexcard-modal:not(.pl-modal)');
                 const next = card?.querySelector('.modal-actions.solo > button.gold:only-child');
                 const title = card?.querySelector('.dexcard .dc-head h2');
@@ -11743,10 +11991,11 @@
                     !card.querySelector('.dc-x,.dc-nav') && isVisible(next) && /^(继续|繼續|Continuer|Continue)$/i.test(next.textContent.trim())) {
                     const name = title.textContent.trim();
                     cardNote.textContent = '最近捕获卡 · 闪光' + name + ' · 目标 ' + target.name;
-                    if (name !== target.name) next.click();
+                    if (job.batch || name !== target.name) next.click();
                     else status.textContent = '目标闪光卡已弹出，等待确认入库。';
                     return;
                 }
+                if (job.batch && !job.ids.size) return finish('已完成全部所选闪光图鉴。');
                 if (battle?.wk === hit && battle.enemies?.some(m => m.shiny && m.id === target.id)) {
                     job.seen = hit;
                     status.textContent = '已遇到闪光' + target.name + '，等待游戏捕捉。';
@@ -11769,12 +12018,13 @@
                     }
                     job.destination = undefined;
                 }
+                if (job.replan) return scan(job,raw,save,now);
                 const same = adv.chapter === target.chapter;
                 // Recheck the actual target-side save once after leaving Kanto, including
                 // the game's possible one-count rollback for an unfinished encounter.
-                const arrived = same && job.verifyTarget;
+                const arrived = same && job.verifyTarget && (target.chapter !== gray.chapter || job.returnHit === hit);
                 if (arrived) job.verifyTarget = false;
-                if (count > hit || arrived || slot(save, now, target.region) !== job.slot) {
+                if (count > hit || arrived || (job.batch ? collectionSlot(save,now) : slot(save, now, target.region)) !== job.slot) {
                     last.textContent = count > hit ? '上次序号 ' + hit + (job.seen === hit ? ' 已遇到，未确认入库。' : ' 已经过，未确认命中。') :
                         arrived ? '已进入目标章节，正在复核闪光序号和路线。' : '时段、树果或图鉴变化，已重新预测。';
                     return scan(job, raw, save, now);
@@ -11799,7 +12049,7 @@
                 const nodes = same ? adv.nodes.slice(adv.node + (battle ? 1 : 0))
                     .filter(n => n.type === 'wild' && !n.roamer && !n.megaRaid) : [];
                 const aim = nodes[remaining];
-                const aligned = aim?.name === target.area && !aim.phenom && !aim.roamer && !aim.megaRaid;
+                const aligned = wildMatches(aim,target);
                 status.textContent = (aligned ? '路线已对齐，等待实际遭遇' : '目标章节 · 正在推进') + ' · 距目标还有 ' + left + ' 次野外判定';
                 if (aligned || Date.now() < job.retry) return;
                 // An interrupted wild battle returns its index to the game.
@@ -11970,12 +12220,29 @@
             return {weight, outcomes:weight ? adjusted.map(({id, p}) => ({id, p:p / weight})) : normal};
         }
         function draw(step, chapter) {
-            if (myth) return [{id:meta.mythical.id, p:1}];
-            let pool = map.zonePool(step, chapter, false, true);
+            if (!cache.catalog && myth) return [{id:meta.mythical.id, p:1}];
+            // Only share weighted pools within one snapshot (same time, buffs and dex).
+            const pools = cache.pools ||= new Map();
+            let pool = pools.get(step);
+            if (!pool) {
+                pool = map.zonePool(step, chapter, false, true);
+                if (rare || boostDex) {
+                    const adjusted = pool.map(r => ({...r, w:r.w * chances(r.id, r.max).weight}));
+                    if (adjusted.some(r => r.w > 0)) pool = adjusted;
+                }
+                pools.set(step,pool);
+            }
             if (!pool.length) return [];
-            if (rare || boostDex) {
-                const adjusted = pool.map(r => ({...r, w:r.w * chances(r.id, r.max).weight}));
-                if (adjusted.some(r => r.w > 0)) pool = adjusted;
+            if (cache.catalog) {
+                const ids = new Set();
+                for (const r of pool) if (r.w > 0) {
+                    for (const {id,p} of chances(r.id,r.max).outcomes) if (p > 0) {
+                        if (id === 666) vivillonGroups.flat().forEach(n => ids.add(n));
+                        else ids.add(id);
+                        if (female.has(id)) ids.add(female.get(id));
+                    }
+                }
+                return [...ids].map(id=>({id,p:1}));
             }
             let target = pick * pool.reduce((n, row) => n + row.w, 0);
             const row = pool.find(r => (target -= r.w) <= 0);
@@ -11992,18 +12259,23 @@
                     (step.tide && (step.tide === 'low') !== (Math.floor(now / 10800000) % 2 === 0)) ||
                     ((step.day || step.night) && (map.conditions(step, chapter).phase === 'night') !== !!step.night)) continue;
                 const row = {chapter, chapterName:c.name, area:step.name, first, ids:[], probs:[], blocked:[], forms:{}};
-                row.weather = map.conditions(step, chapter).weather || null;
                 first += step.wild;
+                if (cache.keep && !cache.keep.has(step)) continue;
+                if (cache.catalog) row.step = step;
+                else if (cache.keep) {
+                    if (c.steps.some(s=>s!==step && s.wild && s.name===step.name)) row.lv=step.lv;
+                } else row.weather = map.conditions(step, chapter).weather || null;
+
                 const veil = step.veil && !save.adv.gifts?.[step.veil.after] ? step.veil : null;
                 for (const outcome of draw(step, chapter)) {
                     if (!(outcome.p > 0)) continue;
                     let id = outcome.id;
-                    if (id === 666) {
+                    if (!cache.catalog && id === 666) {
                         const rate = roll('vivillon');
                         const group = vivillonGroups[rate < .6 ? 0 : rate - .6 < .3 ? 1 : 2];
                         id = group[Math.floor(roll('vivillon', 1) * group.length)];
                     }
-                    if (female.has(id) && roll('female') < .5) id = female.get(id);
+                    if (!cache.catalog && female.has(id) && roll('female') < .5) id = female.get(id);
                     const mon = dex[id];
                     if (!mon) throw Error('无法识别路闪形态。');
                     row.ids.push(id);
@@ -16073,6 +16345,15 @@
             .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
             .rw .toolbar { margin:6px 0 8px; }
             .rw .toolbar select { flex:1; }
+            .pc-wild-multi { border-top:1px solid var(--line); padding-top:10px; margin:9px 0; }
+            .pc-wild-multi .toolbar { gap:5px; margin-bottom:6px; }
+            .pc-wild-multi button { font-size:12px; padding:4px 7px; }
+            .wm-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px;
+                max-height:min(220px,34vh); overflow:auto; overscroll-behavior:contain; }
+            .wm-list label { display:flex; align-items:center; gap:5px; min-height:36px; cursor:pointer;
+                padding:4px 6px; font-size:13px; background:#132427; border-radius:6px; }
+            .wm-list label:has(:checked) { color:var(--mint); background:#244846; }
+            .wm-list input { flex:none; height:15px; width:15px; margin:0; }
             .rw-help { margin:6px 0; line-height:1.55; }
             .rw-x { color:#ff8186; margin:0 3px; font-size:16px; line-height:1; font-weight:800; }
             .rw-group { border-top:1px solid var(--line); font-size:13px; }
