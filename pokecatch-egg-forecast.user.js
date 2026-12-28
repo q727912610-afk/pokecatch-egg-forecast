@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.100
+// @version      1.3.101
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.101', '挂机设置新增「自动吃树果」，默认关闭。可选 11 种挂机树果。前台冒险时，剩余效果不超过 5 小时就逐颗补到 8 小时。支持资源保留、同类互斥和生效确认，按训练家保存选择。'],
         ['1.3.100', '适配游戏构建 a01ad7ce1a 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新多主题配队的战斗模块和简中资源，修复精英配队、地区图鉴和路闪预测的表格读取，适配世界交换的跨日挂牌、成交、退回与神秘异色重选。同步支持超级石、推币机和挂机经验预测。'],
         ['1.3.99', '口味默认在宝可梦卡片下方分两行显示。上排显示加成，满 20% 为黄色、未满为红色，下排用浅色显示减益。保留等级、闪光和参战标记，未解锁的留空。点「口味」可收起或重新显示。'],
         ['1.3.98', '定向路闪的未收集列表新增「仅显示可精准定向」。开启后，最近预测和自动连抓只选形态唯一的路闪，跳过仍需随机决定进化阶段的机会。暂时排除的勾选会在关闭筛选后恢复。'],
@@ -85,12 +86,17 @@
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
         ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4], ['4a1547283b', 4], ['327fba13ff', 4], ['221fb9ce33', 4], ['95e43dca13', 4], ['5718a4349b', 4], ['b2c3cb2405', 4], ['9f5e9f1437', 4], ['1cf3568bf0', 4], ['5dbccb4158', 4], ['0f1c482e35', 4], ['4c6da440b5', 4], ['113c9e7aba', 4], ['be599d53c2', 4], ['45817de6b3', 4], ['fc5403600d', 4], ['a67a76f50a', 4], ['0858e68d80', 4], ['f62bce8f30', 4], ['28dc9071b5', 4], ['21515a1bca', 4], ['784c82c0ab', 4], ['ef06dd7a47', 4], ['4fb5e1334c', 4], ['c76e4027d8', 4], ['242da9ca97', 4], ['4fd8e4e847', 4], ['7babe62851', 4], ['ce35d318f3', 4], ['c2ff35abc4', 4], ['c278bcb03f', 4], ['d188dcffca', 4], ['7262318498', 4], ['a81aa0cb63', 4], ['2c1dc664ea', 4], ['992dd35961', 4], ['87a54a15f7', 4], ['d9a7100d3f', 4], ['bb92ef7de7', 4], ['63f32d0a32', 4], ['1c6ca6eb54', 4], ['89a670ab8f', 4], ['d8f0c00f1d', 4], ['3e8639af06', 4], ['34dfb8a4eb', 4], ['6f10b7a9e6', 4], ['033642135f', 4], ['2f61b064ef', 4], ['fc0cd17bac', 4], ['b82d7dc967', 4], ['6a18c941ea', 4], ['9c5cbb99cb', 4], ['ed54d3cde5', 4], ['a96e004254', 4], ['6e9c1d36ea', 4], ['d2ae51c7ab', 4], ['a209244c0e', 4], ['84d26a2ecc', 4], ['109dfe8b29', 4], ['8ac72a5812', 4], ['b88fc5fa8a', 4], ['b8edcb9121', 4], ['6c8ff59690', 4], ['c66a5bfb29', 4], ['4953f74968', 4], ['dcec7d513c', 4], ['69ed3ef602', 4], ['9cd34683c1', 4], ['cd5ebdd3b7', 4], ['60316f0bbb', 4], ['443c0fff1a', 4], ['a01ad7ce1a', 4],
     ]);
+    // Reuse only these verified historical entries. Later releases still need explicit opt-in per feature.
+    function pastBuilds(first, last) {
+        const keys = [...VERIFIED_BUILDS.keys()], a = keys.indexOf(first), b = keys.indexOf(last);
+        return a >= 0 && b >= a ? keys.slice(a,b+1) : [];
+    }
     const LOCAL_HATCH_DEFAULT_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
-    const SERVER_EGG_BUILDS = new Set(['c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const SERVER_EGG_BUILDS = new Set([...pastBuilds('c6e894e455', 'a01ad7ce1a')]);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set(['f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
-    const QUEST_EGG_BUILDS = new Set(['6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
-    const FAIRY_ARCEUS_BUILDS = new Set(['fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const FIRST_DITTO_BUILDS = new Set([...pastBuilds('f382fb907a', 'a01ad7ce1a')]);
+    const QUEST_EGG_BUILDS = new Set([...pastBuilds('6cf4932077', 'a01ad7ce1a')]);
+    const FAIRY_ARCEUS_BUILDS = new Set([...pastBuilds('fc5403600d', 'a01ad7ce1a')]);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -134,7 +140,7 @@
     const validFlag = value => value === undefined || [true, false, 1, 0].includes(value);
     const isSeedPart = value => (typeof value === 'string' && value.trim() !== '') || Number.isFinite(value);
 
-    const MEGA_PARENT_BUILDS = new Set(['5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const MEGA_PARENT_BUILDS = new Set([...pastBuilds('5718a4349b', 'a01ad7ce1a')]);
     const FERTILE_MEGAS = new Set([
         70031, 70061, 70062, 70091, 70151, 70181, 70651, 70801, 70941, 71151, 71271, 71301, 71421, 71811,
         72081, 72121, 72141, 72291, 72481, 72541, 72571, 72601, 72821, 73021, 73031, 73061, 73081, 73101,
@@ -172,7 +178,7 @@
         });
     }
 
-    const QUEUED_GIFT_BUILDS = new Set(['34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const QUEUED_GIFT_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a01ad7ce1a')]);
     const STORY_EGG_IDS = new Set([172, 173, 174, 175, 236, 238, 239, 240, 447, 490, 636]);
 
     function waitingGiftCount(pension, build) {
@@ -1874,7 +1880,7 @@
         [353, '怨影娃娃'], [354, '诅咒娃娃'], [355, '夜巡灵'], [356, '彷徨夜灵'], [477, '黑夜魔灵'],
         [292, '脱壳忍者'], [425, '飘飘球'], [426, '随风球'], [478, '雪妖女'], [479, '普通洛托姆'],
     ]);
-    const SPECIAL_CONDITION_BUILDS = new Set(['34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const SPECIAL_CONDITION_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a01ad7ce1a')]);
     const SPECIAL_TARGETS = [
         {id: 442, name: '花岩怪', region: 'sinnoh', chapter: 51, place: '御灵塔'},
         {id: 637, name: '火神蛾', region: 'unova', chapter: 69, place: '荒野名胜区',
@@ -2534,6 +2540,8 @@
         "nanab-berry": "蕉香果",
         "enigma-berry": "谜芝果",
         "starf-berry": "星桃果",
+        "rowap-berry": "雾莲果",
+        "pomeg-berry": "榴石果",
     }));
 
     const UNDERGROUND_ITEM_DESCRIPTIONS = new Map(Object.entries({
@@ -2696,7 +2704,7 @@
             'fairy dark flying dragon ground rock psychic ghost fire water',
         ]},
     ];
-    const GEODE_TYPE_OVERRIDE_BUILDS = new Set(['4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const GEODE_TYPE_OVERRIDE_BUILDS = new Set([...pastBuilds('4a1547283b', 'a01ad7ce1a')]);
     const GEODE_TYPE_OVERRIDES = {
         kanto: {2: 'grass poison fire flying water psychic ice ghost fighting normal bug electric rock dragon'},
         johto: {
@@ -2709,7 +2717,7 @@
         },
         sinnoh: {2: 'grass ground fire fighting water steel rock ghost dark dragon flying normal electric fairy ice psychic'},
     };
-    const SUPREME_GEODE_BUILDS = new Set(['04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const SUPREME_GEODE_BUILDS = new Set([...pastBuilds('04653a29e3', 'a01ad7ce1a')]);
     const SUPREME_GEODE_NAME = '至尊晶洞';
     const SUPREME_GEM_NAME = '至尊宝石';
     const SUPREME_GEODE_TYPES = 'psychic fighting dragon water ground fire flying rock fairy'.split(' ');
@@ -2787,7 +2795,7 @@
         return {completed, regions, tiers, totalRegions};
     }
 
-    const MEGA_PITY_V2_BUILDS = new Set(['4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const MEGA_PITY_V2_BUILDS = new Set([...pastBuilds('4fd8e4e847', 'a01ad7ce1a')]);
 
     function predictGeodeStones(save, build) {
         const opened = save.under?.opened?.[4] ?? 0;
@@ -5287,7 +5295,7 @@
         launch(mobile || typeof MessageChannel !== 'function' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0, false);
     }
 
-    const LEGEND_MEGA_BUILDS = new Set(['34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a01ad7ce1a')]);
 
     function currentMegaRaid(now) {
         const {year, month, day} = parisDateParts(now);
@@ -6445,7 +6453,7 @@
         }
     }
 
-    const ELITE_PICKER_BUILDS = new Set(['5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', 'a01ad7ce1a')]);
 
     let elitePreview, openElitePicker, openTeamShelf;
     // Per-tab only. Never reuse a lineup for a different trainer, build, mode, team or guest pool.
@@ -9191,7 +9199,7 @@
         aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟', ['Grotte Granite']]]],
         lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场', ['Square Paisible']], [49, '花苑花田', ['Pré de Floraville']]]],
     };
-    const MEGA_REBALANCE_BUILDS = new Set(['04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const MEGA_REBALANCE_BUILDS = new Set([...pastBuilds('04653a29e3', 'a01ad7ce1a')]);
     const MEGA_REBALANCED_WILD_RATES = {
         pinsirite: 3, scizorite: 3, heracronite: 3, houndoominite: 1.5, tyranitarite: 3, mawilite: 3,
     };
@@ -11106,7 +11114,7 @@
         setInterval(tick, 750);
     }
 
-    const ENCOUNTER_FORECAST_BUILDS = new Set(['4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', 'a01ad7ce1a')]);
     const WILD_FORECAST_REGIONS = {
         kanto: [0, 1, 151], johto: [14, 152, 251], hoenn: [31, 252, 386],
         sinnoh: [48, 387, 493], unova: [66, 494, 649], kalos: [84, 650, 721],
@@ -11126,8 +11134,8 @@
     const SLOT_PAYOUTS = {seven: 220, bar: 66, pika: 15, magneti: 12, psy: 10, koki: 8, berry: 6};
     const SLOT_NAMES = {seven: '7', bar: 'BAR', pika: '皮卡丘', magneti: '小磁怪', psy: '可达鸭', koki: '大舌贝', berry: '树果'};
     const SLOT_MULTIPLIERS = [1, 5, 10, 50, 100, 250];
-    const PUSHER_REWARD_BUILDS = new Set(['4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
-    const PUSHER_SHORT_INTERVAL_BUILDS = new Set(['c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', 'a01ad7ce1a')]);
+    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', 'a01ad7ce1a')]);
     const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
     const PUSHER_GEM_TYPES = [
         'normal', 'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
@@ -12751,7 +12759,7 @@
     }
 
     // Only load the market and settlement code from a verified public bundle, in the worker.
-    const WORLD_TRADE_BUILDS = new Set(['34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
+    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a01ad7ce1a')]);
 
     // Check the same offers and settlements with Worker disabled whenever the layout changes.
     const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a']);
@@ -14464,7 +14472,15 @@
         const time = date => new Date(date).toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false});
         const load = (storage, key) => { try { return JSON.parse(storage.getItem(key)); } catch { return null; } };
         const read = () => { try { return pcSnapshot(); } catch { return null; } };
-        const defaults = () => ({defaultsVersion:2, gold:0, limits:{}, notify:true, desktop:false, idle:5, heal:true});
+        const fruits = [
+            ['starf-berry','shiny','异色 ×2'], ['lansat-berry','money','金币 +25%'],
+            ['pinap-berry','xp','经验 +25%'], ['enigma-berry','dex','地区未收集 ×3'],
+            ['rowap-berry','roam','游走停留 ×2'], ['pomeg-berry','horde','群战 ×2'],
+            ['razz-berry','capture','捕捉 ×1.25'], ['golden-razz-berry','capture','捕捉 ×1.5'],
+            ['cheri-berry','rare','仅常见'], ['bluk-berry','rare','少见 ×2'], ['nanab-berry','rare','稀有 ×2'],
+        ];
+        const byBerry = new Map(fruits.map(row=>[row[0],row[1]]));
+        const defaults = () => ({defaultsVersion:2, gold:0, limits:{}, notify:true, desktop:false, idle:5, heal:true, fruit:{}, refill:false});
         let prefs = defaults(), owner = '', live, carry, seenRaw, lastPulse = 0, lastSignature = '', stage = 0;
         let messageTimer, resetAt = 0, issue = '';
         const banner = el('div', undefined, 'pc-run-alert');
@@ -14495,6 +14511,8 @@
             if (!v) return p;
             for (const k of ['notify','desktop']) if (typeof v[k] === 'boolean') p[k] = v[k];
             if (isCounter(v.gold)) p.gold = v.gold;
+            for (const [key, family] of fruits) if (v.fruit?.[family]===key) p.fruit[family] = key;
+            p.refill = v.refill===true && Object.keys(p.fruit).length>0;
             // Old clients wrote both disabled defaults even for unrelated preference edits.
             if (v.defaultsVersion === 2 || v.idle !== 0 || v.heal !== false) {
                 if ([0,2,5,10,15].includes(v.idle)) p.idle = v.idle;
@@ -14610,7 +14628,152 @@
             savePrefs(p => { p.desktop = checked; });
         };
         const stock = (save,key) => Number(save?.items?.[key] || 0);
+        const fruitBox = el('div',undefined,'pc-list pc-guards');
+        const master = el('input'), masterLabel = el('label'), fruitNote = el('p','','muted');
+        master.type = 'checkbox';
+        master.dataset.berryAuto = '';
+        masterLabel.append(master,el('strong','自动吃树果'));
+        const rule = el('p','前台冒险时剩余 ≤ 5 小时就补至 8 小时。无效果时每种最多用 8 颗，不覆盖同类效果，遵守资源保留。','muted');
+        const menu = el('details'), heading = el('summary');
+        menu.append(heading,el('p','同类只能选一种。捕捉果二选一，常见、少见、稀有三选一。树果会影响路闪预测。','muted'));
+        fruitBox.append(masterLabel,rule,menu,fruitNote);
+        const fruitRows = fruits.map(([key,family,effect])=>{
+            const line = el('label'), check = el('input'), label = el('span'), amount = el('small','','muted');
+            check.type = 'checkbox';
+            check.dataset.berryKey = key;
+            label.textContent = pcItem(key) + ' · ' + effect;
+            amount.style.marginLeft = 'auto';
+            line.append(check,label,amount);
+            menu.append(line);
+            check.onchange = () => savePrefs(p=>{
+                if (check.checked) p.fruit[family] = key;
+                else delete p.fruit[family];
+                if (!Object.keys(p.fruit).length) p.refill = false;
+                if (pendingFruit?.family===family) rememberFruit(null);
+                for (const other of stacking.keys()) if (byBerry.get(other)===family) stacking.delete(other);
+            });
+            return {key,family,check,amount};
+        });
+        master.onchange = () => {
+            if (master.checked && !Object.keys(prefs.fruit).length) {
+                master.checked = false;
+                menu.open = true;
+                fruitNote.textContent = '先选树果，再开启自动吃树果。';
+                return;
+            }
+            savePrefs(p=>{p.refill=master.checked;});
+            if (!prefs.refill) { stacking.clear(); rememberFruit(null); }
+        };
+        const stacking = new Map();
+        const fruitCarry = prefix + 'refill';
+        function rememberFruit(value) {
+            pendingFruit = value;
+            try {
+                if (value) sessionStorage.setItem(fruitCarry,JSON.stringify({...value,owner:fruitOwner}));
+                else sessionStorage.removeItem(fruitCarry);
+            } catch { /* In-memory confirmation remains active. */ }
+        }
+        let pendingFruit, fruitLog = '', fruitOwner = '', nextFruit;
+        function displayFruit(save,note) {
+            master.checked = prefs.refill;
+            const n = Object.keys(prefs.fruit).length;
+            heading.textContent = '选择树果 · 已选 ' + n + ' 种';
+            for (const {key,family,check,amount} of fruitRows) {
+                check.checked = prefs.fruit[family]===key;
+                const floor = prefs.limits[key] || 0;
+                amount.textContent = '×' + stock(save,key) + (floor ? ' 留' + floor : '');
+            }
+            fruitNote.textContent = note || (prefs.refill ? '已开启，等待前台冒险。' :
+                '已关闭。勾选树果后开启，选择会随训练家保存在本机。');
+        }
+        // Click exactly one native item. Wait for both the inventory and buff to confirm it.
+        function checkFruit() {
+            try { refillFruit(); }
+            catch { fruitNote.textContent = '无法确认树果状态，请检查背包或存档。'; }
+        }
+        function refillFruit() {
+            if (document.hidden) return;
+            const save = read(), who = trainerKey(save);
+            if (!who) return;
+            selectOwner(save);
+            if (fruitOwner!==who) {
+                fruitOwner = who;
+                stacking.clear();
+                fruitLog = '';
+                const old = load(sessionStorage,fruitCarry);
+                pendingFruit = old?.owner===who && prefs.fruit[old.family]===old.key &&
+                    byBerry.has(old.key) && old.at>undergroundNow()-120000 ? old : null;
+            }
+            const visible = !settings.hidden && !panel.hidden;
+            if (visible && settings.dataset.trainer!==who) return showPrefs();
+            if (!prefs.refill) { stacking.clear(); if (pendingFruit) rememberFruit(null); return; }
+            const say = msg => { if (visible) displayFruit(save,msg); };
+            const now = undergroundNow();
+            if (pendingFruit) {
+                const {key,family,count,at,previous} = pendingFruit;
+                const buff = save.buffs?.[family];
+                if (buff?.key===key && buff.until>Math.max(now,previous) && stock(save,key)<count) {
+                    if (prefs.fruit[family]===key && buff.until-at<=475*60000) stacking.set(key,buff.until);
+                    else stacking.delete(key);
+                    fruitLog = '已吃' + pcItem(key) + '，剩 ' + stock(save,key) + ' 颗。';
+                    rememberFruit(null);
+                } else if (now-at<15000) return say('正在确认' + pcItem(key) + '…');
+                else {
+                    const reason = '未确认' + pcItem(key) + '生效，已停止自动吃树果，请检查背包。';
+                    const p = readPrefs(who);
+                    p.refill = false;
+                    localStorage.setItem(prefix+'prefs.'+who,JSON.stringify(p));
+                    prefs = p;
+                    rememberFruit(null);
+                    record({name:'自动吃树果',result:'已停止',message:reason},who);
+                    notify(reason);
+                    return say(reason);
+                }
+            }
+            const bag = document.querySelector('#screen-adventure.active #bag-panel');
+            if (!bag || !save.adv || save.adv.event || automation.jobs[automation.owner]?.paused ||
+                document.querySelector('.title-fx,.cu-veil,body.launching,body.titled,.tab-modal,#modal-root.open,#evt-pick.open'))
+                return say('等待回到前台冒险。');
+            if (gameBuild().problem) return say('当前游戏构建尚未核对，暂停吃树果。');
+            const waits = [];
+            for (const [family,key] of Object.entries(prefs.fruit)) {
+                const buff = save.buffs?.[family];
+                const remaining = Math.max(0, (buff?.until || 0) - now);
+                const active = remaining>0 && buff.key===key;
+                const unavailable = buff?.side==='from' && save.link?.side==='to';
+                // Remember only this exact, confirmed effect until this batch reaches the
+                // game's 8-hour cap (the native button stops accepting fruit above 7h55).
+                if (!active || stacking.get(key)!==buff.until || remaining>475*60000) stacking.delete(key);
+                if (remaining && (!active || unavailable || remaining>5*3600000 && !stacking.has(key))) {
+                    if (visible) {
+                        const mins = Math.ceil(remaining / 60000);
+                        waits.push(pcItem(buff.key)+'剩'+Math.floor(mins/60)+'时'+mins%60+'分');
+                    }
+                    continue;
+                }
+                const count = stock(save,key);
+                if (!isCounter(count) || count<=(prefs.limits[key] || 0)) {
+                    stacking.delete(key);
+                    if (visible) waits.push(pcItem(key)+(count?'已到保留线':'已用完'));
+                    continue;
+                }
+                const btn = bag.querySelector('button.bag-cell.berry[data-k="'+key+'"]');
+                if (!btn || btn.disabled || btn.classList.contains('empty') || btn.classList.contains('on')!==active ||
+                    [...bag.querySelectorAll('button.berry.on')].some(el=>el!==btn && byBerry.get(el.dataset.k)===family)) {
+                    if (visible) waits.push(pcItem(key)+'等待背包同步');
+                    continue;
+                }
+                if (read()!==save) return;
+                rememberFruit({family,key,count,at:now,previous:active ? buff.until : now});
+                btn.click();
+                clearTimeout(nextFruit);
+                nextFruit = setTimeout(checkFruit,1000);
+                return say('正在补' + pcItem(key) + '，等待确认…');
+            }
+            say([fruitLog,...waits].filter(Boolean).join(' · '));
+        }
         function syncControls(save) {
+            displayFruit(save);
             threshold.value = String(prefs.idle);
             heal.checked = prefs.heal;
             heal.disabled = !prefs.idle;
@@ -14632,7 +14795,7 @@
             const id = selectOwner(save);
             settings.dataset.trainer = id;
             feedback.textContent = id ? '' : '请先进入游戏，等存档加载后再设置。';
-            safeguard.hidden = resources.hidden = !id;
+            safeguard.hidden = resources.hidden = fruitBox.hidden = !id;
             if (!id) return;
             prefs = readPrefs(id);
             const keys = [...new Set([...Object.keys(save.items || {}),...Object.keys(prefs.limits),...UNDERGROUND_ITEM_NAMES.keys(),'belue-berry'])];
@@ -14642,7 +14805,7 @@
         }
         resources.append(el('strong','资源保留'), goldRow, wallet, rules, addLine,
             el('p','金币下限用于老虎机推荐和每转复核。当前背包中指定道具达到或低于保留数时，暂停插件的自动冒险和旋转。游戏自身仍可继续消耗。','muted'));
-        settings.append(safeguard, resources, feedback);
+        settings.append(fruitBox, safeguard, resources, feedback);
         pcWhenVisible(settings, showPrefs);
         window.addEventListener('storage', e => {
             if (owner && (e.key === prefix + 'prefs.' + owner || e.key === null)) {
@@ -14936,6 +15099,7 @@
         queueMicrotask(recoverJournal);
         document.addEventListener('visibilitychange', resetWatch);
         setInterval(tick,5000);
+        setInterval(checkFruit,5000);
     }
 
 
