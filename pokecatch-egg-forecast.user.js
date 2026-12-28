@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.93
+// @version      1.3.94
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.94', '路闪预测新增按章节查看下一次闪光。按地区和地点列出普通野怪候选及进化阶段概率，红色 × 标记未解锁的闪光图鉴。支持仅看未收集、按名称或编号搜索，标明无法捕捉的遭遇。'],
         ['1.3.93', '定向路闪新增百变怪，目标为关都冠军之路的 23 号道路，无需先捕捉普通百变怪。按关都图鉴、时段、天气和树果预测。自动获取会换章、重开，错过或漏抓后继续预测，确认新捕获闪光百变怪才完成。兼容无法使用计算线程的浏览器，樱子果排除目标时会提示。'],
         ['1.3.92', '适配游戏构建 443c0fff1a 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新多主题配队的战斗模块与简中资源，修复精英配队提示表和地区图鉴、定向路闪的遭遇表读取，适配世界交换的跨日挂牌、成交、退回与神秘异色重选。同步支持超级石、推币机和挂机经验。'],
         ['1.3.91', '适配游戏构建 60316f0bbb 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、晶洞预测、地下通道召回与多主题配队。更新精英配队的异色挑战和提示数据读取，适配世界交换的跨日挂牌、成交与退回。同步支持地区图鉴、定向路闪、超级石、推币机和挂机经验。'],
@@ -10292,7 +10293,7 @@
         return engine + ';\n' + bundle.slice(first, last);
     }
 
-    function localDexMap(bundle, save, now, data = undergroundPortableData(bundle, save, now), build) {
+    function localDexMap(bundle, save, now, data = undergroundPortableData(bundle, save, now), build, forRoutes = false) {
         const {dex, forms, story, evolutions} = data;
         const fail = () => { throw Error('当前游戏的章节遭遇表无法识别，请刷新游戏后重试。'); };
         const read = marker => {
@@ -10364,6 +10365,11 @@
             }
             return table;
         });
+        const raidRoutes = new Map([
+            ['Route 12-13','slowbronite'], ['Lac Colère','gyaradosite'], ['Route 120','absolite'],
+            ['Route 216','abomasite'], ['Route 217','abomasite'], ['Route 1','pidgeotite'], ['Route 2','pidgeotite'],
+            ['Route 110','manectite'], ['Route 114','altarianite'], ['Sommet du Mont Mémoria','glalitite'], ['Route 124','sharpedonite'],
+        ]);
         function conditions(step, chapter) {
             const indoor = step.indoor ?? scenes.get(step.scene) ?? (chapter !== 95 && /^(cave|gym|pokecenter)/.test(step.bg) ||
                 Boolean(step.areas?.some(key => key.includes('dragons-den'))));
@@ -10372,6 +10378,8 @@
             const key = 'ch' + chapter, slot = Math.floor(now / weather.SLOT_MS);
             const override = chapters[chapter].weather;
             if (override && !indoor) return {indoor, phase, season, weather: Array.isArray(override) ? override[slot % override.length] : override};
+            const roaming = forRoutes && !indoor && megaRoamingWeather(chapter, save, now);
+            if (roaming) return {indoor, phase, season, weather: roaming};
             let count = 0, sky = null;
             while (!indoor && count < 64 && specialWeatherRoll(key + '|' + (slot - count)) < weather.CHANCE) count++;
             if (count % 2) {
@@ -10382,11 +10390,21 @@
                 sky = [picked, ...(weather.TRANSLATE[picked] || [])].find(name => local[name] &&
                     (phase !== 'night' || !weather.TYPES[name]?.daylight)) ?? null;
             }
-            // After the Kalos League these routes only get blizzards during the Abomasnow raid.
-            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
-                (step.name === 'Route 216' || step.name === 'Route 217')) {
-                if (megaRaidActive('abomasite', slot, save, now, build)) sky = 'blizzard';
-                else if (sky === 'blizzard') sky = 'snow';
+            if (!forRoutes) {
+                // After the Kalos League these routes only get blizzards during the Abomasnow raid.
+                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
+                    (step.name === 'Route 216' || step.name === 'Route 217')) {
+                    if (megaRaidActive('abomasite', slot, save, now, build)) sky = 'blizzard';
+                    else if (sky === 'blizzard') sky = 'snow';
+                }
+            } else if (!indoor && chapter <= save.adv.unlocked && megaLeagueDone(save) && NATURAL_RAID_BUILDS.has(build)) {
+                const raid = raidRoutes.get(step.name);
+                const boss = raid && MEGA_BOSSES[raid];
+                if (boss && boss[0] === chapter) {
+                    const state = save.link ? {...save, link:{...save.link, side:regions[chapter].key === save.link.to ? 'to' : 'from'}} : save;
+                    if (megaRaidActive(raid, slot, state, now, build)) sky = boss[3];
+                    else if (sky === boss[3]) sky = ({storm:'rain', blizzard:'snow'})[sky] || sky;
+                }
             }
             return {indoor, phase, season, weather: sky};
         }
@@ -10394,12 +10412,16 @@
         for (const [from, rules] of Object.entries(evolutions)) {
             if (!dex[from]?.baby) for (const rule of rules) previous.set(rule.to, {from: +from, level: rule.level});
         }
-        function zonePool(step, chapter, evolve = true) {
+        function zonePool(step, chapter, evolve = true, rawPool = false) {
             const key = step.habitat || step.name + '|' + (step.areas?.join('+') || 'species');
             const habitat = habitats[key] || (step.species ? {base: Object.fromEntries(step.species.map(id => [id, 1]))} :
                 step.areas?.[0] === 'bw:driftveil-drawbridge-area' ? {base: {580: 20}} : null);
             if (!habitat) return [];
             const {indoor, phase, weather: sky} = conditions(step, chapter);
+            if (rawPool && !habitats[key] && step.areas?.[0] === 'bw:driftveil-drawbridge-area') {
+                const boosts = weather.TYPES[sky]?.encounters || {};
+                habitat.base[580] *= dex[580].types.reduce((w, type) => w * (boosts[type] ?? 1), 1);
+            }
             const {base = {}, lv, allow, ...rules} = habitat;
             const active = new Set(indoor ? [] : [phase, phase === 'morning' ? 'day' : phase, sky, season]);
             const pool = {...base}, babies = new Set(allow), denied = new Set();
@@ -10407,12 +10429,13 @@
             const index = routes.indexOf(step);
             const [low, high] = chapters[chapter].lv || [regions[chapter-1] === regions[chapter] ? aces[chapter-1] : (regions[chapter].base || 0) + 2, aces[chapter]-1];
             const split = i => Math.round(low + (high - low) * i / routes.length);
+            const min = step.lv?.[0] ?? split(index);
             const max = step.lv?.[1] ?? Math.max(split(index) + 1, split(index + 1));
             const valid = id => (id >= 20101 && id <= 20127 ? 201 : forms.baseOf(id)) <= regions[chapter].dex[1];
-            const level = id => {
+            const level = (id, value = max) => {
                 let depth = 0;
                 for (let k = id; previous.has(k) && depth < 3; k = previous.get(k).from) depth++;
-                return Math.min(100, max + (lv?.[id] ?? depth * 2));
+                return Math.min(100, value + (lv?.[id] ?? depth * 2));
             };
             const sum = weights => Object.values(weights).reduce((a, b) => a + b, 0);
             const shift = (group, id, n) => { group[id] = Math.round(((group[id] || 0) + n) * 100) / 100; };
@@ -10439,6 +10462,15 @@
                 }
                 const baseSum = sum(weights);
                 const eligible = new Set([10, 13, 191, 127, 167]);
+                if (rawPool) {
+                    // The species list retains declaration order, even when a bonus repeats a species.
+                    const rows = step.species.map(id => ({id, min, max, w: weights[id]}));
+                    for (const rule of forestRules) {
+                        const on = rule.when.every(t => t === phase || t === sky);
+                        for (const [id, rate] of rule.add || []) if (eligible.has(id)) rows.push({id, min, max, w: on ? baseSum * rate : 0});
+                    }
+                    return rows;
+                }
                 for (const rule of forestRules) for (const [id, rate] of rule.add || []) {
                     if (!eligible.has(id)) continue;
                     if (!weights[id]) {
@@ -10482,6 +10514,7 @@
             for (const id of inactive) weights[id] = 0;
             const rows = new Map();
             for (const item of new Set([...Object.keys(weights), ...Object.keys(required)])) {
+                if (rawPool && !(weights[item] > 0)) continue;
                 let id = +item;
                 const mon = dex[id], w = weights[item] || 0;
                 if (!mon || denied.has(item) || mon.legendary || mon.mythical || !valid(id) || mon.baby && !babies.has(id)) continue;
@@ -10495,6 +10528,7 @@
                     old.when = old.when && when ? [...new Set([...old.when, ...when])] : undefined;
                 }
             }
+            if (rawPool) return [...rows.values()].map(row => ({...row, min: level(row.id, min)}));
             const total = [...rows.values()].reduce((n, row) => n + row.w, 0);
             if (!total) return [];
             const live = new Map([...rows].filter(([,row]) => row.on));
@@ -10520,7 +10554,7 @@
             return [...live.values()].map(row => ({...row, id: row.id === 666 ? vivillon : row.id, pct: row.w / total}))
                 .concat(out).sort((a,b) => b.pct - a.pct);
         }
-        return {chapters, habitats, trades, zonePool, conditions, vivillonGroups};
+        return {chapters, habitats, trades, zonePool, conditions, vivillonGroups, regions, stages};
     }
 
     function buildLocalDexReport(bundle, input, build) {
@@ -11652,6 +11686,448 @@
         setInterval(tick, 350);
     }
 
+    // Read the verified adventure module's encounter helpers in the isolated forecast worker.
+    // A species/level roll is seeded. Evolution uses a separate live roll, so enumerate the stages.
+    function routeWildEngineSource(bundle, build) {
+        const source = encounterEngineSource(bundle, build);
+        const scope = UNDERGROUND_TEAM_BUILDS.get(build)?.scope;
+        const mark = scope + '.Adventure={ensure:';
+        const pick = source.match(/=([\w$]+)\(([\w$]+)\(([\w$]+)\([\w$]+,[\w$]+\.chapter\),[\w$]+\.chapter\),[\w$]+\),[\w$]+\.way\?/);
+        const roll = source.match(/(?:const |,)([\w$]+)=\([\w$]+,[\w$]+="wildsp"\)=>/);
+        const stages = source.match(/const [\w$]+=([\w$]+)\([\w$]+,[\w$]+,[\w$]+\);return [\w$]+\([\w$]+,!0,([\w$]+)\([\w$]+\)\)\}/);
+        if (!scope || source.split(mark).length !== 2 || !pick || !roll || !stages) throw Error('当前构建的普通遇敌规则需本地核对。');
+        const methods = 'routeRoll:' + roll[1] + ',routePick:' + pick[1] + ',routeWeight:' + pick[2] +
+            ',routePool:' + pick[3] + ',routeStages:' + stages[1] + ',routeOdds:' + stages[2];
+        return source.replace(mark, () => scope + '.Adventure={' + methods + ',ensure:');
+    }
+
+    function routeWildPlan(engine, {raw, now, region, k}, cache = {}) {
+        if (!cache.runtime) {
+            const game = {Clock:{now:()=>now}, dispatchEvent(){}, addEventListener(){}};
+            const storage = {getItem:key=>key==='gachamon-save-v1'?raw:null, setItem(){}, removeItem(){}};
+            engine(game, value => value, () => 0, () => 0, storage,
+                {documentElement:{lang:'fr'}, querySelector:()=>null}, {hostname:''}, Math);
+            game.Game.load();
+            // Only use saved, active visits. A fresh roaming draw would change the weather.
+            game.Roaming = {weatherAt(chapter) {
+                const roam = game.Game.S.roam;
+                const id = Object.keys(roam?.at || {}).find(key => {
+                    const at = roam.at[key];
+                    return at?.ch === chapter && at.until > now && !roam.caught?.includes(Number(key));
+                });
+                return game.CONFIG.ROAMING?.WEATHER?.[id] || null;
+            }};
+            cache.runtime = game;
+        }
+        const {Game:G, STORY:T, Adventure:A, FORMS:F, DAYTIME:time, WEATHER:weather} = cache.runtime;
+        const saved = G.S;
+        if (!Number.isSafeInteger(k) || k < 0 || !saved.adv || !T.regionUnlocked(region, saved.adv)) return [];
+        // Use chapter definitions, not a random chapter layout with temporary roaming or phenomenon slots.
+        const link = saved.link && {...saved.link, side:saved.link.to === region ? 'to' : 'from'};
+        const isolated = {...saved, link, adv:{...saved.adv, chapter:T.firstChapterOf(region), event:null, zone:null,
+            league:null, tower:null, pending:null, battle:null, nodes:[]}, road:null};
+        return G.sandbox(isolated, () => {
+            const out = [];
+            for (const [chapter, c] of T.CHAPTERS.entries()) {
+                if (chapter > isolated.adv.unlocked || c.league || (c.reg || 'kanto') !== region) continue;
+                isolated.adv.chapter = chapter;
+                const steps = c.steps.filter(s => s.kind === 'route');
+                const mythical = T.regionOf(chapter).mythical;
+                let first = 0;
+                for (const [i, step] of steps.entries()) {
+                    if (!step.wild || (step.tide && (step.tide === 'low') !== T.lowTide(now)) ||
+                        ((step.night || step.day) && (time.phase().key === 'night') !== !!step.night)) continue;
+                    const {name,bg,scene,indoor,climate,habitat,species,areas} = step;
+                    const node = {name,bg,scene,indoor,climate,habitat,species,areas,ch:chapter,type:'wild',
+                        lv:step.lv || T.routeBand(chapter,i,steps.length),tides:!!(step.tide || step.tides)};
+                    const item = {chapter,chapterName:c.name,area:step.name,first,ids:[],probs:[],blocked:[],forms:{}};
+                    first += step.wild;
+                    const random = A.routeRoll(k);
+                    const myth = mythical && random() < T.MEW_CHANCE;
+                    const veil = step.veil && !isolated.adv.gifts?.[step.veil.after] ? step.veil : null;
+                    const weights = new Map();
+                    let outcomes;
+                    if (myth) outcomes = [{id:mythical.id,p:1}];
+                    else {
+                        const pool = A.routeWeight(A.routePool(node,chapter),chapter);
+                        if (!pool.length) continue;
+                        const base = A.routePick(pool,random);
+                        outcomes = A.routeOdds(A.routeStages(base.id,base.level,chapter));
+                    }
+                    for (const entry of outcomes) {
+                        if (!(entry.p > 0)) continue;
+                        let id = entry.id;
+                        if (!myth) {
+                            id = F?.vivillonHere?.(id,k) ?? id;
+                            id = F?.femaleHere?.(id,k) ?? id;
+                        }
+                        if (!G.DEX[id]) throw Error('未知的野外形态。');
+                        weights.set(id,(weights.get(id)||0) + entry.p);
+                    }
+                    for (const [id,p] of weights) {
+                        item.ids.push(id);
+                        item.probs.push(p);
+                        const mon = G.DEX[id];
+                        if (G.isLegend(id) || veil?.ids?.includes(id) || veil?.types?.some(t => mon.types.includes(t)))
+                            item.blocked.push(id);
+                        if (mon.form) item.forms[id] = mon.form;
+                    }
+                    item.weather = weather?.current(node) || null;
+                    out.push(item);
+                }
+            }
+            return out;
+        });
+    }
+
+    // Data-only fallback for browsers which disallow running the game engine in a Worker.
+    // Each scan supplies a fresh cache shared by all regions of this snapshot.
+    async function localRouteWildForecast(bundle, build, {raw, now, region, k}, signal, cache = {}) {
+        if (signal?.aborted) throw signal.reason || new DOMException('已取消', 'AbortError');
+        if (!Number.isSafeInteger(k) || k < 0) return [];
+        if (build !== '443c0fff1a') throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
+        if (!cache.routeData) {
+            const save = JSON.parse(raw);
+            if (!Number.isInteger(save.adv?.unlocked)) return [];
+            const data = undergroundPortableData(bundle, save, now);
+            const map = localDexMap(bundle, save, now, data, build, true);
+            const female = new Map(data.forms.LIST.filter(f => f.female).map(f => [f.base, f.id]));
+            cache.routeData = {save, data, map, female, seed:encounterSeed(save)};
+        }
+        const {save, data, map, female, seed} = cache.routeData;
+        const {dex, evolutions, forms} = data;
+        const {chapters, stages, regions, vivillonGroups} = map;
+        const meta = regions.find(r => r?.key === region);
+        if (!meta?.open) return [];
+        const roll = (group, i = 0) => hashRoll(seed + '|' + group + '|' + k + '|' + i);
+        const myth = meta.mythical && roll('wildsp') < .0003;
+        const pick = roll('wildsp', meta.mythical ? 1 : 0);
+        const levelRoll = roll('wildsp', meta.mythical ? 2 : 1);
+        const active = family => {
+            const buff = save.buffs?.[family];
+            return buff?.until > now && !(buff.side === 'from' && save.link?.to === region) ? buff.key : null;
+        };
+        const rare = active('rare'), boostDex = active('dex') === 'enigma-berry';
+        const tier = rare && (cache.routeTier ||= localExchangeEngine(bundle, raw, now, build, true));
+        const regIndex = save.mz?.r?.indexOf(region) ?? -1;
+        function multiplier(id) {
+            const entry = save.dex?.[id];
+            const got = Array.isArray(entry) ? regIndex >= 0 && (entry[2] & (1 << regIndex)) : entry?.regs?.[region];
+            const factor = boostDex && !got ? 3 : 1;
+            if (!tier) return factor;
+            const rank = tier(id);
+            if (rare === 'cheri-berry' && rank !== 0) return 0;
+            if ((rare === 'bluk-berry' && rank === 1) || (rare === 'nanab-berry' && rank === 2)) return factor * 2;
+            return factor;
+        }
+        function chances(id, level) {
+            const ids = [id];
+            while (ids.length < stages.length) {
+                const next = evolutions[ids.at(-1)]?.find(e => e.level && e.level <= level && forms.baseOf(e.to) <= meta.dex[1]);
+                if (!next) break;
+                ids.push(next.to);
+            }
+            const total = stages.slice(0, ids.length).reduce((n, w) => n + w, 0);
+            const normal = ids.map((id, i) => ({id, p:stages[i] / total}));
+            if (!rare && !boostDex) return {weight:1, outcomes:normal};
+            const adjusted = normal.map(({id, p}) => ({id, p:p * multiplier(id)}));
+            const weight = adjusted.reduce((n, row) => n + row.p, 0);
+            return {weight, outcomes:weight ? adjusted.map(({id, p}) => ({id, p:p / weight})) : normal};
+        }
+        function draw(step, chapter) {
+            if (myth) return [{id:meta.mythical.id, p:1}];
+            let pool = map.zonePool(step, chapter, false, true);
+            if (!pool.length) return [];
+            if (rare || boostDex) {
+                const adjusted = pool.map(r => ({...r, w:r.w * chances(r.id, r.max).weight}));
+                if (adjusted.some(r => r.w > 0)) pool = adjusted;
+            }
+            let target = pick * pool.reduce((n, row) => n + row.w, 0);
+            const row = pool.find(r => (target -= r.w) <= 0);
+            if (!row) return chances(pool[0].id, pool[0].min).outcomes;
+            const level = row.min + Math.floor(levelRoll * (row.max - row.min + 1));
+            return chances(row.id, level).outcomes;
+        }
+        const out = [];
+        for (const [chapter, c] of chapters.entries()) {
+            if (chapter > save.adv.unlocked || c.league || regions[chapter] !== meta) continue;
+            let first = 0;
+            for (const step of c.steps) {
+                if (step.kind !== 'route' || !step.wild ||
+                    (step.tide && (step.tide === 'low') !== (Math.floor(now / 10800000) % 2 === 0)) ||
+                    ((step.day || step.night) && (map.conditions(step, chapter).phase === 'night') !== !!step.night)) continue;
+                const row = {chapter, chapterName:c.name, area:step.name, first, ids:[], probs:[], blocked:[], forms:{}};
+                row.weather = map.conditions(step, chapter).weather || null;
+                first += step.wild;
+                const veil = step.veil && !save.adv.gifts?.[step.veil.after] ? step.veil : null;
+                for (const outcome of draw(step, chapter)) {
+                    if (!(outcome.p > 0)) continue;
+                    let id = outcome.id;
+                    if (id === 666) {
+                        const rate = roll('vivillon');
+                        const group = vivillonGroups[rate < .6 ? 0 : rate - .6 < .3 ? 1 : 2];
+                        id = group[Math.floor(roll('vivillon', 1) * group.length)];
+                    }
+                    if (female.has(id) && roll('female') < .5) id = female.get(id);
+                    const mon = dex[id];
+                    if (!mon) throw Error('无法识别路闪形态。');
+                    row.ids.push(id);
+                    row.probs.push(outcome.p);
+                    if (mon.form) row.forms[id] = mon.form;
+                    else if (id === 201 || (id >= 20101 && id <= 20127)) row.forms[id] = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ!?'[id === 201 ? 0 : id - 20100];
+                    if (mon.legendary || mon.mythical || veil?.ids?.includes(id) || veil?.types?.some(type => mon.types.includes(type))) row.blocked.push(id);
+                }
+                if (!row.ids.length) row.note = '暂无可核对的普通野怪';
+                out.push(row);
+            }
+        }
+        return out;
+    }
+    async function routeWildBatch(bundle, build, raw, now, plans, signal) {
+        const native = UNDERGROUND_TEAM_BUILDS.get(build);
+        if (!forecastWorkerBlocked && typeof Worker === 'function') {
+            let url, worker, timer, abort;
+            try {
+                const engine = routeWildEngineSource(bundle, build);
+                const src = 'onmessage=({data:{raw,now,plans}})=>{try{const run=' + routeWildPlan +
+                    ';const engine=function(' + (native.scope ?? 'a') + ',e,' + native.timer + ',' + native.interval +
+                    ',localStorage,document,location,Math){\n' + engine + '\n};const cache={};' +
+                    'postMessage(plans.map(p=>run(engine,{raw,now,...p},cache)))}catch(e){postMessage(null)}}';
+                url = URL.createObjectURL(new Blob([src], {type:'text/javascript'}));
+                worker = new Worker(url);
+                const rows = await new Promise(resolve => {
+                    abort = () => resolve(null);
+                    worker.onmessage = e => resolve(e.data);
+                    worker.onerror = worker.onmessageerror = abort;
+                    signal.addEventListener('abort', abort, {once:true});
+                    timer = setTimeout(abort, 12000);
+                    worker.postMessage({raw, now, plans});
+                });
+                if (Array.isArray(rows)) return rows;
+            } catch { /* Some mobile browsers disallow blob workers. */ }
+            finally {
+                clearTimeout(timer);
+                if (abort) signal.removeEventListener('abort', abort);
+                worker?.terminate();
+                if (url) URL.revokeObjectURL(url);
+            }
+        }
+        const cache = {}, rows = [];
+        for (const {region,k} of plans) {
+            if (signal.aborted) throw Error('已停止读取。');
+            rows.push(await localRouteWildForecast(bundle, build, {raw,now,region,k}, signal, cache));
+        }
+        return rows;
+    }
+
+    function routeWildRegion(save, region) {
+        if (!save.link) return save;
+        return {...save, link:{...save.link, side:save.link.to === region ? 'to' : 'from'}};
+    }
+
+    function routeWildLabels(rows, names) {
+        const translate = key => window.I18N?.['zh-Hans']?.[key] || names.forms?.[key] || key;
+        const places = new Map();
+        for (const row of rows) {
+            const key = row.chapter + '/' + row.area;
+            places.set(key, (places.get(key) || 0) + 1);
+        }
+        const seen = new Map();
+        return rows.map(row => {
+            const key = row.chapter + '/' + row.area;
+            seen.set(key, (seen.get(key) || 0) + 1);
+            const area = translate(row.area) + (places.get(key)>1 ? ' · ' + seen.get(key) + '段' : '');
+            const title = translate(row.chapterName);
+            const options = row.ids.map((id, i) => {
+                const base = id >= 10000 ? Math.floor(id / 100) : id;
+                const form = translate(row.forms?.[id]);
+                const name = base === 201 ? (names[201] || '未知图腾') + ' · ' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ!?'[id === 201 ? 0 : id - 20100] :
+                    names[id] || (names[base] || '#' + base) + (form ? '（'+form+'）' : id !== base ? ' #'+id : '');
+                const p = row.probs[i];
+                const odds = row.ids.length > 1 ? (p<0.0005 ? '<0.1' : p>=0.9995 ? '>99.9' : +((100*p).toFixed(1))) + '%' : '';
+                return {id,base,name,odds,blocked:row.blocked?.includes(id)};
+            });
+            return {chapter:row.chapter, title, area, options, note:row.note};
+        });
+    }
+
+    function mountRouteWild(view) {
+        const box = element('details', undefined, 'rw');
+        const region = pcSelect('章节路闪地区', [['','全部地区'], ...Object.entries(DEX_REGIONS)]);
+        const read = pcButton('读取并预测', predict);
+        const bar = element('div', undefined, 'toolbar');
+        bar.append(region, read);
+        const filters = element('div', undefined, 'pc-search-bar');
+        const query = element('input', undefined, 'pc-search');
+        query.type = 'search';
+        query.placeholder = '宝可梦、编号或地点';
+        query.setAttribute('aria-label', query.placeholder);
+        const only = element('input');
+        only.type = 'checkbox';
+        const label = element('label');
+        label.append(only, '仅未收集');
+        filters.append(query, label);
+        const status = element('div', '', 'muted');
+        status.setAttribute('role','status');
+        const list = element('div');
+        const help = element('div', '', 'muted rw-help');
+        help.append(element('b','×','rw-x'), ' 闪光图鉴未解锁。按当前条件，假设下次路闪落在对应路段。百分比为进化阶段概率。只列普通野怪，临时事件可能替换路段。');
+        box.append(element('summary','各章节路闪'), bar, filters, help, status, list);
+        view.append(box);
+        let job, report;
+        filters.hidden = true;
+        region.onchange = only.onchange = query.oninput = render;
+        function render() {
+            if (!report) return;
+            const term = query.value.trim().toLowerCase();
+            const number = /^#?\d+$/.test(term) ? Number(term.replace('#','')) : null;
+            const open = new Set([...list.querySelectorAll('details[open]')].map(el => el.dataset.region));
+            list.replaceChildren();
+            let count = 0;
+            const missing = new Set();
+            for (const group of report.groups) {
+                group.counter = null;
+                if (region.value && group.region !== region.value) continue;
+                const rows = group.rows.filter(row => {
+                    const matchesArea = !term || (number === null && (row.area+' '+row.title).toLowerCase().includes(term));
+                    return row.options.some(m => (!only.checked || !report.got.has(m.id)) &&
+                        (matchesArea || (number !== null ? m.base === number || m.id === number : m.name.toLowerCase().includes(term)))) ||
+                        (!row.options.length && !only.checked && matchesArea);
+                });
+                if (!rows.length && group.k != null) continue;
+                count += rows.length;
+                const section = element('details', undefined, 'rw-group');
+                section.dataset.region = group.region;
+                section.open = !!region.value || !!term || open.has(group.region);
+                const summary = element('summary', DEX_REGIONS[group.region] + ' · ' + rows.length + ' 段');
+                const counter = element('span');
+                summary.append(counter);
+                section.append(summary);
+                list.append(section);
+                group.counter = counter;
+                let chapter = -1;
+                for (const row of rows) {
+                    if (chapter !== row.chapter) {
+                        chapter = row.chapter;
+                        section.append(element('div', '第 ' + (chapter+1) + ' 章 · ' + row.title, 'rw-chapter'));
+                    }
+                    const line = element('div', undefined, 'rw-line');
+                    const options = element('div');
+                    for (const m of row.options) {
+                        if (only.checked && report.got.has(m.id)) continue;
+                        const opt = element('div', m.name);
+                        opt.title = '#' + m.id;
+                        if (!report.got.has(m.id)) {
+                            missing.add(m.id);
+                            const x = element('b','×','rw-x');
+                            x.setAttribute('aria-label','闪光图鉴未解锁');
+                            opt.append(x);
+                        }
+                        if (m.odds) opt.append(element('span',m.odds,'muted'));
+                        if (m.blocked) opt.append(element('span','不可捕','notice'));
+                        options.append(opt);
+                    }
+                    if (row.note) options.append(element('div',row.note,'notice'));
+                    line.append(element('span',row.area), options);
+                    section.append(line);
+                }
+            }
+            if (list.children.length === 1) list.firstElementChild.open = true;
+            status.textContent = !list.children.length ? (region.value && !report.groups.some(g=>g.region===region.value) ?
+                '该地区尚未开放。' : '没有符合条件的路段。') : count + ' 个路段 · ' + missing.size + ' 种未收集闪光';
+            counters(report.count);
+        }
+        function counters(n) {
+            for (const g of report.groups) {
+                if (!g.counter) continue;
+                const text = g.k == null ? '3 万次内未命中' : '第 ' + (g.k - n + 1) + ' 次 · 1/' + g.denominator;
+                if (g.counter.textContent !== text) g.counter.textContent = text;
+            }
+        }
+        function clear(message) {
+            report = null;
+            filters.hidden = true;
+            list.replaceChildren();
+            status.textContent = message;
+        }
+        function conditions(save, now) {
+            const buffs = Object.entries(save.buffs || {}).filter(([key,b]) =>
+                ['rare','shiny','dex'].includes(key) && b?.until > now);
+            const roaming = Object.entries(save.roam?.at || {}).filter(([id,v]) =>
+                MEGA_ROAM_WEATHER[id] && v?.until > now && !save.roam.caught?.includes(+id)).map(([id,v])=>[id,v.ch]);
+            const dex = save.dex || {};
+            const weight = buffs.some(([key])=>key==='dex') ? Object.entries(dex).map(([id,v]) =>
+                [id, Array.isArray(v) ? v[2] : Object.keys(v?.regs || {})]) : null;
+            return JSON.stringify([encounterSeed(save), save.adv.unlocked, save.link?.to, Math.floor(now/3600000),
+                buffs, roaming, save.adv.gifts, weight, Object.keys(dex).length]);
+        }
+        function update() {
+            if (!report) return;
+            try {
+                const save = pcSnapshot();
+                const n = save.wildN ?? Math.max(0, Math.floor(Number(save.stats?.battles) || 0));
+                if (conditions(save, undergroundNow()) !== report.key || !isCounter(n) || n < report.count)
+                    return clear('存档或遇敌条件已变化，请重新读取。');
+                if (report.groups.some(g => g.k != null && g.k < n)) return clear('已到达预测序号，请重新读取下一次路闪。');
+                if (report.save !== save) {
+                    report.save = save;
+                    const got = shinyFamilyDex(save.dex || {},report.build);
+                    if (got.size !== report.got.size || [...got].some(id=>!report.got.has(id))) {
+                        report.got = got;
+                        render();
+                    }
+                }
+                report.count = n;
+                counters(n);
+            } catch { clear('无法核对当前存档，请重新读取。'); }
+        }
+        box.addEventListener('toggle', () => { if (box.open) update(); });
+        setInterval(() => {
+            if (report && box.open && !view.hidden && !document.hidden && !view.closest('.panel')?.hidden) update();
+        }, 1200);
+        async function predict() {
+            if (job) { job.controller.abort(); return; }
+            const task = job = {feature:'targetWild', controller:new AbortController()};
+            const {signal} = task.controller;
+            runningPreviews.add(task);
+            clear('正在读取遇敌规则…');
+            read.textContent = '停止';
+            try {
+                const {build} = gameBuild();
+                const native = UNDERGROUND_TEAM_BUILDS.get(build);
+                if (!native || !ENCOUNTER_FORECAST_BUILDS.has(build)) throw Error('当前游戏构建的路闪规则尚未核对。');
+                const owner = encounterSeed(pcSnapshot() || {});
+                const {bundle,names} = await forecastAssets(build, native, status, signal);
+                const raw = localStorage.getItem(SAVE_KEY);
+                const save = pcSnapshot(raw);
+                if (!save?.adv || !Number.isInteger(save.adv.unlocked)) throw Error('未找到已解锁的冒险章节。');
+                if (owner !== encounterSeed(save)) throw Error('存档已切换，请重新读取。');
+                const now = undergroundNow();
+                const groups = [];
+                for (const [key,[first]] of Object.entries(WILD_FORECAST_REGIONS)) {
+                    if (save.adv.unlocked < first) continue;
+                    const {denominator,count,hits} = wildShinyForecast(routeWildRegion(save,key),key,now,build);
+                    groups.push({region:key,denominator,count,k:hits.length ? count + hits[0] - 1 : null,rows:[]});
+                }
+                if (!groups.length) throw Error('还没有开放的冒险章节。');
+                status.textContent = '正在预测各章节…';
+                const plans = groups.filter(g=>g.k!=null);
+                const results = await routeWildBatch(bundle,build,raw,now,plans,signal);
+                if (signal.aborted) throw Error('已停止读取。');
+                plans.forEach((g,i) => { g.rows = routeWildLabels(results[i],names); });
+                report = {save,build,groups,count:groups[0].count,got:shinyFamilyDex(save.dex || {},build),key:conditions(save,now)};
+                filters.hidden = false;
+                render();
+                update();
+            } catch (e) { clear(signal.aborted ? '已停止读取。' : e.message); }
+            finally {
+                runningPreviews.delete(task);
+                job = null;
+                read.textContent = '读取并预测';
+            }
+        }
+    }
+
     function mountEncounterForecast(view, automation) {
         const select = (options, name) => {
             const input = element('select');
@@ -11688,6 +12164,7 @@
         slots.append(slotControls, slotResult);
         pusher.append(element('summary', '推币机预测'), pusherRead, pusherResult);
         view.append(wild);
+        mountRouteWild(view);
         mountTargetWild(view, automation);
         view.append(slots, pusher);
 
@@ -11710,7 +12187,7 @@
                 const key = region.value || Object.keys(WILD_FORECAST_REGIONS)
                     .findLast(key => chapter >= WILD_FORECAST_REGIONS[key][0]);
                 if (!key) throw Error('无法识别当前冒险地区。');
-                const forecast = wildShinyForecast(save, key, undergroundNow(), build);
+                const forecast = wildShinyForecast(routeWildRegion(save, key), key, undergroundNow(), build);
                 field(wildResult, '地区与闪率　', `${DEX_REGIONS[key]} · 1/${forecast.denominator}` +
                     (forecast.complete ? ' · 地区图鉴加成' : '') + (forecast.boosted ? ' · 星桃果加成' : ''));
                 field(wildResult, '已判定野外遇敌　', String(forecast.count));
@@ -11784,7 +12261,7 @@
 
     // This path uses only data tables from the verified release and the
     // player's snapshot. All mutations are private to this one forecast.
-    function localExchangeEngine(bundle, raw, now, build) {
+    function localExchangeEngine(bundle, raw, now, build, tiersOnly = false) {
         const save = JSON.parse(raw);
         if (save.fmt === 2) {
             save.mons = save.mz?.m?.map(row => Array.isArray(row) ? {
@@ -11901,6 +12378,7 @@
             tierCache.set(id,tier);
             return tier;
         };
+        if (tiersOnly) return tierIndex;
         // Each bit describes eligibility on one side of an active region link.
         // These are the chapter pools for the verified build, including families.
         const sides = {
@@ -15458,6 +15936,20 @@
             .panel button:disabled { opacity:.5; cursor:default; }
             .panel :focus-visible { outline:2px solid var(--mint); outline-offset:-2px; }
             .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+            .rw .toolbar { margin:6px 0 8px; }
+            .rw .toolbar select { flex:1; }
+            .rw-help { margin:6px 0; line-height:1.55; }
+            .rw-x { color:#ff8186; margin:0 3px; font-size:16px; line-height:1; font-weight:800; }
+            .rw-group { border-top:1px solid var(--line); font-size:13px; }
+            .rw-group > summary { padding:9px 0 5px; font-weight:600; }
+            .rw-group > summary span { float:right; font-size:12px; color:var(--dim); font-weight:400; }
+            .rw-chapter { font-size:12px; font-weight:600; color:var(--mint); margin:6px 0 2px;
+                padding:5px 7px; border-radius:5px; background:#122628; }
+            .rw-line { display:grid; grid-template-columns:36% 1fr; gap:5px; padding:6px 2px; align-items:center; }
+            .rw-line + .rw-line { border-top:1px solid var(--line); }
+            .rw-line > span { color:var(--dim); font-size:12px; }
+            .rw-line > div { text-align:right; line-height:1.7; }
+            .rw-line span:is(.notice,.muted) { display:inline-block; margin-left:3px; font-size:12px; }
             button, select { font:inherit; font-size:13px; min-height:36px; padding:5px 10px; border-radius:8px; border:1px solid #476b66; }
             button { background:#92ecc6; color:#0d372e; font-weight:650; cursor:pointer; touch-action:manipulation; }
             .launcher { padding:4px 8px; font:600 12px/1.5 system-ui,sans-serif; flex:none; min-height:36px;
