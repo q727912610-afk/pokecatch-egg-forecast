@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.107
+// @version      1.3.108
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.108', '适配游戏构建 a8d6877e98 的路闪、固定神兽、游戏城、图鉴补全、世界交换、地下通道队伍进度、闪光图鉴和挂机经验统计。修复传说超级团体战及精英配队在部分版本无法读取基础数据的问题，校正天气和临时现象对图鉴路线的影响。'],
         ['1.3.107', '恢复游戏构建 a8d6877e98 的传说超级团体战、精英挑战和异色团体战配队入口，修正本机首领数据读取。点队伍头像后可模拟胜率或一键上阵，不会自动开战。'],
         ['1.3.106', '适配游戏构建 a8d6877e98 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测。更新战斗模块提取逻辑和简体中文资源映射。'],
         ['1.3.105', '适配游戏构建 1d3b846904 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测。修复世界交换无法读取新版寄养名单的问题。'],
@@ -3116,7 +3117,7 @@
         ['1d3b846904', {hash: '1d3b846904b5143cbd4f06925939383158de019d18f0cb4824df9d2b78147e70',
             scope: 'Os', timer: 'hs', interval: 'xr', names: '/bundle/lang-zh-Hans.a5b3b49c4b.js', tradeLayout: 27, pensionEnd: 'ye'}],
         ['a8d6877e98', {hash: 'a8d6877e98abb0276c9a0520c0fdcd29f847709432fad74938eeda8596b06623',
-            scope: 'As', timer: 'hs', interval: 'br', names: '/bundle/lang-zh-Hans.7a36835a1c.js', tradeLayout: 27, pensionEnd: 'ye'}],
+            scope: 'As', timer: 'hs', interval: 'br', names: '/bundle/lang-zh-Hans.7a36835a1c.js', tradeLayout: 28}],
         ['34dfb8a4eb', {hash: '34dfb8a4eba87dd27d7867a9cc76f1f2ac8f91eb69828ced0bff134444d98919',
             timer: 'ds', interval: 'tr', names: '/bundle/lang-zh-Hans.d66374e368.js'}],
         ['3e8639af06', {hash: '3e8639af06550ec5b03af6c80d4e9af0a927f6b4a508e0dd8b318085b6e6d713',
@@ -5360,25 +5361,26 @@
             config[name] = table(',' + name + ':', bundle.indexOf('.CONFIG={'));
         const elite = config.ELITE, rules = config.LEGEND_ZONE;
         const firstRankCapture = ['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(buildId);
-        const [adjustments, chromas, hints, raids] = buildId === 'a8d6877e98'
-            ? [table(',Ne='), table(',it='), table(',Tt='), table(',ye=')]
-            : ['a01ad7ce1a','ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(buildId)
-            ? [table(',qe='), table(',rt='), table(',At='), table(',ke=')]
-            : buildId === '443c0fff1a'
-            ? [table(',Ge='), table(',et='), table(',Ot='), table(',ve=')]
-            : buildId === '60316f0bbb'
-            ? [table(',Ge='), table(',et='), table(',Pt='), table(',ve=')]
-            : buildId === 'cd5ebdd3b7'
-            ? [table(',Ge='), table(',st='), table(',Ot='), table(',ve=')]
-            : buildId === '9cd34683c1'
-            ? [table(',Ie='), table(',Le='), table(',ct='), table(',q=')]
-            : buildId === '69ed3ef602'
-            ? [table(',Ie='), table(',De='), table(',ut='), table(',S=')]
-            : buildId === 'dcec7d513c'
-            ? [table(',Te='), table(',Le='), table(',ct='), table(',M=')]
-            : buildId === '4953f74968'
-            ? [table(',Ie='), table(',De='), table(',it='), table(',M=')]
-            : [table('xe='), table('ve='), table('Xe='), table('H=')];
+        // Resolve the exported field names within this verified module. Minified
+        // identifiers can refer to a different function even in adjacent game builds.
+        const exportAt = bundle.indexOf('.LegendZones={',section);
+        const names = new Map();
+        if (section >= 0 && exportAt > section) {
+            const fields = bundle.slice(exportAt, exportAt + 640);
+            for (const [,field,local] of fields.matchAll(/[,{](ZONES|ELITE_ADJ|ELITE_CHROMA|ELITE_TIPS|MEGA_ZONES):([\w$]+)(?=[,}])/g))
+                names.set(field,local);
+        }
+        function zoneData(field, prefix) {
+            const local = names.get(field);
+            if (local) {
+                const marker = ',' + local + '=';
+                const at = bundle.indexOf(marker + prefix,section);
+                if (at > section && at < exportAt) return at + marker.length;
+            }
+            throw Error('无法核对首领数据（' + buildId + ' · ' + field + '），请刷新游戏并检查插件版本。');
+        }
+        const [adjustments, chromas, hints, raids] = ['ELITE_ADJ','ELITE_CHROMA','ELITE_TIPS','MEGA_ZONES']
+            .map(field => data.readAt(zoneData(field,field==='MEGA_ZONES' ? '[{mega:' : '{144:')));
         if (!adjustments[144]?.length || !chromas[144] || !Array.isArray(hints[144]) || !raids[0]?.mega)
             throw Error('无法核对本机精英挑战规则，请更新插件。');
         // Zones omit the adventure HP boost. The daily raid still uses it.
@@ -5404,9 +5406,10 @@
         const cxOf = (id, foe) => id === 386 ? records[id]?.cxf?.[foe] : records[id]?.cx;
         const deoxys = [386, 38601, 38602, 38603];
         const drive = [64901, 64902, 64903, 64904];
-        const kCatalogue = ['cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(buildId);
-        const catalogue = bundle.slice(bundle.indexOf(kCatalogue ? 'k=[{id:145,' : 'g=[{id:145,', section),
-            bundle.indexOf(['a01ad7ce1a','a8d6877e98'].includes(buildId) ? 'Z={id:493,wb:' : kCatalogue ? 'ae={id:493,wb:' : buildId === '9cd34683c1' ? 'te={id:493,wb:' : ['dcec7d513c', '69ed3ef602'].includes(buildId) ? 'se={id:493,wb:' : 'ce={id:493,wb:', section));
+        const zoneStart = zoneData('ZONES','[{id:145,');
+        const zoneEnd = bundle.indexOf('={id:493,wb:',zoneStart);
+        if (zoneEnd <= zoneStart || zoneEnd >= exportAt) throw Error('无法核对传说区域表，请更新插件。');
+        const catalogue = bundle.slice(zoneStart,zoneEnd);
         const fields = new Map();
         for (const [, key, row] of catalogue.matchAll(/\bid:(\d+),([^{}]+)/g)) {
             const read = field => new RegExp('(?:^|,)' + field + ':"([^"]+)"').exec(row)?.[1];
@@ -7163,7 +7166,9 @@
                         const engine = localEliteEngine(cached.bundle, request, job.controller.signal, cached.build);
                         const info = await eliteSimulation(engine, request, data => receive({data}));
                         receive({data: {...info, local: true}});
-                    } catch (error) { fail(error.message); }
+                    } catch (error) {
+                        fail(error.message?.includes('基础数据') ? '本机模拟无法读取游戏基础数据（构建 ' + build + '）。请刷新游戏并核对插件版本。' : error.message);
+                    }
                 };
                 if (forecastWorkerBlocked || typeof Worker !== 'function' || cached.local) return local();
                 try {
@@ -8709,7 +8714,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -8744,7 +8749,7 @@
 
     const isMegaDexId = id => id >= 70000 && id < 80000 && id !== 72001 && KALOS_NO_EGGS.has(id);
 
-    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904']);
+    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98']);
 
     // Like Game.shinyGot, a recorded form also counts for its base, but not for sibling forms.
     function shinyFamilyDex(dex, build) {
@@ -10370,6 +10375,16 @@
         game.load();
         const save = game.S;
         if (!Number.isInteger(save.adv?.unlocked)) throw Error('本地存档还没有冒险进度。');
+        // Apply only active visits in the save. Never roll a new visitor during a scan.
+        if (runtime.MegaChapters && save.roam?.at && !runtime.Roaming) {
+            runtime.Roaming = {at: () => null, unlocked: () => false, weatherAt(chapter) {
+                const id = Object.keys(save.roam.at).find(key => {
+                    const visit = save.roam.at[key];
+                    return visit?.ch === chapter && visit.until > now && !save.roam.caught?.includes(+key);
+                });
+                return runtime.CONFIG.ROAMING?.WEATHER?.[id] ?? null;
+            }};
+        }
         const region = story.REGIONS.find(entry => entry.key === key && entry.dex);
         if (!region) throw Error('找不到该地区图鉴。');
         const ids = game.regionDexIds(region).filter(id => {
@@ -10431,10 +10446,11 @@
             for (const node of game.S.adv.nodes ?? []) {
                 if (node.type === 'static' && !node.spirit && !node.nocatch && !node.reward) {
                     catalog(node.id, {kind: 'static', ...place, area: node.name, once: node.once, ready: true});
-                } else if (node.type === 'wild') {
-                    for (const mon of adventure.zonePool(node, chapter, true, null, true)) {
-                        // Temporary phenomena do not reliably recur after chapter restart.
-                        if (node.phenom || node.roamer) continue;
+                } else if ((node.type === 'wild' || node.phenom) && !node.town && !node.roamer) {
+                    // A temporary phenomenon may replace the only encounter on a Unova route.
+                    // Read the underlying pool, even if the sampled slot became an item.
+                    const regular = node.phenom ? {...node, type:'wild', phenom:undefined} : node;
+                    for (const mon of adventure.zonePool(regular, chapter, true, null, true)) {
                         catalog(mon.id, {
                             kind: 'wild', ...place, area: node.name, odds: mon.pct,
                             ready: Boolean(mon.on), when: mon.when,
@@ -10451,7 +10467,7 @@
 
     function encounterEngineSource(bundle, build) {
         const engine = undergroundEngineSource(bundle);
-        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) return engine;
+        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) return engine;
         // Include the chapter weather used by Mega raids in both encounter workers.
         const scope = UNDERGROUND_TEAM_BUILDS.get(build).scope;
         const first = bundle.indexOf(scope + '.MegaChapters=function');
@@ -10559,7 +10575,7 @@
             }
             if (!forRoutes) {
                 // After the Kalos League these routes only get blizzards during the Abomasnow raid.
-                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
+                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
                     (step.name === 'Route 216' || step.name === 'Route 217')) {
                     if (megaRaidActive('abomasite', slot, save, now, build)) sky = 'blizzard';
                     else if (sky === 'blizzard') sky = 'snow';
@@ -10728,7 +10744,7 @@
         const save = JSON.parse(input.raw);
         if (!Number.isInteger(save?.adv?.unlocked)) throw Error('本地存档还没有冒险进度。');
         const data = undergroundPortableData(bundle, save, input.now);
-        const {chapters, trades, conditions, zonePool} = localDexMap(bundle, save, input.now, data, build);
+        const {chapters, trades, conditions, zonePool} = localDexMap(bundle, save, input.now, data, build, NATURAL_RAID_BUILDS.has(build));
         const roster = save.fmt === 2 ? save.mz?.m : save.mons;
         const owned = [...(roster || []), ...(save.pension?.mons || []).map(entry => entry.mon)]
             .map(m => Array.isArray(m) ? {id: m[7]?.id ?? m[1]} : m).filter(Boolean);
@@ -10759,7 +10775,7 @@
             runtime.STORY = {REGIONS: data.story.REGIONS, CHAPTERS: chapters, TOWN_TRADES: trades};
             runtime.CONFIG = data.config;
             runtime.EVOLUTIONS = data.evolutions;
-            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) {
+            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) {
                 for (const id of [41201, 41202]) {
                     const mon = data.dex[id];
                     mon.name = mon.name + ' (' + mon.form + ')';
@@ -10943,7 +10959,7 @@
                 const input = {raw, key: run.region, now: undergroundNow(), names: source.names, specialIds};
                 const fallback = () => {
                     if (pending !== run) return;
-                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
+                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
                     let report;
                     try { report = buildLocalDexReport(source.bundle, input, build); }
                     catch (error) { return complete({error: error.message}); }
@@ -11015,9 +11031,13 @@
             const route = target.current;
             if (document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')) return;
             if (state.chapter === route.chapter) {
-                const last = (state.nodes ?? []).findLastIndex(node => node.type === route.kind && node.name === route.area &&
+                const nodes = state.nodes ?? [];
+                const last = nodes.findLastIndex(node => node.type === route.kind && node.name === route.area &&
+                    !node.phenom &&
                     (route.kind !== 'static' || (node.id === target.id && node.once === route.once)));
-                if (last < 0) {
+                const replaced = last < 0 && route.kind === 'wild' &&
+                    nodes.some(node => node.name === route.area && node.phenom);
+                if (last < 0 && !replaced) {
                     stopFarm('这趟没有预期的遭遇点，请重新读取图鉴。');
                     return;
                 }
@@ -11141,7 +11161,7 @@
         setInterval(tick, 750);
     }
 
-    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', '1d3b846904')]);
+    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', 'a8d6877e98')]);
     const WILD_FORECAST_REGIONS = {
         kanto: [0, 1, 151], johto: [14, 152, 251], hoenn: [31, 252, 386],
         sinnoh: [48, 387, 493], unova: [66, 494, 649], kalos: [84, 650, 721],
@@ -11161,9 +11181,9 @@
     const SLOT_PAYOUTS = {seven: 220, bar: 66, pika: 15, magneti: 12, psy: 10, koki: 8, berry: 6};
     const SLOT_NAMES = {seven: '7', bar: 'BAR', pika: '皮卡丘', magneti: '小磁怪', psy: '可达鸭', koki: '大舌贝', berry: '树果'};
     const SLOT_MULTIPLIERS = [1, 5, 10, 50, 100, 250];
-    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', '1d3b846904')]);
-    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', '1d3b846904')]);
-    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904']);
+    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', 'a8d6877e98')]);
+    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', 'a8d6877e98')]);
+    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98']);
     const PUSHER_GEM_TYPES = [
         'normal', 'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
         'flying', 'psychic', 'bug', 'rock', 'ghost', 'dragon', 'dark', 'steel', 'fairy',
@@ -11570,7 +11590,7 @@
         if (once && !save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
         if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
         if (!save.team?.length) throw Error('请先配置冒险队伍。');
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
         const {chapters, zonePool} = localDexMap(bundle, save, now, undefined, build);
         const routes = chapters[chapter].steps.filter(step => step.kind === 'route' && step.wild);
         const index = routes.findIndex(step => step.name === area);
@@ -12148,7 +12168,7 @@
                 const {build, problem} = gameBuild();
                 const before = pcSnapshot();
                 const owner = trainerKey(before);
-                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
+                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
                 task.build = build;
                 if (!before?.adv) throw Error('没有冒险存档。');
                 task.seed = encounterSeed(before);
@@ -12471,7 +12491,7 @@
     async function localRouteWildForecast(bundle, build, {raw, now, region, k}, signal, cache = {}) {
         if (signal?.aborted) throw signal.reason || new DOMException('已取消', 'AbortError');
         if (!Number.isSafeInteger(k) || k < 0) return [];
-        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
+        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
         if (!cache.routeData) {
             const save = JSON.parse(raw);
             if (!Number.isInteger(save.adv?.unlocked)) return [];
@@ -12974,10 +12994,10 @@
     }
 
     // Only load the market and settlement code from a verified public bundle, in the worker.
-    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '1d3b846904')]);
+    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a8d6877e98')]);
 
     // Check the same offers and settlements with Worker disabled whenever the layout changes.
-    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904']);
+    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98']);
 
     // This path uses only data tables from the verified release and the
     // player's snapshot. All mutations are private to this one forecast.
@@ -13880,10 +13900,10 @@
             16: {roll: 'Oe', outs: 'Z', region: 'ue', any: 'Qt', owned: 'ta'},
             17: {roll: 'Pe', outs: 'Z', region: 'de', any: 'ta', owned: 'aa'},
         }[native.tradeLayout];
-        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26].includes(native.tradeLayout);
+        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28].includes(native.tradeLayout);
         const board = tradeSymbols || mystery ? `{
             let at = data.now;
-            const ${[25, 26].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
+            const ${native.tradeLayout === 28 ? '_n' : [25, 26, 27].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
             class Date extends globalThis.Date {
                 constructor(...args) { super(...(args.length ? args : [at])); }
                 static now() { return at; }
@@ -13897,7 +13917,19 @@
         }` : boardSource;
         const post = source.indexOf('.WORLD_TRADE?.ON&&' + (['Rs', 'Es', 'Os', 'As'].includes(scope) ? 't' : scope) + '.WorldTrade');
         if (post < 0) throw Error('找不到交换结算规则。');
-        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 27 ? [
+        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 28 ? [
+            '_n', 'Ze', 'settleWorld',
+            section('he=()=>t.Clock?.steady?.()', ',j=()=>!!Mt.WORLD_TRADE', post) + ',' +
+                section('vt=p=>{let pe=2166136261;', 'const at=()=>Array.isArray(A.S.worldOuts)', post),
+            [
+                section('const go=(p,pe=he())=>{se(p,pe)', 'async function Kn(', post),
+                'const A=t.Game,ka=0,' + section('T=p=>A.regionOfDex(p)', ',Ht=p=>!!t.CONFIG.SOLO', post) + ';',
+                'const ' + section('le=()=>A.pension().mons.map(p=>p.mon)', ',ke=p=>le().includes(p)', post) + ';',
+                section('function Aa(p){const pe=new Set([...A.S.mons', 'const Va=()=>`pokecatch-trades-sp-', post),
+                section('const ga=new Map;function ps(p)', 'function vn(p,pe)', post),
+                'function settleWorld(p,pe){' + section('go(p,pe),p.want===ka&&p.anyId', 'const Ie=p.want===ka?p.anyId:p.want', post) + '}',
+            ].join('\n'),
+        ] : native.tradeLayout === 27 ? [
             'zn', 'Ze', 'settleWorld',
             section('he=()=>t.Clock?.steady?.()', ',j=()=>!!xt.WORLD_TRADE', post) + ',' +
                 section('bt=u=>{let pe=2166136261;', 'const at=()=>Array.isArray(A.S.worldOuts)', post),
@@ -15438,7 +15470,7 @@
             if (rank !== old[2] || level < old[0]) {state.skipped++; continue;}
             let delta = xp - old[1];
             if (level !== old[0]) {
-                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
+                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
                     state.skipped++;
                     continue;
                 }
@@ -15788,11 +15820,11 @@
     }
 
     function pcShinyReport(bundle, names, save, now, build) {
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
         if (!Number.isInteger(save.adv?.unlocked) || !save.dex) throw Error('请先进入冒险并保存。');
         const data = undergroundPortableData(bundle, save, now);
         const {forms, dex, evolutions, story} = data;
-        const {chapters, trades, conditions, zonePool, vivillonGroups} = localDexMap(bundle, save, now, data, build);
+        const {chapters, trades, conditions, zonePool, vivillonGroups} = localDexMap(bundle, save, now, data, build, NATURAL_RAID_BUILDS.has(build));
         const literal = marker => {
             const index = bundle.indexOf(marker);
             if (index < 0) throw Error('无法读取进化条件。');
