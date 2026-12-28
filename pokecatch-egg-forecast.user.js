@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.98
+// @version      1.3.99
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.99', '口味默认在宝可梦卡片下方分两行显示。上排显示加成，满 20% 为黄色、未满为红色，下排用浅色显示减益。保留等级、闪光和参战标记，未解锁的留空。点「口味」可收起或重新显示。'],
         ['1.3.98', '定向路闪的未收集列表新增「仅显示可精准定向」。开启后，最近预测和自动连抓只选形态唯一的路闪，跳过仍需随机决定进化阶段的机会。暂时排除的勾选会在关闭筛选后恢复。'],
         ['1.3.97', '定向路闪新增未收集闪光多选，可跨地区筛选、预测最近可达目标并自动连抓。按闪光图鉴确认，抓到后重新排序，漏抓或出现其他进化阶段时保留目标。'],
         ['1.3.96', '定向路闪自动获取改为先在关都灰色徽章刷进度，遇到首个训练家就重开，剩 50 次野外判定时切回目标章节并复核路线。修正跨地区树果判定，防止计数回退后反复换章。'],
@@ -8781,48 +8782,70 @@
             return ups.length > 0 && ups.length <= 2 && ups.every(key =>
                 stats.includes(key) && key !== taste.h && taste.up[key] > 0 && taste.up[key] <= 25.000001);
         }
-        let showTaste = false;
+        let showTaste = true;
         const labels = {atk:'攻击', def:'防御', spa:'特攻', spd:'特防', spe:'速度'};
-        const short = {atk:'攻', def:'防', spa:'特攻', spd:'特防', spe:'速'};
+        const short = {atk:'攻', def:'防', spe:'速'};
         function updateTaste(card, uid) {
-            const taste = tastes.get(uid);
-            const badge = card.querySelector('.pc-taste-badge');
+            const taste = showTaste && tastes.get(uid);
+            const badge = card.querySelector(':scope > .pc-taste-badge');
             if (!taste) {
                 badge?.remove();
                 return;
             }
-            // Keep the game's level text and icons intact. Only its normal level row can switch views.
-            const level = showTaste && card.querySelector(':scope > :is(.lvl,.lv):not(.evt-cd,.evt-stat,[hidden]):not(:has(s))');
-            const parent = level || card;
             const key = JSON.stringify([uid, taste.up, taste.h]);
-            if (badge?.dataset.key === key && badge.parentElement === parent) return;
+            if (badge?.dataset.key === key) return;
+            // Leave the native level, XP, icons and battle status untouched.
             const marker = badge || element('span', '', 'pc-taste-badge');
             marker.dataset.key = key;
-            marker.dataset.view = level ? 'detail' : 'rail';
             const ups = stats.filter(k => taste.up[k] > 0).sort((a,b) => taste.up[b] - taste.up[a]);
-            // A raw taste level of 25 corresponds to the 20% cap.
-            const full = k => taste.up[k] >= 25;
-            const parts = [...ups, taste.h].map(k => {
-                const minus = k === taste.h;
-                const sign = minus ? '−' : '+';
-                const node = element('span', '', (minus ? ups.every(full) : full(k)) ? 'full' : 'raising');
-                node.dataset.long = labels[k] + sign;
-                node.dataset.short = short[k] + sign;
-                if (minus) node.classList.add('minus');
-                return node;
-            });
-            if (level) {
-                const row = element('span', '', 'pc-taste-values');
-                row.append(...parts);
-                marker.dataset.count = String(parts.length);
-                marker.replaceChildren(row);
-            } else {
-                marker.replaceChildren(...parts.slice(0, -1));
+            const gains = element('span', '', 'pc-taste-values');
+            if (ups.length > 1) gains.classList.add(ups.every(k => !short[k]) ? 'wide' : 'double');
+            for (const k of ups) {
+                // A raw taste level of 25 corresponds to the 20% cap.
+                const item = element('span', '', taste.up[k] >= 25 ? 'full' : 'raising');
+                item.dataset.long = labels[k] + '+';
+                item.dataset.short = (short[k] || labels[k]) + '+';
+                gains.append(item);
             }
-            marker.title = '口味 · ' + parts.map(p=>p.dataset.long).join(' ');
+            const loss = element('span', labels[taste.h] + '−', 'minus');
+            marker.replaceChildren(gains, loss);
+            marker.title = '口味 · ' + ups.map(k=>labels[k]+'+').join(' ') + ' ' + loss.textContent;
             marker.setAttribute('aria-label', marker.title);
             marker.setAttribute('role', 'img');
-            if (marker.parentElement !== parent) parent.append(marker);
+            if (!badge) card.append(marker);
+        }
+        // The game virtualizes groups of rows. After its resize pass, restore the
+        // same on-screen card, even if the change in spacing recycled the row.
+        function toggleTastes(button) {
+            const grid = button.closest('.evt-pick')?.querySelector('#evt-pc') ||
+                button.closest('.screen')?.querySelector('#pc-grid,#pen-grid') ||
+                document.querySelector('#pc-grid');
+            const fill = grid?.querySelector('.vg-fill');
+            const before = fill?.getBoundingClientRect();
+            const local = grid?.id === 'evt-pc';
+            const scroll = local ? grid : document.scrollingElement;
+            const y = local ? grid.getBoundingClientRect().top : Math.max(0,button.getBoundingClientRect().bottom);
+            const anchor = before?.height && before.top < y && before.bottom > y &&
+                [...grid.querySelectorAll('.pc-cell[data-uid]')].find(c=>c.getBoundingClientRect().bottom > y);
+            const top = anchor && anchor.getBoundingClientRect().top;
+            showTaste = !showTaste;
+            refresh();
+            if (!anchor) return;
+            const uid = anchor.dataset.uid, mode = showTaste;
+            const frame = fn => requestAnimationFrame(()=>requestAnimationFrame(()=>{
+                if (showTaste === mode && grid.isConnected && grid.clientWidth) fn();
+            }));
+            frame(()=>{
+                const after = grid.querySelector('.vg-fill')?.getBoundingClientRect();
+                if (!after?.height) return;
+                const offset = () => {
+                    const card = [...grid.querySelectorAll('.pc-cell[data-uid]')].find(c=>c.dataset.uid===uid);
+                    return card && card.getBoundingClientRect().top - top;
+                };
+                const exact = offset();
+                scroll.scrollTop += exact ?? (after.top + (top-before.top)*after.height/before.height - top);
+                if (exact == null) frame(()=>{ scroll.scrollTop += offset() ?? 0; });
+            });
         }
         function tasteControls() {
             for (const anchor of document.querySelectorAll('.pc-filters > :is(#pc-shiny,#evt-shiny), #ug-root .ug > .map-head > [data-ug-sum]')) {
@@ -8831,15 +8854,14 @@
                 if (!button) {
                     button = pcButton('口味', e => {
                         e.stopPropagation();
-                        showTaste = !showTaste;
-                        refresh();
+                        toggleTastes(button);
                     }, 'pc-taste-toggle');
                     button.setAttribute('aria-label', '显示口味属性');
                     bar.insertBefore(button, anchor);
                 }
                 if (button.getAttribute('aria-pressed') === String(showTaste)) continue;
                 button.setAttribute('aria-pressed', String(showTaste));
-                button.title = showTaste ? '恢复显示等级' : '在等级处显示口味加减属性';
+                button.title = showTaste ? '收起口味属性' : '在卡片下方显示口味加减属性';
             }
         }
         function updateParticipation(card, uid, used) {
@@ -8900,48 +8922,44 @@
             button.pc-taste-toggle[aria-pressed=true] { color:#103c33; background:#96ebc9; border-color:#96ebc9; }
             button.pc-taste-toggle:focus-visible { outline:2px solid var(--yellow,#ffdf42); outline-offset:2px; }
             #ug-root button.pc-taste-toggle { height:28px; font-size:12px; min-width:40px; padding:0 6px; }
-            .pc-taste-badge { pointer-events:none; user-select:none; box-sizing:border-box; }
-            .pc-taste-badge .raising { color:#ff747a; }
-            .pc-taste-badge .full { color:#ffdc57; }
-            .pc-taste-badge[data-view=rail] { position:absolute; left:2px; top:46%; transform:translateY(-50%); z-index:3;
-                display:flex; flex-direction:column; gap:2px; height:auto; }
-            .pc-taste-badge[data-view=rail] > span { display:block; width:4px; height:11px; border-radius:4px;
-                background:currentColor; box-shadow:0 0 0 1px #101321d9,0 1px 3px #0009; }
-            :is(.team-mini, .mini, .ug-slot) .pc-taste-badge[data-view=rail] > span { width:3px; height:8px; }
-            :is(.pc-cell, .slot, .ug-slot) > :is(.lv,.lvl):has(> .pc-taste-badge[data-view=detail]) {
-                font-size:0 !important; letter-spacing:0; display:flex; align-items:center; justify-content:center;
-                container:pc-taste-level / inline-size; gap:1px; width:100%; min-height:12px; box-sizing:border-box; padding-inline:1px; }
-            :is(.pc-cell, .slot, .ug-slot) > :is(.lv,.lvl):has(> .pc-taste-badge) > :is(.shiny-mk, .shiny-ico, .buddy-ic) {
-                width:10px!important; height:10px!important; flex:none; margin:0; }
-            .pc-taste-badge[data-view=detail] { container:pc-taste / inline-size; width:100%; flex:1 1 0; min-width:0;
-                display:flex; align-items:center; justify-content:center; text-shadow:0 1px 1px #080c1d;
-                border-radius:3px; background:#13182df0; white-space:nowrap; }
-            .pc-taste-values { display:flex; align-items:center; flex:none; gap:1px; letter-spacing:-.3px;
-                font:750 10px/1.18 system-ui,"Microsoft YaHei",sans-serif; font-size:clamp(8px,16cqi,13px); }
-            .pc-taste-badge[data-count="3"] > .pc-taste-values { font-size:clamp(8px,11.2cqi,12px); }
+            /* VGrid measures rowGap and invalidates cached offsets when column widths change.
+               A one-pixel inset triggers that measurement when toggled with the list open. */
+            html.pc-tastes :is(#pc-grid,#pen-grid,#evt-pc) {
+                row-gap:calc(var(--s1,4px) + 42px);
+                padding-inline:calc(var(--s2,8px) + 1px);
+                padding-bottom:calc(var(--s2,8px) + 42px); }
+            html.pc-tastes :is(#team-slots,#team-mini,#evt-team,.ug-slots,.evt-lend-grid):has(> * > .pc-taste-badge)
+                > :is(.slot,.ug-slot,.pc-cell) { margin-bottom:42px; align-self:start; }
+            html.pc-tastes :is(#team-slots,#team-mini,#evt-team,.ug-slots,.evt-lend-grid)
+                > :is(.slot,.ug-slot,.pc-cell):has(> .pc-taste-badge) { overflow:visible; }
+            :is(.pc-cell,.slot,.ug-slot) > .pc-taste-badge {
+                position:absolute; top:calc(100% + 5px); left:-2px; right:-2px; z-index:2;
+                display:flex; flex-direction:column; justify-content:center; align-items:stretch;
+                container:pc-taste / inline-size; height:36px; padding:1px 0; border-radius:6px;
+                text-align:center; white-space:nowrap; font:500 12px/1.1 system-ui,"Microsoft YaHei",sans-serif;
+                background:#0e1422; text-shadow:none; letter-spacing:normal;
+                box-sizing:border-box; pointer-events:none; user-select:none; }
+            html.pc-tastes :is(#pc-grid,#pen-grid,#evt-pc,.evt-lend-grid) .pc-cell { container:pc-card / inline-size; }
+            @container pc-card (width < 70px) {
+                html.pc-tastes :is(#pc-grid,#pen-grid,#evt-pc,.evt-lend-grid) .pc-cell > .lvl:not(.evt-stat,.evt-cd):not(:has(s)) {
+                    font-size:clamp(9px,19cqi,13px); gap:1px; }
+                .pc-tastes .pc-cell > .lvl > :is(.shiny-mk,.shiny-ico) { width:10px; height:10px; }
+                .pc-tastes .pc-cell > .lvl > .buddy-ic { position:absolute; right:0; bottom:100%; margin:0; }
+            }
+            .dragging > .pc-taste-badge { visibility:hidden; }
+            .pc-taste-values { display:flex; justify-content:center; gap:2px; font-size:clamp(12px,22cqi,16px);
+                font-weight:750; line-height:18px; }
+            .pc-taste-values .raising { color:#ff8287; }
+            .pc-taste-values .full { color:#ffdc5e; }
+            .pc-taste-badge .minus { color:#b8c8e2; font-size:clamp(11px,18.5cqi,14px); line-height:15px; }
             .pc-taste-values > span::before { content:attr(data-long); }
-            @container pc-taste-level (width < 82px) {
-                .pc-cell > .lvl:has(> .pc-taste-badge) > .buddy-ic { position:absolute; bottom:calc(100% + 1px); right:0; }
+            .pc-taste-values:is(.double,.wide) { font-size:clamp(8px,16cqi,15px); }
+            @container pc-taste (width < 84px) {
+                .pc-taste-values.double > span::before { content:attr(data-short); }
+                .pc-taste-values.double { font-size:clamp(9px,19cqi,15px); }
             }
-            @container pc-taste-level (width < 68px) {
-                .pc-cell > .lvl:has(> [data-count="3"]) > :is(.shiny-mk,.shiny-ico) { position:absolute; left:0; bottom:calc(100% + 1px); }
-            }
-            @container pc-taste-level (width < 58px) {
-                .pc-cell > .lvl:has(> .pc-taste-badge) > :is(.shiny-mk,.shiny-ico) { position:absolute; left:0; bottom:calc(100% + 1px); }
-            }
-            @container pc-taste (width < 78px) {
-                .pc-taste-values > span::before { content:attr(data-short); }
-                .pc-taste-badge[data-count="3"] > .pc-taste-values { font-size:clamp(8px,12.6cqi,11px); }
-            }
-            @container pc-taste (width < 58px) {
-                .pc-taste-badge[data-count="3"] > .pc-taste-values { transform:scaleX(.83); }
-            }
-            @container pc-taste (width < 49px) {
-                .pc-taste-badge[data-count="3"] > .pc-taste-values { transform:scaleX(.70); }
-            }
-            @container pc-taste (width < 42px) {
-                .pc-taste-values { transform:scaleX(.80); }
-                .pc-taste-badge[data-count="3"] > .pc-taste-values { transform:scaleX(.58); }
+            @container pc-taste (width < 56px) {
+                .pc-taste-values:is(.double,.wide) { gap:1px; letter-spacing:-.3px; }
             }
             .dexcard .evo-chain .evo > .pc-shiny-missing { position:absolute; top:3px; right:3px;
                 display:grid; place-items:center; width:17px; height:17px; z-index:3; pointer-events:none;
@@ -8956,25 +8974,17 @@
 
             :is(.slot, .ug-slot) > .pc-under-badge { top:1px; right:1px; width:11px; height:11px; font-size:9px; }
         `));
-        function refresh() {
-            if (document.hidden) return;
-            const root = document.getElementById('modal-root');
-            if (root !== modalRoot) {
-                familyObserver.disconnect();
-                if (root) familyObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed']});
-                modalRoot = root;
-            }
-            refreshFamily();
-            tasteControls();
+        // A virtualized box recycles rows as the user scrolls. Paint new cards before
+        // the next frame without re-reading a large save on every scroll event.
+        function paintCards() {
             const cards = document.querySelectorAll(selector);
             const slots = document.querySelectorAll('.ug-slot.full[data-ug-slot]');
             if (!cards.length && !slots.length) return;
             let used;
             try {
-                readBadges();
                 const {year, month, day} = parisDateParts(undergroundNow());
                 if (underground?.day === `${year}-${month}-${day}`) used = underground.used;
-            } catch { tastes.clear(); }
+            } catch {}
             for (const slot of slots) {
                 const [bay, index] = slot.dataset.ugSlot.split('.');
                 const uid = eventTeams?.['under:' + bay]?.[index];
@@ -8987,6 +8997,39 @@
                 updateTaste(card, uid);
             }
         }
+        function refresh() {
+            if (document.hidden) return;
+            const root = document.getElementById('modal-root');
+            if (root !== modalRoot) {
+                familyObserver.disconnect();
+                if (root) familyObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed']});
+                modalRoot = root;
+            }
+            refreshFamily();
+            tasteControls();
+            if (lastRaw !== undefined && !document.querySelector(selector + ',.ug-slot.full[data-ug-slot]')) return;
+            try { readBadges(); } catch { tastes.clear(); }
+            document.documentElement.classList.toggle('pc-tastes', showTaste && tastes.size > 0);
+            lastPaint = Date.now();
+            paintCards();
+        }
+        let scheduled = false, lastPaint = 0;
+        const gridObserver = new MutationObserver(records=>{
+            if (scheduled || document.hidden || !records.some(r => r.type === 'attributes' ||
+                (r.addedNodes.length && r.target.matches?.('.vg-block,#pc-grid,#evt-pc,#pen-grid,#team-mini,#team-slots,#evt-team,.ug-slots,.evt-lend-grid')))) return;
+            scheduled = true;
+            requestAnimationFrame(()=>{
+                scheduled = false;
+                if (document.hidden) return;
+                if (Date.now() - lastPaint > 1500) refresh();
+                else paintCards();
+            });
+        });
+        gridObserver.observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:['data-uid','data-ug-slot']});
+        const mini = document.getElementById('team-mini');
+        if (mini && typeof ResizeObserver === 'function') new ResizeObserver(()=>{
+            if (mini.classList.contains('show')) document.getElementById('screen-team')?.style.setProperty('--mini-h',mini.offsetHeight+'px');
+        }).observe(mini);
         function tick() {
             refresh();
             window.setTimeout(tick, document.hidden ? 15000 : 1500);
