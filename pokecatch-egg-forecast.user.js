@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.94
+// @version      1.3.95
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.95', '口味标记改为头像左侧红黄色条，每项加成一条。游戏仓库和配队页可点「口味」切换等级与加减属性。未解锁不显示。各章节路闪使用游戏地图的地区内章节编号。'],
         ['1.3.94', '路闪预测新增按章节查看下一次闪光。按地区和地点列出普通野怪候选及进化阶段概率，红色 × 标记未解锁的闪光图鉴。支持仅看未收集、按名称或编号搜索，标明无法捕捉的遭遇。'],
         ['1.3.93', '定向路闪新增百变怪，目标为关都冠军之路的 23 号道路，无需先捕捉普通百变怪。按关都图鉴、时段、天气和树果预测。自动获取会换章、重开，错过或漏抓后继续预测，确认新捕获闪光百变怪才完成。兼容无法使用计算线程的浏览器，樱子果排除目标时会提示。'],
         ['1.3.92', '适配游戏构建 443c0fff1a 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新多主题配队的战斗模块与简中资源，修复精英配队提示表和地区图鉴、定向路闪的遭遇表读取，适配世界交换的跨日挂牌、成交、退回与神秘异色重选。同步支持超级石、推币机和挂机经验。'],
@@ -8777,28 +8778,66 @@
             return ups.length > 0 && ups.length <= 2 && ups.every(key =>
                 stats.includes(key) && key !== taste.h && taste.up[key] > 0 && taste.up[key] <= 25.000001);
         }
+        let showTaste = false;
+        const labels = {atk:'攻击', def:'防御', spa:'特攻', spd:'特防', spe:'速度'};
+        const short = {atk:'攻', def:'防', spa:'特攻', spd:'特防', spe:'速'};
         function updateTaste(card, uid) {
             const taste = tastes.get(uid);
-            const badge = card.querySelector(':scope > .pc-taste-badge');
+            const badge = card.querySelector('.pc-taste-badge');
             if (!taste) {
                 badge?.remove();
                 return;
             }
-            const key = JSON.stringify([taste.up, taste.h]);
-            if (badge?.dataset.key === key) return;
+            // Keep the game's level text and icons intact. Only its normal level row can switch views.
+            const level = showTaste && card.querySelector(':scope > :is(.lvl,.lv):not(.evt-cd,.evt-stat,[hidden]):not(:has(s))');
+            const parent = level || card;
+            const key = JSON.stringify([uid, taste.up, taste.h]);
+            if (badge?.dataset.key === key && badge.parentElement === parent) return;
             const marker = badge || element('span', '', 'pc-taste-badge');
-            marker.dataset.state = 'known';
             marker.dataset.key = key;
-            const labels = {atk: '攻击', def: '防御', spa: '特攻', spd: '特防', spe: '速度'};
+            marker.dataset.view = level ? 'detail' : 'rail';
             const ups = stats.filter(k => taste.up[k] > 0).sort((a,b) => taste.up[b] - taste.up[a]);
             // A raw taste level of 25 corresponds to the 20% cap.
             const full = k => taste.up[k] >= 25;
-            const parts = ups.map(k => element('span', labels[k] + '+', full(k) ? 'full' : 'raising'));
-            parts.push(element('span', labels[taste.h] + '-', ups.every(full) ? 'full' : 'raising'));
-            marker.replaceChildren(...parts);
-            marker.title = '口味已解锁 · ' + marker.textContent;
+            const parts = [...ups, taste.h].map(k => {
+                const minus = k === taste.h;
+                const sign = minus ? '−' : '+';
+                const node = element('span', '', (minus ? ups.every(full) : full(k)) ? 'full' : 'raising');
+                node.dataset.long = labels[k] + sign;
+                node.dataset.short = short[k] + sign;
+                if (minus) node.classList.add('minus');
+                return node;
+            });
+            if (level) {
+                const row = element('span', '', 'pc-taste-values');
+                row.append(...parts);
+                marker.dataset.count = String(parts.length);
+                marker.replaceChildren(row);
+            } else {
+                marker.replaceChildren(...parts.slice(0, -1));
+            }
+            marker.title = '口味 · ' + parts.map(p=>p.dataset.long).join(' ');
             marker.setAttribute('aria-label', marker.title);
-            if (!badge) card.append(marker);
+            marker.setAttribute('role', 'img');
+            if (marker.parentElement !== parent) parent.append(marker);
+        }
+        function tasteControls() {
+            for (const anchor of document.querySelectorAll('.pc-filters > :is(#pc-shiny,#evt-shiny), #ug-root .ug > .map-head > [data-ug-sum]')) {
+                const bar = anchor.parentElement;
+                let button = bar.querySelector(':scope > .pc-taste-toggle');
+                if (!button) {
+                    button = pcButton('口味', e => {
+                        e.stopPropagation();
+                        showTaste = !showTaste;
+                        refresh();
+                    }, 'pc-taste-toggle');
+                    button.setAttribute('aria-label', '显示口味属性');
+                    bar.insertBefore(button, anchor);
+                }
+                if (button.getAttribute('aria-pressed') === String(showTaste)) continue;
+                button.setAttribute('aria-pressed', String(showTaste));
+                button.title = showTaste ? '恢复显示等级' : '在等级处显示口味加减属性';
+            }
         }
         function updateParticipation(card, uid, used) {
             const badge = card.querySelector(':scope > .pc-under-badge');
@@ -8851,15 +8890,56 @@
         }
 
         document.head.append(element('style', `
-            .pc-taste-badge { position:absolute; left:1px; bottom:24%; z-index:3; pointer-events:none;
-                font:700 10px/1.2 system-ui,sans-serif; padding:1px 2px; border-radius:3px;
-                white-space:nowrap; color:#ffdf94; background:#452e10ed; }
-            .pc-taste-badge[data-state="known"] { left:50%; top:50%; bottom:auto; transform:translate(-50%,-50%);
-                display:flex; flex-wrap:wrap; justify-content:center; width:max-content; max-width:100%; box-sizing:border-box;
-                background:#111520df; text-shadow:0 1px 1px #000; }
-            .pc-taste-badge > .raising { color:#ff6969; }
-            .pc-taste-badge > .full { color:#ffdf42; }
-            @media (max-width:640px) { .pc-taste-badge { font-size:8px; } }
+            button.pc-taste-toggle { display:inline-flex; align-items:center; justify-content:center; flex:none;
+                cursor:pointer; touch-action:manipulation; color:#96ebc9; background:#192837; font:700 13px/1.1 system-ui,sans-serif;
+                padding:0 8px; height:var(--control-h,34px); min-width:48px; box-sizing:border-box;
+                border:1px solid #659a8c; border-radius:7px; white-space:nowrap; }
+            button.pc-taste-toggle[aria-pressed=true] { color:#103c33; background:#96ebc9; border-color:#96ebc9; }
+            button.pc-taste-toggle:focus-visible { outline:2px solid var(--yellow,#ffdf42); outline-offset:2px; }
+            #ug-root button.pc-taste-toggle { height:28px; font-size:12px; min-width:40px; padding:0 6px; }
+            .pc-taste-badge { pointer-events:none; user-select:none; box-sizing:border-box; }
+            .pc-taste-badge .raising { color:#ff747a; }
+            .pc-taste-badge .full { color:#ffdc57; }
+            .pc-taste-badge[data-view=rail] { position:absolute; left:2px; top:46%; transform:translateY(-50%); z-index:3;
+                display:flex; flex-direction:column; gap:2px; height:auto; }
+            .pc-taste-badge[data-view=rail] > span { display:block; width:4px; height:11px; border-radius:4px;
+                background:currentColor; box-shadow:0 0 0 1px #101321d9,0 1px 3px #0009; }
+            :is(.team-mini, .mini, .ug-slot) .pc-taste-badge[data-view=rail] > span { width:3px; height:8px; }
+            :is(.pc-cell, .slot, .ug-slot) > :is(.lv,.lvl):has(> .pc-taste-badge[data-view=detail]) {
+                font-size:0 !important; letter-spacing:0; display:flex; align-items:center; justify-content:center;
+                container:pc-taste-level / inline-size; gap:1px; width:100%; min-height:12px; box-sizing:border-box; padding-inline:1px; }
+            :is(.pc-cell, .slot, .ug-slot) > :is(.lv,.lvl):has(> .pc-taste-badge) > :is(.shiny-mk, .shiny-ico, .buddy-ic) {
+                width:10px!important; height:10px!important; flex:none; margin:0; }
+            .pc-taste-badge[data-view=detail] { container:pc-taste / inline-size; width:100%; flex:1 1 0; min-width:0;
+                display:flex; align-items:center; justify-content:center; text-shadow:0 1px 1px #080c1d;
+                border-radius:3px; background:#13182df0; white-space:nowrap; }
+            .pc-taste-values { display:flex; align-items:center; flex:none; gap:1px; letter-spacing:-.3px;
+                font:750 10px/1.18 system-ui,"Microsoft YaHei",sans-serif; font-size:clamp(8px,16cqi,13px); }
+            .pc-taste-badge[data-count="3"] > .pc-taste-values { font-size:clamp(8px,11.2cqi,12px); }
+            .pc-taste-values > span::before { content:attr(data-long); }
+            @container pc-taste-level (width < 82px) {
+                .pc-cell > .lvl:has(> .pc-taste-badge) > .buddy-ic { position:absolute; bottom:calc(100% + 1px); right:0; }
+            }
+            @container pc-taste-level (width < 68px) {
+                .pc-cell > .lvl:has(> [data-count="3"]) > :is(.shiny-mk,.shiny-ico) { position:absolute; left:0; bottom:calc(100% + 1px); }
+            }
+            @container pc-taste-level (width < 58px) {
+                .pc-cell > .lvl:has(> .pc-taste-badge) > :is(.shiny-mk,.shiny-ico) { position:absolute; left:0; bottom:calc(100% + 1px); }
+            }
+            @container pc-taste (width < 78px) {
+                .pc-taste-values > span::before { content:attr(data-short); }
+                .pc-taste-badge[data-count="3"] > .pc-taste-values { font-size:clamp(8px,12.6cqi,11px); }
+            }
+            @container pc-taste (width < 58px) {
+                .pc-taste-badge[data-count="3"] > .pc-taste-values { transform:scaleX(.83); }
+            }
+            @container pc-taste (width < 49px) {
+                .pc-taste-badge[data-count="3"] > .pc-taste-values { transform:scaleX(.70); }
+            }
+            @container pc-taste (width < 42px) {
+                .pc-taste-values { transform:scaleX(.80); }
+                .pc-taste-badge[data-count="3"] > .pc-taste-values { transform:scaleX(.58); }
+            }
             .dexcard .evo-chain .evo > .pc-shiny-missing { position:absolute; top:3px; right:3px;
                 display:grid; place-items:center; width:17px; height:17px; z-index:3; pointer-events:none;
                 font:900 18px/16px system-ui,sans-serif; border-radius:50%; color:#ff737b; background:#281921;
@@ -8870,7 +8950,7 @@
                 color:#352000; background:#ffda70; box-shadow:0 0 0 1px #261904;
                 font:800 11px/1 system-ui,sans-serif; }
             @media (max-width:640px) { .pc-under-badge { width:12px; height:12px; font-size:10px; } }
-            :is(.slot, .ug-slot):has(> .pc-under-badge) > .pc-taste-badge { font-size:8px; }
+
             :is(.slot, .ug-slot) > .pc-under-badge { top:1px; right:1px; width:11px; height:11px; font-size:9px; }
         `));
         function refresh() {
@@ -8882,6 +8962,7 @@
                 modalRoot = root;
             }
             refreshFamily();
+            tasteControls();
             const cards = document.querySelectorAll(selector);
             const slots = document.querySelectorAll('.ug-slot.full[data-ug-slot]');
             if (!cards.length && !slots.length) return;
@@ -12009,7 +12090,7 @@
                 for (const row of rows) {
                     if (chapter !== row.chapter) {
                         chapter = row.chapter;
-                        section.append(element('div', '第 ' + (chapter+1) + ' 章 · ' + row.title, 'rw-chapter'));
+                        section.append(element('div', '第 ' + (chapter - WILD_FORECAST_REGIONS[group.region][0] + 1) + ' 章 · ' + row.title, 'rw-chapter'));
                     }
                     const line = element('div', undefined, 'rw-line');
                     const options = element('div');
