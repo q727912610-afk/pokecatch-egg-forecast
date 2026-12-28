@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.101
+// @version      1.3.102
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.102', '定向路闪「自动获取」和「自动连抓」支持在同一标签页更新或刷新后续跑。保留目标和精准筛选，跳过已完成目标，按最新存档重新预测。恢复时遇到时段或树果限制会等待。暂停、停止或换号不会自启。游戏暂未适配时保留断点，适配后刷新可继续。'],
         ['1.3.101', '挂机设置新增「自动吃树果」，默认关闭。可选 11 种挂机树果。前台冒险时，剩余效果不超过 5 小时就逐颗补到 8 小时。支持资源保留、同类互斥和生效确认，按训练家保存选择。'],
         ['1.3.100', '适配游戏构建 a01ad7ce1a 的孵蛋闪光预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回和晶洞预测。更新多主题配队的战斗模块和简中资源，修复精英配队、地区图鉴和路闪预测的表格读取，适配世界交换的跨日挂牌、成交、退回与神秘异色重选。同步支持超级石、推币机和挂机经验预测。'],
         ['1.3.99', '口味默认在宝可梦卡片下方分两行显示。上排显示加成，满 20% 为黄色、未满为红色，下排用浅色显示减益。保留等级、闪光和参战标记，未解锁的留空。点「口味」可收起或重新显示。'],
@@ -448,6 +449,13 @@
             adv?.battle?.enemies?.some(enemy => enemy?.shiny));
     }
 
+    function ordinaryAdventure(save) {
+        const adv = save?.adv;
+        return save?.team?.length && adv && !protectedAdventure(adv) &&
+            document.querySelector('#screen-adventure.active') &&
+            !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled, #evt-pick.open, #screen-trade.active, #enemy-slot .enemy.in-ball');
+    }
+
     function mountUpdateReentry(panel, automation) {
         const key = 'pokecatch-plugin.update-reentry';
         const timeout = 5 * 60000;
@@ -458,7 +466,12 @@
         } catch {}
         let returning = started > 0 && Date.now() >= started && Date.now() - started < timeout;
         const plan = automation.taskQueue;
-        const resumedAt = plan?.takeReturn(returning, timeout);
+        const wild = automation.wildReturn;
+        const queueAt = plan?.takeReturn(returning, timeout);
+        const wildAt = wild?.takeReturn(returning, timeout, !!queueAt);
+        const resumedAt = queueAt || wildAt;
+        const handoff = queueAt ? plan : wildAt ? wild : null;
+        const current = () => automation.owner === 'targetWild' ? wild : plan;
         if (resumedAt) {
             started = resumedAt;
             returning = true;
@@ -482,15 +495,15 @@
         let elapsed = 0;
         let lastTick = null;
         let unloading = false;
-        // Standalone jobs still block refreshing. A running queue can save its place.
+        // Only tasks with a resumable checkpoint may be interrupted.
         function blocksRefresh() {
-            return plan?.restoring || plan?.requesting || (automation.owner && !plan?.canReload());
+            return handoff?.restoring || plan?.requesting || (automation.owner && !current()?.canReload());
         }
         function markReturn() {
             try {
                 // Delay both the timer and the game's update prompt, even without a queue.
                 if (document.querySelector('#evt-pick.open, #screen-trade.active, #enemy-slot .enemy.in-ball')) return false;
-                if (automation.owner ? !plan?.saveReturn(false) : protectedAdventure(pcSnapshot()?.adv)) return false;
+                if (automation.owner ? !current()?.saveReturn(false) : protectedAdventure(pcSnapshot()?.adv)) return false;
                 sessionStorage.setItem(key, String(Date.now()));
                 return true;
             } catch { return false; }
@@ -499,7 +512,8 @@
             const remaining = Math.max(0, Math.ceil((refreshInterval - elapsed) / 60000));
             let text = '前台挂机满30分钟自动刷新';
             if (toggle.checked) {
-                if (plan?.restoring) text += ' · 等待队列恢复';
+                if (wild?.restoring) text += ' · 等待定向路闪恢复';
+                else if (plan?.restoring) text += ' · 等待队列恢复';
                 else if (blocksRefresh()) text += ' · 自动任务占用，计时暂停';
                 else if (runningPreviews.size) text += ' · 模拟计算中，已暂停';
                 else if (remaining) text += ` · 剩余 ${remaining} 分钟`;
@@ -533,13 +547,16 @@
         function check() {
             tickRefresh();
             if (unloading) return;
-            if (resumedAt && returning && !plan.checkReturn(timeout)) returning = false;
-            if (document.hidden || (automation.owner && !plan?.canReload()) || runningPreviews.size || plan?.requesting) return;
+            if (handoff && returning && !handoff.checkReturn(timeout)) returning = false;
+            if (document.hidden || (automation.owner && !current()?.canReload()) || runningPreviews.size || plan?.requesting) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
-            if (isVisible(reload) && !clicked.has(reload) && Date.now() - started >= timeout) {
+            // A regular refresh may land on the old build with a new update prompt.
+            // Allow one immediate second reload without creating a reload loop.
+            if (isVisible(reload) && !clicked.has(reload) && (Date.now() - started >= timeout || wild?.canRetryUpdate())) {
                 if (!markReturn()) return;
                 started = Date.now();
+                wild?.retryUpdate(started);
                 clicked.add(reload);
                 reload.click();
                 return;
@@ -550,7 +567,7 @@
             const label = title?.textContent.trim();
             const translation = window.I18N?.[document.documentElement.lang]?.Continuer;
             const canContinue = label && [translation, 'Continuer', 'Continue', '继续', '繼續'].includes(label);
-            const resume = dialog ? recap : canContinue ? title : null;
+            const resume = dialog ? recap || (wild?.restoring ? shinyCaptureCard()?.next : null) : canContinue ? title : null;
             if (isVisible(resume) && !clicked.has(resume)) {
                 clicked.add(resume);
                 resume.click();
@@ -558,9 +575,9 @@
             if (dialog || title || document.querySelector('.title-fx, .cu-veil, body.launching, body.titled, #modal-root.open') ||
                 !document.querySelector('#screen-adventure.active')) readySince = 0;
             else if (!readySince) readySince = Date.now();
-            else if (Date.now() - readySince >= 1200 && plan?.restoring) {
-                plan.resume();
-                returning = plan.restoring;
+            else if (Date.now() - readySince >= 1200 && handoff?.restoring) {
+                handoff.resume();
+                returning = handoff.restoring;
             } else if (Date.now() - readySince >= 3000) returning = false;
         }
         automation.refreshQueue = () => {
@@ -823,12 +840,6 @@
         // Keep only a single-use handoff in this tab. A saved list alone never starts a job.
         function canReload() {
             return !!active && active.owner === automation.owner && automation.jobs[active.owner]?.paused === false;
-        }
-        function ordinaryAdventure(save) {
-            const adv = save?.adv;
-            return save?.team?.length && adv && !protectedAdventure(adv) &&
-                document.querySelector('#screen-adventure.active') &&
-                !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled, #evt-pick.open, #screen-trade.active, #enemy-slot .enemy.in-ball');
         }
         function saveReturn(leaving) {
             if (!canReload()) return false;
@@ -1182,6 +1193,7 @@
         const task = {
             get paused() { return paused; },
             start() {
+                automation.wildReturn?.cancel();
                 account = identity();
                 automation.owner = id;
                 automation.monitor?.begin(id);
@@ -11512,9 +11524,9 @@
             const node = nodes.find(n => n.name === area && !n.phenom && !n.roamer && !n.megaRaid);
             if (!node) throw Error('当前路线没有常规目标遭遇点，请稍后重试。');
             if (id === 132 && game.buff?.('rare')?.key === 'cheri-berry')
-                throw Error('樱子果生效时不会遇到百变怪，请等待效果结束。');
+                throw Object.assign(Error('樱子果生效时不会遇到百变怪，请等待效果结束。'),{unavailable:true});
             const pool = adventure.zonePool(node, chapter, true, null, true);
-            if (!pool.some(row => row.id === id && row.on)) throw Error('当前遇敌池没有目标，请检查时段和天气。');
+            if (!pool.some(row => row.id === id && row.on)) throw Object.assign(Error('当前遇敌池没有目标，请检查时段和天气。'),{unavailable:true});
             const chance = game.shinyRate(target.region) * game.buffMult('shiny');
             const hits = [];
             const end = count + 300000;
@@ -11554,11 +11566,11 @@
             return buff?.until > now && !(buff.side === 'from' && save.link?.side === 'to') ? buff.key : '';
         };
         const rare = activeBerry('rare');
-        if (id === 132 && rare === 'cheri-berry') throw Error('樱子果生效时不会遇到百变怪，请等待效果结束。');
+        if (id === 132 && rare === 'cheri-berry') throw Object.assign(Error('樱子果生效时不会遇到百变怪，请等待效果结束。'),{unavailable:true});
         const dex = activeBerry('dex') === 'enigma-berry';
         const rows = zonePool(routes[index], chapter, !!(rare || dex)).filter(row => row.on && row.w > 0);
         const goal = rows.find(row => row.id === id);
-        if (!goal) throw Error('当前遇敌池没有目标，请检查时段和天气。');
+        if (!goal) throw Object.assign(Error('当前遇敌池没有目标，请检查时段和天气。'),{unavailable:true});
         // The target is last in each active base pool, except for Munchlax after Spiritomb on honey days.
         // For berry effects the sum over evolution stages is the denominator of the species roll.
         const uncommon = new Set([185,280,281,397,400,42,93,266,267,413,416,420,421,446,404,73,224,
@@ -11575,7 +11587,7 @@
             return w;
         };
         const total = rows.reduce((sum, row) => sum + weight(row), 0);
-        if (!weight(goal) || !(total > 0)) throw Error('当前树果会排除目标，请等待效果结束。');
+        if (!weight(goal) || !(total > 0)) throw Object.assign(Error('当前树果会排除目标，请等待效果结束。'),{unavailable:true});
         const tail = id === 442 ? rows.find(row => row.id === 446) : null;
         const upper = 1 - (tail ? weight(tail) / total : 0);
         const lower = upper - weight(goal) / total;
@@ -11605,7 +11617,7 @@
     }
 
     // Use a single sequence for every region. Each region applies its own shiny rate.
-    async function wildCollectionPlan(bundle, build, raw, now, names, signal, ids, skip = -1, preciseOnly = false) {
+    async function wildCollectionPlan(bundle, build, raw, now, names, signal, ids, skip = -1, preciseOnly = false, onCatalog) {
         const save = pcSnapshot(raw);
         if (!save?.adv || !save.dex) throw Error('未找到本地冒险存档或图鉴。');
         const got = shinyFamilyDex(save.dex,build);
@@ -11620,11 +11632,11 @@
                 if (ids) {
                     if (row.ids.some(id=>ids.has(id) && !got.has(id) && !row.blocked.includes(id) &&
                         (!preciseOnly || row.preciseIds.has(id)))) keep.add(row.step);
-                    continue;
+                    if (!onCatalog) continue;
                 }
                 for (const m of routeWildLabels([row],names)[0].options) {
                     const precise = row.preciseIds.has(m.id);
-                    if (m.blocked || got.has(m.id) || (preciseOnly && !precise)) continue;
+                    if (m.blocked || got.has(m.id) || (!onCatalog && preciseOnly && !precise)) continue;
                     if (!catalog.has(m.id)) catalog.set(m.id,{...m,regions:new Set(),preciseRegions:new Set()});
                     const entry = catalog.get(m.id);
                     entry.regions.add(region);
@@ -11638,8 +11650,9 @@
             }
         }
         if (!ids) return catalog;
-        if (!groups.length) throw Error(preciseOnly ? '所选目标当前无法精准定向，请检查时段、天气或树果。' :
-            '所选目标当前都无法路遇，请检查时段、天气或树果。');
+        onCatalog?.(catalog);
+        if (!groups.length) throw Object.assign(Error(preciseOnly ? '所选目标当前无法精准定向，请检查时段、天气或树果。' :
+            '所选目标当前都无法路遇，请检查时段、天气或树果。'),{unavailable:true});
         cache.catalog = false;
         cache.keep = keep;
         const adv = save.adv;
@@ -11721,7 +11734,7 @@
         let catalog, owner, busy, shown = [];
         const ids = new Set();
         const regionsFor = m => precise.checked ? m.preciseRegions : m.regions;
-        const activeIds = () => new Set([...ids].filter(id=>regionsFor(catalog.get(id)).size));
+        const activeIds = () => new Set([...ids].filter(id=>catalog.has(id) && regionsFor(catalog.get(id)).size));
         function update() {
             const count = activeIds().size;
             load.disabled = !!busy;
@@ -11735,7 +11748,8 @@
                 precise.checked ? '精准定向 · 已选 ' + count + ' 种 · 符合 ' +
                     [...catalog.values()].filter(m=>m.preciseRegions.size).length + ' 种' +
                     (ids.size > count ? ' · 暂不参与 ' + (ids.size-count) + ' 种' : '') :
-                '已选 ' + count + ' 种 · 可路遇 ' + catalog.size + ' 种未收集闪光';
+                '已选 ' + count + ' 种 · 可路遇 ' + catalog.size + ' 种未收集闪光' +
+                    (ids.size > count ? ' · 暂不可遇 ' + (ids.size-count) + ' 种' : '');
         }
         function render() {
             if (!catalog) return update();
@@ -11777,11 +11791,16 @@
                 root.hidden = mode === 'single';
                 if (busy) update(); else render();
             },
-            load(rows,seed) {
-                for (const id of ids) if (owner!==seed || !rows.has(id)) ids.delete(id);
+            load(rows,seed,restored) {
+                if (restored) {
+                    ids.clear();
+                    for (const id of restored.ids) ids.add(id);
+                    precise.checked = restored.preciseOnly;
+                } else for (const id of ids) if (owner!==seed || !rows.has(id)) ids.delete(id);
                 catalog = rows;
                 owner = seed;
                 search.value = region.value = '';
+                update();
             },
             selection(seed) {
                 if (seed !== owner) throw Error('存档已切换，请重新读取未收集闪光。');
@@ -11792,14 +11811,141 @@
             get preciseOnly() { return precise.checked; },
             labels() { return new Map([...activeIds()].map(id=>[id,catalog.get(id)?.name])); },
             prune(got) {
+                if (!catalog) return;
                 const size = catalog.size;
+                const selected = ids.size;
                 for (const id of got) {
                     ids.delete(id);
                     catalog.delete(id);
                 }
-                if (catalog.size !== size) update();
+                if (catalog.size !== size || selected !== ids.size) update();
             },
         };
+    }
+
+    function shinyCaptureCard() {
+        const card = document.querySelector('#modal-root.open .modal.dexcard-modal:not(.pl-modal)');
+        const next = card?.querySelector('.modal-actions.solo > button.gold:only-child');
+        const title = card?.querySelector('.dexcard .dc-head h2');
+        if (title?.querySelector('.shiny-mk') && card.querySelector('.dc-hero.caught') &&
+            !card.querySelector('.dc-x,.dc-nav') && isVisible(next) && /^(继续|繼續|Continuer|Continue)$/i.test(next.textContent.trim()))
+            return {name:title.textContent.trim(),next};
+    }
+
+    // Keep the intent and capture baseline in this tab. Never replay a stale route or
+    // predicted encounter after the game, active berries or time of day have changed.
+    function mountWildReturn(automation, box, targets, current, restart) {
+        const key = 'pokecatch-plugin.target-wild.v1';
+        const notice = element('div', '', 'toolbar');
+        const message = element('span', '', 'muted');
+        const dismiss = pcButton('取消续跑', () => cancel('已取消定向路闪续跑。'), 'pc-outline');
+        notice.append(message, dismiss);
+        notice.hidden = true;
+        box.append(notice);
+        let pending, waiting = false;
+        function clear() {
+            try { sessionStorage.removeItem(key); } catch {}
+        }
+        function cancel(reason = '') {
+            if (!pending && notice.hidden) return;
+            pending = null;
+            waiting = false;
+            clear();
+            notice.hidden = !reason;
+            dismiss.hidden = true;
+            message.textContent = reason;
+        }
+        function canReload() {
+            const task = current();
+            return automation.owner === 'targetWild' && task?.auto && !!task.seed &&
+                !automation.jobs.targetWild.paused && !task.pending;
+        }
+        function saveReturn(leaving) {
+            const task = current();
+            if (!task?.auto || !task.seed || automation.owner !== 'targetWild' || automation.jobs.targetWild.paused) return false;
+            const save = pcSnapshot();
+            if (trainerKey(save) !== task.seed) return false;
+            if (!leaving && (!canReload() || !ordinaryAdventure(save) || runningPreviews.size ||
+                (task.destination != null && task.destination !== save.adv.chapter))) return false;
+            const state = {at:Date.now(),seed:task.seed};
+            if (task.batch) {
+                if (!task.ids?.size) return false;
+                state.ids = [...task.ids];
+                state.preciseOnly = task.preciseOnly;
+            } else {
+                if (!isCounter(task.initial)) return false;
+                state.id = task.target.id;
+                state.initial = task.initial;
+            }
+            // Keep the 50-encounter latch only if a fresh calculation confirms the same hit.
+            if (task.returnHit != null && task.plan?.hits[0] === task.returnHit)
+                state.returned = [task.target.id,task.target.chapter,task.returnHit];
+            sessionStorage.setItem(key,JSON.stringify(state));
+            return true;
+        }
+        window.addEventListener('pagehide', event => {
+            if (event.persisted) return;
+            try {
+                if (pending && !automation.owner && !automation.taskQueue?.requesting) {
+                    if (waiting) pending.at = Date.now();
+                    sessionStorage.setItem(key,JSON.stringify(pending));
+                } else if (!saveReturn(true)) clear();
+            } catch { clear(); }
+        });
+        function takeReturn(automatic,timeout,queueFirst) {
+            try {
+                const raw = sessionStorage.getItem(key);
+                clear();
+                if (!raw || queueFirst || (!automatic && performance.getEntriesByType?.('navigation')[0]?.type !== 'reload')) return;
+                const state = JSON.parse(raw);
+                const age = Date.now() - state.at;
+                if (!isCounter(state.at) || age < 0 || age >= timeout || !state.seed || typeof state.seed !== 'string') return;
+                if (state.ids != null) {
+                    if (!Array.isArray(state.ids) || !state.ids.length || !state.ids.every(id=>isCounter(id) && id>0) ||
+                        typeof state.preciseOnly !== 'boolean') return;
+                } else if (!targets.some(t=>t.id===state.id) || !isCounter(state.initial)) return;
+                pending = state;
+                message.textContent = '正在核对存档，准备重新预测定向路闪。';
+                notice.hidden = dismiss.hidden = false;
+                return state.at;
+            } catch { clear(); }
+        }
+        function checkReturn(timeout) {
+            if (!pending) return false;
+            try {
+                const age = Date.now() - pending.at;
+                const seed = trainerKey(pcSnapshot());
+                if (automation.owner || automation.taskQueue?.requesting) cancel('已开始其他任务，取消定向路闪续跑。');
+                else if (seed && seed !== pending.seed) cancel('训练家已切换，取消定向路闪续跑。');
+                else if (!waiting && (age < 0 || age >= timeout)) cancel('定向路闪恢复超时，请手动开始。');
+            } catch { cancel('无法核对存档，未恢复定向路闪。'); }
+            return !!pending && !waiting;
+        }
+        function resume() {
+            if (!pending || waiting || document.hidden || automation.owner || runningPreviews.size) return;
+            try {
+                const save = pcSnapshot();
+                if (!ordinaryAdventure(save) || !trainerKey(save) || document.querySelector('#modal-root.open')) return;
+                if (trainerKey(save) !== pending.seed) return cancel('训练家已切换，取消定向路闪续跑。');
+                const game = gameBuild();
+                if (!game.build) return;
+                if (game.problem) {
+                    waiting = true;
+                    message.textContent = '已保留定向路闪目标，等插件适配后在本标签页刷新即可续跑。';
+                    return;
+                }
+                const state = pending;
+                cancel();
+                restart(state);
+            } catch { cancel('无法恢复定向路闪，请手动开始。'); }
+        }
+        return {canReload,saveReturn,takeReturn,checkReturn,resume,cancel,clear,
+            canRetryUpdate() { return !!pending && !waiting && !pending.retried; },
+            retryUpdate(at) {
+                if (pending && !waiting) Object.assign(pending,{retried:true,at});
+            },
+            get saved() { return !!sessionStorage.getItem(key); },
+            get restoring() { return !!pending && !waiting; }};
     }
 
     function mountTargetWild(view, automation) {
@@ -11833,9 +11979,15 @@
         const taskControl = registerAutoTask(automation, 'targetWild', status, () => ({
             title: '定向路闪', target: job.target.name, detail: status.textContent,
         }), {changed(paused) {
-            if (!paused) job.syncAt = 0;
+            if (paused) automation.wildReturn.clear();
+            else job.syncAt = 0;
         }});
+        automation.wildReturn = mountWildReturn(automation,box,targets,()=>job,state=>{
+            if (!state.ids) select.selectedIndex = targets.findIndex(t=>t.id===state.id);
+            start(true,state.ids ? 'auto' : undefined,state);
+        });
         function finish(message) {
+            if (job?.auto) automation.wildReturn.clear();
             runningPreviews.delete(job);
             job?.controller.abort();
             clearTimeout(job?.timer);
@@ -11882,6 +12034,27 @@
                 last.textContent = '闪光图鉴已登记 ' + (task.labels.get(id) || '#'+id) + ' · 剩余 ' + task.ids.size + ' 种';
             }
         }
+        function scanFailed(task,error) {
+            if (job!==task) return;
+            if (!task.restored || !error.unavailable) return finish(error.message);
+            task.localPending = task.pending = false;
+            task.plan = null;
+            task.waiting = true;
+            task.restoreList = !!task.batch;
+            task.nextCheck = 0;
+            info.textContent = '';
+            status.textContent = error.message + ' 已保留目标，条件变化后自动重算。';
+        }
+        function usePlan(task,plan) {
+            const latch = task.returned;
+            if (latch && latch[0]===task.target.id && latch[1]===task.target.chapter && latch[2]===plan.hits[0])
+                task.returnHit = plan.hits[0];
+            task.returned = null;
+            task.plan = plan;
+            task.pending = false;
+            task.syncAt = 0;
+            tick();
+        }
         async function scanCollection(task,raw,save,now) {
             task.pending = true;
             status.textContent = '正在核对各地区的未收集闪光…';
@@ -11892,7 +12065,14 @@
                     task.replan = false;
                     task.slot = collectionSlot(save,now);
                 }
-                const result = await wildCollectionPlan(bundle,task.build,raw,now,task.names,task.controller.signal,task.ids,task.skip,task.preciseOnly);
+                const restoreList = task.restoreList ? rows => {
+                    if (job!==task) return;
+                    collection.load(rows,task.seed,task);
+                    task.labels = collection.labels();
+                    task.restoreList = false;
+                } : null;
+                const result = await wildCollectionPlan(bundle,task.build,raw,now,task.names,task.controller.signal,
+                    task.ids,task.skip,task.preciseOnly,restoreList);
                 if (job!==task) return;
                 if (encounterSeed(pcSnapshot())!==task.seed || gameBuild().build!==task.build) return finish('存档或版本已切换，请重新读取。');
                 if (!task.ids) {
@@ -11905,11 +12085,8 @@
                 info.textContent = '最近目标　' + target.name + chance + total + '\n' + target.place + ' · 第 ' + (hits[0]-count+1) + ' 次';
                 if (!task.auto) return finish('按当前条件预测最近可达目标。开启自动捕捉和闪光优先后可自动连抓。');
                 task.target = target;
-                task.plan = result;
-                task.pending = false;
-                task.syncAt = 0;
-                tick();
-            } catch (e) { if (job===task) finish(e.message); }
+                usePlan(task,result);
+            } catch (e) { scanFailed(task,e); }
         }
         async function scanLocal(task) {
             if (job !== task || !task.pending || task.localPending) return;
@@ -11922,7 +12099,7 @@
                 const result = await localTargetWildPlan(bundle, task.build, task.input, task.controller.signal);
                 task.localPending = false;
                 if (job === task) task.accept(result);
-            } catch (e) { if (job === task) finish(e.message); }
+            } catch (e) { scanFailed(task,e); }
         }
         function scan(task, raw, save, now) {
             if (task.batch) return scanCollection(task,raw,save,now);
@@ -11935,9 +12112,10 @@
             try { task.worker.postMessage(task.input); }
             catch { return scanLocal(task); }
         }
-        async function start(auto, batch) {
+        async function start(auto, batch, restored) {
             if (job) return finish('已停止。');
             if (auto && automation.owner) return finish('请先停止其他自动任务。');
+            if (auto) automation.wildReturn.cancel();
             const target = batch ? {name:'未收集闪光'} : targets[select.selectedIndex];
             const task = job = {feature:'targetWild',target,auto,batch,controller:new AbortController(),pending:true,retry:0};
             controls.hidden = !!batch;
@@ -11948,13 +12126,32 @@
             if (auto) taskControl.start();
             else runningPreviews.add(task);
             info.textContent = '';
-            cardNote.textContent = last.textContent = '';
+            cardNote.textContent = '';
+            last.textContent = restored ? '已恢复目标，按最新存档重新预测。' : '';
             status.textContent = '正在读取遇敌规则…';
             try {
                 const {build, problem} = gameBuild();
-                const owner = trainerKey(pcSnapshot());
+                const before = pcSnapshot();
+                const owner = trainerKey(before);
                 if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
                 task.build = build;
+                if (!before?.adv) throw Error('没有冒险存档。');
+                task.seed = encounterSeed(before);
+                if (restored && restored.seed !== task.seed) throw Error('训练家已切换，取消续跑。');
+                task.returned = restored?.returned;
+                task.restored = !!restored;
+                if (batch && batch!=='list') {
+                    task.ids = restored ? new Set(restored.ids) : collection.selection(task.seed);
+                    task.labels = restored ? new Map() : collection.labels();
+                    task.preciseOnly = restored?.preciseOnly ?? collection.preciseOnly;
+                    task.restoreList = !!restored;
+                    checkCollection(task,before);
+                    if (!task.ids.size) return finish('已完成全部所选闪光图鉴。');
+                } else if (!batch) {
+                    const total = caught(before,target.id);
+                    task.initial = restored?.initial ?? total;
+                    if (total > task.initial) return finish('已捕获闪光' + target.name + '，已停止。');
+                }
                 if (batch) {
                     const assets = await forecastAssets(build, UNDERGROUND_TEAM_BUILDS.get(build), status, task.controller.signal);
                     if (job!==task) return;
@@ -11968,36 +12165,27 @@
                     bundle = sourceText;
                     cachedBuild = build;
                     const engine = encounterEngineSource(bundle, build);
-                    source = `onmessage=({data})=>{try{postMessage((${targetWildPlan})(function(${native.scope ?? 'a'},e,${native.timer},${native.interval},localStorage,document,location,Math){\n${engine}\n},data))}catch(e){postMessage({error:e.message})}}`;
+                    source = `onmessage=({data})=>{try{postMessage((${targetWildPlan})(function(${native.scope ?? 'a'},e,${native.timer},${native.interval},localStorage,document,location,Math){\n${engine}\n},data))}catch(e){postMessage({error:e.message,unavailable:e.unavailable})}}`;
                 }
                 if (job !== task) return;
                 const raw = localStorage.getItem(SAVE_KEY);
                 const save = pcSnapshot(raw);
                 if (!save?.adv) throw Error('没有冒险存档。');
                 if (!owner || trainerKey(save) !== owner) throw Error('存档已切换，请重新读取。');
-                task.seed = encounterSeed(save);
-                if (batch) {
-                    if (batch!=='list') {
-                        task.ids = collection.selection(task.seed);
-                        task.labels = collection.labels();
-                        task.preciseOnly = collection.preciseOnly;
-                    }
-                    return scanCollection(task,raw,save,undergroundNow());
-                }
-                task.initial = caught(save, target.id);
+                if (gameBuild().build !== build) throw Error('游戏版本已切换，请重新读取。');
+                if (batch) return scanCollection(task,raw,save,undergroundNow());
+                if (caught(save,target.id) > task.initial) return finish('已捕获闪光' + target.name + '，已停止。');
                 task.accept = data => {
                     if (job !== task) return;
                     clearTimeout(task.timer);
                     try {
                         if (trainerKey(pcSnapshot()) !== owner) return finish('存档已切换，请重新读取。');
                     } catch { return finish('存档无法读取，已停止。'); }
-                    if (data.error) return finish(data.error);
+                    if (data.error) return scanFailed(task,{message:data.error,unavailable:data.unavailable});
                     info.textContent = target.name + ' · ' + target.place + ' · ' + (data.hits.length ?
                         data.hits.map(k => '第 ' + (k - data.count + 1) + ' 次').join('、') : '未来 30 万次未命中');
                     if (!auto || !data.hits.length) return finish('按读取时的条件估算，时段、天气及树果变化会影响结果。');
-                    task.plan = data;
-                    task.pending = false;
-                    tick();
+                    usePlan(task,data);
                 };
                 if (!forecastWorkerBlocked && typeof Worker === 'function') {
                     try {
@@ -12055,6 +12243,21 @@
                 }
                 checkState();
                 if (automation.monitor?.protect('targetWild',save)) return;
+                if (job.waiting) {
+                    if (Date.now() < job.nextCheck) return;
+                    job.nextCheck = Date.now()+3000;
+                    if (job.batch) {
+                        checkCollection(job,save);
+                        if (!job.ids.size) return finish('已完成全部所选闪光图鉴。');
+                    }
+                    const card = shinyCaptureCard();
+                    if (card) return card.next.click();
+                    if (!ordinaryAdventure(save) || document.querySelector('#modal-root.open')) return;
+                    const now = undergroundNow();
+                    if ((job.batch ? collectionSlot(save,now) : slot(save,now,target.region))===job.slot) return;
+                    job.waiting = false;
+                    return scan(job,raw,save,now);
+                }
                 // An autosave can be several battles behind. Refresh before changing chapters,
                 // when a trainer is near and while approaching the 50-encounter boundary.
                 const hit = plan.hits[0];
@@ -12070,12 +12273,9 @@
                 const now = undergroundNow();
                 const battle = adv.battle;
                 if (job.batch) checkCollection(job,save);
-                const card = document.querySelector('#modal-root.open .modal.dexcard-modal:not(.pl-modal)');
-                const next = card?.querySelector('.modal-actions.solo > button.gold:only-child');
-                const title = card?.querySelector('.dexcard .dc-head h2');
-                if (title?.querySelector('.shiny-mk') && card.querySelector('.dc-hero.caught') &&
-                    !card.querySelector('.dc-x,.dc-nav') && isVisible(next) && /^(继续|繼續|Continuer|Continue)$/i.test(next.textContent.trim())) {
-                    const name = title.textContent.trim();
+                const card = shinyCaptureCard();
+                if (card) {
+                    const {name,next} = card;
                     cardNote.textContent = '最近捕获卡 · 闪光' + name + ' · 目标 ' + target.name;
                     if (job.batch || name !== target.name) next.click();
                     else status.textContent = '目标闪光卡已弹出，等待确认入库。';
@@ -15012,6 +15212,8 @@
                     sample(live,read());
                     sessionStorage.setItem(carryKey, JSON.stringify(live));
                 } else if (carry && automation.taskQueue?.restoring) sessionStorage.setItem(carryKey,JSON.stringify(carry));
+                else if (live?.id==='targetWild' && automation.wildReturn?.saved)
+                    endRecord(live,'已保存断点','将在本标签页刷新后核对目标并重新预测。');
                 else if (live) endRecord(live,'已离开','页面已关闭或刷新。');
             } catch { /* Optional history is independent of queue recovery. */ }
         });
