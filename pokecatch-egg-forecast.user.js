@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.106
+// @version      1.3.107
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -16,6 +16,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.107', '恢复游戏构建 a8d6877e98 的传说超级团体战、精英挑战和异色团体战配队入口，修正本机首领数据读取。点队伍头像后可模拟胜率或一键上阵，不会自动开战。'],
         ['1.3.106', '适配游戏构建 a8d6877e98 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测。更新战斗模块提取逻辑和简体中文资源映射。'],
         ['1.3.105', '适配游戏构建 1d3b846904 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测。修复世界交换无法读取新版寄养名单的问题。'],
         ['1.3.104', '适配游戏构建 a363c68c60 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测及世界交换。'],
@@ -5319,7 +5320,7 @@
         launch(mobile || typeof MessageChannel !== 'function' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0, false);
     }
 
-    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '1d3b846904')]);
+    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a8d6877e98')]);
 
     function currentMegaRaid(now) {
         const {year, month, day} = parisDateParts(now);
@@ -5359,7 +5360,9 @@
             config[name] = table(',' + name + ':', bundle.indexOf('.CONFIG={'));
         const elite = config.ELITE, rules = config.LEGEND_ZONE;
         const firstRankCapture = ['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(buildId);
-        const [adjustments, chromas, hints, raids] = ['a01ad7ce1a','ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(buildId)
+        const [adjustments, chromas, hints, raids] = buildId === 'a8d6877e98'
+            ? [table(',Ne='), table(',it='), table(',Tt='), table(',ye=')]
+            : ['a01ad7ce1a','ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(buildId)
             ? [table(',qe='), table(',rt='), table(',At='), table(',ke=')]
             : buildId === '443c0fff1a'
             ? [table(',Ge='), table(',et='), table(',Ot='), table(',ve=')]
@@ -5401,9 +5404,9 @@
         const cxOf = (id, foe) => id === 386 ? records[id]?.cxf?.[foe] : records[id]?.cx;
         const deoxys = [386, 38601, 38602, 38603];
         const drive = [64901, 64902, 64903, 64904];
-        const kCatalogue = ['cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(buildId);
+        const kCatalogue = ['cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(buildId);
         const catalogue = bundle.slice(bundle.indexOf(kCatalogue ? 'k=[{id:145,' : 'g=[{id:145,', section),
-            bundle.indexOf(buildId === 'a01ad7ce1a' ? 'Z={id:493,wb:' : kCatalogue ? 'ae={id:493,wb:' : buildId === '9cd34683c1' ? 'te={id:493,wb:' : ['dcec7d513c', '69ed3ef602'].includes(buildId) ? 'se={id:493,wb:' : 'ce={id:493,wb:', section));
+            bundle.indexOf(['a01ad7ce1a','a8d6877e98'].includes(buildId) ? 'Z={id:493,wb:' : kCatalogue ? 'ae={id:493,wb:' : buildId === '9cd34683c1' ? 'te={id:493,wb:' : ['dcec7d513c', '69ed3ef602'].includes(buildId) ? 'se={id:493,wb:' : 'ce={id:493,wb:', section));
         const fields = new Map();
         for (const [, key, row] of catalogue.matchAll(/\bid:(\d+),([^{}]+)/g)) {
             const read = field => new RegExp('(?:^|,)' + field + ':"([^"]+)"').exec(row)?.[1];
@@ -6477,7 +6480,7 @@
         }
     }
 
-    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', '1d3b846904')]);
+    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', 'a8d6877e98')]);
 
     let elitePreview, openElitePicker, openTeamShelf;
     // Per-tab only. Never reuse a lineup for a different trainer, build, mode, team or guest pool.
@@ -7061,7 +7064,7 @@
             try {
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
-                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
+                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
                 if (cached?.build !== build) {
                     const {signal} = job.controller;
                     const {bundle, names} = await forecastAssets(build, native, output, signal);
