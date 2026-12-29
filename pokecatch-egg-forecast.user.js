@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.113
+// @version      1.3.114
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.114', '修复传说超级团体战只出推荐却未上阵的问题。捕获失败增加尝试次数时继续配队，换队时临时解除并恢复仓库筛选。在游戏配队页点「一键配队」直接应用推荐，显示上阵结果并保留还原。'],
         ['1.3.113', '修复精英挑战显示推荐却不换队、能上满却留空位的问题。平局时按推荐上阵，挂机普通捕获不再误报过期。仓库列表延迟加载时等待并按个体查找，上阵后核对队员和保存结果。'],
         ['1.3.112', '地下通道初筛加入速度优势，按主题和试跑层数比较对野怪、守卫的先手机会。保留原攻防候选和游戏推荐队，额外入围的队伍按相同条件实战模拟。支持本波、指定坑和低负载重试。'],
         ['1.3.111', '加强闪光切章保护、队列续跑与操作中延迟刷新。修复特殊获取直接入队、重复路闪、地下通道借用额度和预留分队，减少好友变化引发的重复模拟。补上地下通道派遣中和待领取队员的口味及今日参与标记。新增地下通道超时重试、老虎机双倍率推荐和执行。优化世界交换过期筛选、闪光图鉴、收藏形态名和更新提醒。'],
@@ -6596,8 +6597,14 @@
             throw Error('好友资格尚未确认，已保留原阵容。请刷新好友名单再试。');
         if (borrowed.length > (daily ? loanLimit : 1) || new Set(borrowed).size !== borrowed.length ||
             (daily && best.uids.length - borrowed.length !== ownCount)) throw Error('队伍借用数量不符，请重新模拟。');
-        if (!ownOnly && !loans?.loaded && picker.querySelector('#evt-team .slot.filled[data-uid^="f:"]'))
-            throw Error('尚未读取好友名单，保留原阵容。请在游戏好友页刷新。');
+        // Removing an orphaned guest deletes the game's only local copy. Do
+        // not promise Undo unless the same guest can be found in the offers.
+        for (const slot of picker.querySelectorAll('#evt-team .slot.filled[data-uid]')) {
+            const uid = slot.dataset.uid;
+            if (!friendUID(uid) || best.uids.includes(uid)) continue;
+            const known = loanSnapshot(save)?.some(card => 'f:' + card.from + ':' + card.u === uid);
+            if (!known) throw Error('原队借用成员不在当前好友名单，移除后无法还原。已保留原队，请刷新好友列表再试。');
+        }
         const {year, month, day} = parisDateParts(undergroundNow());
         for (const uid of borrowed) {
             const offer = loans?.rows.find(row => row.uid === uid);
@@ -6606,10 +6613,11 @@
             verified.add(uid);
         }
         if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
-        await setPickerTeam(picker, best.uids, numbers, {verifyGuests: ownOnly});
+        const restorable = await setPickerTeam(picker, best.uids, numbers, {verifyGuests: ownOnly});
         const slots = picker.querySelectorAll('#evt-team .slot.filled[data-uid]');
         if (slots.length !== best.uids.length || best.uids.some((uid, i) => slots[i].dataset.uid !== uid))
             throw Error('上阵后队员或顺序与推荐不符，请检查当前队伍。');
+        return restorable;
     }
 
     const pendingPickers = new WeakSet();
@@ -6622,8 +6630,36 @@
         const original = lineup();
         if (!search || !grid || (!desired.length && !allowEmpty) || !picker.matches('#evt-pick.open')) throw Error('请重新打开配队页。');
         const shiny = picker.querySelector('#evt-shiny.on');
-        if (picker.querySelector('#evt-active [data-clear]:not([data-clear="q"]):not([data-clear="shiny"]):not([data-clear="all"])')) {
-            throw Error('请先清除仓库筛选，再点一键上阵。');
+        const filters = picker.querySelector('#evt-sf');
+        const filterToggle = filters?.querySelector('.sf-f');
+        const filterPane = filters?.querySelector('.sf-fp');
+        const savedFilters = [];
+        function changeFilters(restore) {
+            if (restore ? !savedFilters.length : !picker.querySelector(
+                '#evt-active [data-clear]:not([data-clear="q"]):not([data-clear="shiny"]):not([data-clear="all"])')) return;
+            if (!filterToggle || !filterPane) throw Error('请先清除仓库筛选，再点一键上阵。');
+            const closed = filterPane.hidden;
+            if (closed) filterToggle.click();
+            try {
+                if (!restore) {
+                    const clear = filterPane.querySelector('[data-clr="*"]');
+                    for (const button of filterPane.querySelectorAll('.sf-o.on, .sf-t.on')) {
+                        const {k, v, t} = button.dataset;
+                        savedFilters.push({k, v, t});
+                    }
+                    if (!savedFilters.length || !clear || clear.disabled) throw Error('未能读取仓库筛选，已保留原队。');
+                    clear.click();
+                } else {
+                    // Each native toggle rebuilds the popup's children.
+                    for (const {k, v, t} of savedFilters) {
+                        const button = [...filterPane.querySelectorAll('.sf-o, .sf-t')].find(({dataset:d}) =>
+                            t ? d.t === t : d.k === k && d.v === v);
+                        if (button && !button.classList.contains('on')) button.click();
+                    }
+                }
+            } finally {
+                if (closed && !filterPane.hidden) filterToggle.click();
+            }
         }
         const query = search.value;
         const scroll = grid.scrollTop;
@@ -6691,21 +6727,37 @@
             node.dispatchEvent(new PointerEvent('pointerdown', options));
             node.dispatchEvent(new PointerEvent('pointerup', options));
         }
-        async function setTeam(ids) {
-            const before = lineup();
-            let keep = 0;
-            while (keep < ids.length && before[keep] === ids[keep]) keep++;
-            for (let index = before.length - 1; index >= keep; index--) {
-                tap(slots()[index]);
-                if (slots().length !== index) throw Error('移除成员失败。');
+        const expired = new Set();
+        async function setTeam(ids, restoring = false) {
+            let current = lineup();
+            // Saving a tap can also remove a loan the lender has withdrawn.
+            // Re-read the slots so that we never tap a former index.
+            while (current.some((uid, i) => uid !== ids[i])) {
+                tap(slots()[current.length - 1]);
+                const next = lineup(), expected = current.slice(0, -1);
+                for (const uid of expected) if (friendUID(uid) && !next.includes(uid)) expired.add(uid);
+                // A departing guest may be the tapped slot itself. It won't
+                // appear among the unexpected removals above. Verify the offer
+                // before recording it as a member we could put back.
+                const last = current.at(-1);
+                if (!restoring && friendUID(last) && !ids.includes(last) && !await find(last)) expired.add(last);
+                const kept = expected.filter(uid => !expired.has(uid));
+                if (next.length !== kept.length || next.some((uid, i) => uid !== kept[i]))
+                    throw Error('移除成员失败。');
+                current = next;
             }
-            for (let index = keep; index < ids.length; index++) {
-                tap(await find(ids[index]));
-                if (lineup()[index] !== ids[index]) throw Error('成员不可用。');
+            let index = current.length;
+            for (const uid of ids.slice(index)) {
+                const cell = await find(uid);
+                if (restoring && friendUID(uid) && !cell) { expired.add(uid); continue; }
+                tap(cell);
+                if (lineup()[index] !== uid) throw Error('成员不可用。');
+                index++;
             }
         }
         pendingPickers.add(picker);
         try {
+            changeFilters(false);
             // Temporarily show the entire PC so a rollback can also find non-shiny members.
             shiny?.click();
             // The game virtualizes the PC. Search by Pokédex number and verify each individual UID.
@@ -6721,17 +6773,22 @@
             const lost = away && desired.length + away - picker.querySelectorAll('#evt-team .slot[data-slot]').length;
             if (lost > 0 && !window.confirm('换队会占用 ' + lost + ' 个灰色位置，对应的宝可梦将无法自动归队。即使点“还原”也无法恢复这些占位。继续换队吗？'))
                 throw Error('已取消换队，保留原阵容和灰色占位。');
-            try { await setTeam(desired); }
+            try {
+                await setTeam(desired);
+                return original.filter(uid => !expired.has(uid));
+            }
             catch (error) {
                 if (interrupted || !isCurrent()) throw error;
-                try { await setTeam(original); }
+                try { await setTeam(original.filter(uid => !expired.has(uid)), true); }
                 catch { throw Error('换队未完成，请核对当前队员。'); }
+                if (expired.size) throw Error('好友借用已失效，已恢复其余可用队员。');
                 throw Error(lost > 0 ? '已恢复可用队员，请检查灰色占位。' : '换队失败，已恢复原阵容。');
             }
         } finally {
             pendingPickers.delete(picker);
             if (!interrupted && isCurrent()) {
                 tab(initialTab);
+                changeFilters(true);
                 if (shiny && !picker.querySelector('#evt-shiny.on')) picker.querySelector('#evt-shiny')?.click();
                 filter(query);
                 grid.scrollTop = scroll;
@@ -6745,6 +6802,21 @@
     // Per-tab only. Never reuse a lineup for a different trainer, build, mode, team or guest pool.
     const eliteResults = new Map();
     const eliteResultAge = 5 * 60000;
+    function eliteProgress(records) {
+        // The game creates mc/cx on the first unsuccessful ball, and rewrites
+        // tries and battle history during auto-repeat. Neither changes the fight.
+        const stage = record => record?.caught ? 2 : record?.won ? 1 : 0;
+        const result = [];
+        for (const [id, row] of Object.entries(records || {})) {
+            const rank = (row?.r || row)?.t || 0;
+            const captured = !!row?.mc?.caught || row?.got?.[1] === 'capture';
+            const shiny = stage(row?.cx);
+            const forms = Object.entries(row?.cxf || {}).flatMap(([form, record]) =>
+                stage(record) ? [[form, stage(record)]] : []);
+            if (rank || captured || shiny || forms.length) result.push([id, rank, captured, shiny, forms]);
+        }
+        return result;
+    }
     function eliteInputs(save, now, loanKey) {
         const roster = save.fmt === 2 ? save.mz?.m : save.mons;
         const under = save.under;
@@ -6755,7 +6827,7 @@
             return Array.isArray(row) ? row[3] : row?.shiny;
         });
         return JSON.stringify([gameBuild().build, Math.floor(now / 3600000), currentMegaRaid(now), loanKey,
-            trainerKey(save), save.autoSwitch, save.team, save.elite, shiny, save.adv?.badges, save.adv?.unlocked,
+            trainerKey(save), save.autoSwitch, save.team, eliteProgress(save.elite), shiny, save.adv?.badges, save.adv?.unlocked,
             save.link, save.travel, save.pension?.mons, save.items?.auroraticket, save.gear, save.buddy?.uid,
             under?.day, under?.used, under?.slots?.map(slot => slot?.mons || slot?.team), save.mz?.r,
             roster?.flatMap(row => {
@@ -7122,7 +7194,13 @@
         select.style.cssText = 'max-width:100%;width:100%';
         output.style.cssText = 'font-size:13px;line-height:1.4;overflow-wrap:anywhere;margin:4px 0;max-height:6em;overflow:auto';
         loanBox.style.cssText = 'font-size:13px;line-height:1.45;overflow-wrap:anywhere';
-        body.append(output, variants, force, result, loanBox);
+        // Put the result of the actual lineup change next to the action.
+        // A simulated win rate alone never means that the roster was saved.
+        if (inline?.megaRaid) {
+            output.style.cssText += ';flex:1 0 100%;max-height:3.2em;color:#e8fff6;font-weight:600;margin:0';
+            buttons.append(output);
+        } else body.append(output);
+        body.append(variants, force, result, loanBox);
         if (inline) {
             view.style.cssText = 'display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:flex-start;gap:0;flex:none;max-height:min(41vh,330px);max-height:min(41dvh,330px);overflow:auto;overscroll-behavior:contain;padding:5px 8px;min-width:0;background:#132427;color:#e6f5f1;font:13px/1.4 system-ui,sans-serif';
             body.style.cssText = 'min-height:0;flex:none';
@@ -7217,7 +7295,10 @@
                     const changed = !sameTeam(before, data.planned ?? []);
                     const weaker = before.length >= data.best.uids.length && data.previous &&
                         data.best.wins * data.previous.trials < data.previous.wins * data.best.trials;
-                    if (changed || weaker) {
+                    // In the raid picker the user explicitly chose to apply
+                    // this lineup. A lower validation rate is reported, not a
+                    // reason to ignore that tap. A manual edit still wins.
+                    if (changed || (weaker && !(inline && data.megaRaid))) {
                         const why = changed ? '当前阵容与模拟时不同' : '推荐队复测胜率低于原队';
                         output.textContent = why + '，已保留原队。';
                         force.textContent = data.best.form ? '仍用换位队' : '仍用推荐队';
@@ -7230,9 +7311,9 @@
                 }
                 resetForce();
                 output.textContent = '正在按推荐顺序上阵…';
-                await applyEliteTeam(current.picker, data);
+                const restorable = await applyEliteTeam(current.picker, data);
                 if (openElitePicker !== current || !current.picker.matches('#evt-pick.open')) return;
-                current.remember(before, preview.data.best.uids, preview.data.numbers);
+                current.remember(restorable, preview.data.best.uids, preview.data.numbers);
                 const key = data.daily ? 'raid:' + current.region : 'zone:' + current.id;
                 const saved = JSON.parse(localStorage.getItem(SAVE_KEY))?.eventTeams?.[key];
                 if (!data.daily && (!Array.isArray(saved) || !sameTeam(saved, data.best.uids))) {
@@ -7240,7 +7321,11 @@
                 } else {
                     const count = data.best.uids.length;
                     const missing = !data.daily && count < 6 ? ' · 可同时上阵的 100 级闪光不足 6 只' : '';
-                    output.textContent = '已按推荐顺序上阵 ' + count + ' 只' + missing + ' · ' + summary(data);
+                    const same = sameTeam(before, data.best.uids);
+                    const lower = !same && data.previous && data.best.wins * data.previous.trials < data.previous.wins * data.best.trials;
+                    const notice = restorable.length !== before.length ? ' · 失效借用无法还原' :
+                        same ? '（原队已一致）' : lower ? ' · 复测胜率较低，可还原原队' : '';
+                    output.textContent = '已按推荐顺序上阵 ' + count + ' 只' + notice + missing + ' · ' + summary(data);
                 }
                 if (!inline) current.status(output.textContent);
                 scrollView.scrollTop = output.scrollTop = 0;
@@ -7253,6 +7338,7 @@
         force.addEventListener('click', () => applySelection(true));
         async function applySelection(manually) {
             if (active || checking || (inline && pendingPickers.has(inline.picker))) return;
+            const requested = inline && lineup(inline.picker);
             const checkedLoans = recommendation && !recommendation.data.ownOnly;
             if (checkedLoans) {
                 checking = true;
@@ -7263,14 +7349,22 @@
                 finally { checking = false; lock(false); run.disabled = false; }
             }
             if (active || !view.isConnected || (inline && openElitePicker !== inline)) return;
-            if (!fresh(recommendation)) {
+            if (inline && !sameTeam(requested, lineup(inline.picker))) {
+                output.textContent = '核对好友时队伍已变化，已保留当前阵容。';
+                return;
+            }
+            // A preview may belong to an earlier visit to this boss. If the
+            // picker has since changed, compare against what the user sees.
+            if (!fresh(recommendation) || (!manually && inline?.megaRaid &&
+                    !sameTeam(requested, recommendation.data.planned || []) &&
+                    !sameTeam(requested, recommendation.data.best.uids))) {
                 resetForce();
                 const target = targetNow();
                 if (target) start(target, {autoEquip: true, refreshLoans: !checkedLoans});
                 else output.textContent = '推荐已过期，请重新模拟。';
                 return;
             }
-            useRecommendation(manually);
+            await useRecommendation(manually);
         }
         function useRecommendation(manually = false) {
             if (inline || compatible(recommendation, openElitePicker)) return equip(recommendation, manually);
@@ -7424,7 +7518,11 @@
                                 eliteResults.set(cacheKey, recommendation);
                                 if (eliteResults.size > 3) eliteResults.delete(eliteResults.keys().next().value);
                             }
-                            if (autoEquip) useRecommendation();
+                            if (autoEquip) {
+                                finish();
+                                void Promise.resolve().then(() => useRecommendation()).catch(error => { output.textContent = error.message; });
+                                return;
+                            }
                         }
                     } catch (error) { output.textContent = error.message; }
                     finish();
