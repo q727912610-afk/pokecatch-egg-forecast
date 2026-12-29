@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.111
+// @version      1.3.112
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.112', '地下通道初筛加入速度优势，按主题和试跑层数比较对野怪、守卫的先手机会。保留原攻防候选和游戏推荐队，额外入围的队伍按相同条件实战模拟。支持本波、指定坑和低负载重试。'],
         ['1.3.111', '加强闪光切章保护、队列续跑与操作中延迟刷新。修复特殊获取直接入队、重复路闪、地下通道借用额度和预留分队，减少好友变化引发的重复模拟。补上地下通道派遣中和待领取队员的口味及今日参与标记。新增地下通道超时重试、老虎机双倍率推荐和执行。优化世界交换过期筛选、闪光图鉴、收藏形态名和更新提醒。'],
         ['1.3.110', '进入游戏及每隔 30 分钟检查插件版本。发现新版时悬浮按钮显示红点，展开后可点「立即更新」。点版本号可手动检查。适配 a1d85fb417 的精英与传说超级团体战配队、地下通道进度、图鉴、路闪、游戏城、世界交换和挂机经验统计，修正异色首领的属性加成。'],
         ['1.3.109', '适配游戏构建 a1d85fb417 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测。'],
@@ -3712,13 +3713,58 @@
 
         const average = values => values.reduce((sum, value) => sum + value, 0) / values.length;
 
+        // A lead matters only when it crosses an opponent's speed. Sample the last
+        // two checkpoints and the next one near the depths actually reached here.
+        function initiativeProfile(a, theme, guards, available, depth) {
+            const game = a.Game, rules = a.CONFIG.UNDERGROUND, ranks = rules.FOE_RANKS;
+            const gap = rules.GUARD_EVERY;
+            if (!gap || !ranks?.EVERY || !game.statsOf || !guards.length) return;
+            const pivot = Math.max(1, Math.ceil((depth + 1) / gap));
+            const floors = [pivot - 2, pivot - 1, pivot].map(i => i * gap).filter(f => f > 0 && f <= rules.FLOORS);
+            if (!floors.length) return;
+            // Use the unlocked regional pool, including the native fallback to guards.
+            const limit = Math.max(151, ...a.STORY.REGIONS.filter(row =>
+                row.dex && !row.follows && game.regionDone(row.key)).map(row => row.dex[1]));
+            const wild = Object.values(game.DEX).filter(mon => mon?.id >= 1 && mon.id <= limit &&
+                !mon.legendary && !mon.mythical && !mon.baby && !mon.unique && mon.types.some(t => theme.types.includes(t)) &&
+                !a.EVOLUTIONS[mon.id]?.some(evo => evo.to <= limit && game.DEX[evo.to])).map(mon => mon.id);
+            const pool = wild.length ? wild : guards;
+            const gate = guards.map(() => []), field = [];
+            for (const floor of floors) {
+                const level = Math.min(100, Math.round(rules.LV0 + (floor - 1) * rules.STEP));
+                const tier = Math.min(rules.RANK_MAX, Math.max(0, (floor - ranks.FROM) / ranks.EVERY));
+                const high = floor < ranks.FROM ? 0 : Math.min(rules.RANK_MAX, Math.floor(tier) + 1);
+                const mult = 1 + Math.max(0, floor - ranks.FROM - ranks.EVERY * rules.RANK_MAX) * (ranks.AFTER || 0);
+                const speed = (id, rank, statMult) => game.statsOf({id, level, rank, statMult, foe:true}, true).spe;
+                guards.forEach((id, i) => gate[i].push(speed(id, high, mult * rules.GUARD_MULT)));
+                const chance = tier % 1;
+                for (const id of pool) {
+                    field.push([speed(id, Math.floor(tier), mult), 1 - chance]);
+                    if (chance) field.push([speed(id, high, mult), chance]);
+                }
+            }
+            // As in Underground.simulate, borrowed shinies use our regional bonus
+            // in the temporary party. No status carries into a fresh expedition.
+            const read = () => available.map(mon => game.statsOf(mon, true).spe);
+            const speeds = game.sandbox ? game.sandbox({...game.freshState(), mons:available}, read) : read();
+            const leads = new Map();
+            return speeds.map(ours => {
+                if (!leads.has(ours)) {
+                    const first = theirs => ours > theirs ? 1 : ours === theirs ? .5 : 0;
+                    const common = field.reduce((n, [speed, p]) => n + p * first(speed), 0) / (pool.length * floors.length);
+                    leads.set(ours, gate.map(group => (common + average(group.map(first))) / 2));
+                }
+                return leads.get(ours);
+            });
+        }
+
         function candidateTeams(game, adventure, available, guards, saved, fixed = [], anchor = null) {
             if (available.length < 3 || available.filter(mon => !mon.lent).length < 2) return {teams: []};
-            const options = available.map(mon => {
+            const options = available.map((mon, index) => {
                 const scores = guards.map(id => adventure.counterParts(mon, {id, level: 100, boss: false}).value);
                 const raw = average(scores);
                 strength.set(mon.uid, Math.max(raw, strength.get(mon.uid) || 0));
-                return {mon, scores, raw};
+                return {mon, scores, raw, index};
             });
             // Match the game's Underground Optimise order before normalizing guard scores.
             const seen = new Set();
@@ -3738,48 +3784,52 @@
             }
             const scales = guards.map((_, index) => Math.max(1, ...options.map(item => item.scores[index])));
             for (const item of options) item.scores = item.scores.map((score, index) => score / scales[index]);
-            options.sort((left, right) => average(right.scores) - average(left.scores));
-            const shortlist = new Set();
-            const groups = new Set();
-            for (const option of options) {
-                // Mega forms share a team slot, but have different battle stats and typings.
-                const group = game.isMegaMon(option.mon) ? option.mon.id : game.beingOf(option.mon);
-                if (!groups.has(group)) {
-                    groups.add(group);
-                    shortlist.add(option);
+            function rankTrios(pool) {
+                pool.sort((left, right) => average(right.scores) - average(left.scores));
+                const shortlist = new Set();
+                const groups = new Set();
+                for (const option of pool) {
+                    // Mega forms share a team slot, but have different battle stats and typings.
+                    const group = game.isMegaMon(option.mon) ? option.mon.id : game.beingOf(option.mon);
+                    if (!groups.has(group)) {
+                        groups.add(group);
+                        shortlist.add(option);
+                    }
+                    if (shortlist.size === 12) break;
                 }
-                if (shortlist.size === 12) break;
-            }
-            for (let index = 0; index < guards.length && shortlist.size < 18; index++) {
-                const best = options.reduce((left, right) => right.scores[index] > left.scores[index] ? right : left);
-                shortlist.add(best);
-            }
-            // Also keep enough non-Mega partners even when Mega forms dominate the ranking.
-            for (const option of options.filter(item => !game.isMegaMon(item.mon)).slice(0, 6)) shortlist.add(option);
-            const loans = options.filter(item => item.mon.lent);
-            if (loans.length) {
-                for (const item of options.filter(row => !row.mon.lent).slice(0, 8)) shortlist.add(item);
-                for (const item of loans.slice(0, 4)) shortlist.add(item);
-                shortlist.add(loans.sort((x, y) => y.mon.friendBonus - x.mon.friendBonus)[0]);
-            }
-            for (const item of options) if (fixed.includes(item.mon) || anchor?.includes(item.mon)) shortlist.add(item);
-            const selected = [...shortlist];
-            const compatible = (a, b) => !(a.lent && b.lent) && !game.teamApart(a, b) && game.beingOf(a) !== game.beingOf(b);
-            const triples = [];
-            for (let first = 0; first < selected.length - 2; first++) {
-                for (let second = first + 1; second < selected.length - 1; second++) {
-                    if (!compatible(selected[first].mon, selected[second].mon)) continue;
-                    for (let third = second + 1; third < selected.length; third++) {
-                        const team = [selected[first], selected[second], selected[third]];
-                        if (fixed.length && !fixed.every(mon => team.some(item => mon === item.mon))) continue;
-                        if (!compatible(team[0].mon, team[2].mon) || !compatible(team[1].mon, team[2].mon)) continue;
-                        const coverage = average(guards.map((_, index) => Math.max(...team.map(item => item.scores[index]))));
-                        const strength = average(team.map(item => average(item.scores)));
-                        triples.push({team: team.map(item => item.mon), score: coverage + strength});
+                for (let index = 0; index < guards.length && shortlist.size < 18; index++) {
+                    const best = pool.reduce((left, right) => right.scores[index] > left.scores[index] ? right : left);
+                    shortlist.add(best);
+                }
+                // Also keep enough non-Mega partners even when Mega forms dominate the ranking.
+                for (const option of pool.filter(item => !game.isMegaMon(item.mon)).slice(0, 6)) shortlist.add(option);
+                const loans = pool.filter(item => item.mon.lent);
+                if (loans.length) {
+                    for (const item of pool.filter(row => !row.mon.lent).slice(0, 8)) shortlist.add(item);
+                    for (const item of loans.slice(0, 4)) shortlist.add(item);
+                    shortlist.add(loans.sort((x, y) => y.mon.friendBonus - x.mon.friendBonus)[0]);
+                }
+                for (const item of pool) if (fixed.includes(item.mon) || anchor?.includes(item.mon)) shortlist.add(item);
+                const selected = [...shortlist];
+                const compatible = (a, b) => !(a.lent && b.lent) && !game.teamApart(a, b) && game.beingOf(a) !== game.beingOf(b);
+                const triples = [];
+                for (let first = 0; first < selected.length - 2; first++) {
+                    for (let second = first + 1; second < selected.length - 1; second++) {
+                        if (!compatible(selected[first].mon, selected[second].mon)) continue;
+                        for (let third = second + 1; third < selected.length; third++) {
+                            const team = [selected[first], selected[second], selected[third]];
+                            if (fixed.length && !fixed.every(mon => team.some(item => mon === item.mon))) continue;
+                            if (!compatible(team[0].mon, team[2].mon) || !compatible(team[1].mon, team[2].mon)) continue;
+                            const coverage = average(guards.map((_, index) => Math.max(...team.map(item => item.scores[index]))));
+                            const strength = average(team.map(item => average(item.scores)));
+                            triples.push({team: team.map(item => item.mon), score: coverage + strength});
+                        }
                     }
                 }
+                triples.sort((left, right) => right.score - left.score);
+                return {triples, loans, compatible};
             }
-            triples.sort((left, right) => right.score - left.score);
+            const {triples, loans, compatible} = rankTrios([...options]);
             const teams = [];
             const ids = new Set();
             function add(team) {
@@ -3823,7 +3873,21 @@
                 compatible(manual[0], manual[1]) && compatible(manual[0], manual[2]) && compatible(manual[1], manual[2])) {
                 add(manual);
             }
-            return {teams, nativeTeam};
+            // Run a second nomination over the *whole* roster, before species
+            // deduplication. This lets a faster copy beat one with better raw
+            // damage. Treat the opening hit as at most one extra attack here;
+            // never add this heuristic to simulated damage, loot or final rank.
+            function speedPick(a, theme, depth, seen) {
+                if (fixed.length === 3 || available.length <= 3) return;
+                const lead = initiativeProfile(a, theme, guards, available, depth);
+                if (!lead || lead.every(row => row === lead[0])) return;
+                const boosted = options.map(item => ({...item,
+                    scores:item.scores.map((score, i) => score * (1 + lead[item.index][i]))}));
+                const winner = rankTrios(boosted).triples[0]?.team;
+                if (!winner || seen.some(team => team.every(mon => winner.includes(mon)))) return;
+                return winner;
+            }
+            return {teams, nativeTeam, speedPick};
         }
 
         // Average over the loot table for each cleared floor. A handful of sampled rare
@@ -4255,13 +4319,26 @@
                     }
                     return [...top];
                 }
-                async function validate(finalists, evaluate) {
+                async function validate(finalists, evaluate, extra) {
                     const trip = finalists.sort(byTrip)[0];
                     const hour = finalists.sort(byHour)[0];
                     const first = await evaluate(trip);
-                    if (trip === hour) return first;
-                    const second = await evaluate(hour);
-                    return byYield(second, first) < 0 ? second : first;
+                    const second = trip === hour ? first : await evaluate(hour);
+                    const base = byYield(second, first) < 0 ? second : first;
+                    if (!extra) return base;
+                    const challenger = await evaluate(extra);
+                    return byYield(challenger, base) < 0 ? challenger : base;
+                }
+                async function speedTrial(speedPick, theme, rows, screen, retest, progress) {
+                    const reference = rows.reduce((best, row) => byYield(row, best) < 0 ? row : best);
+                    const team = speedPick(a, theme, reference.median, rows.map(row => row.team));
+                    if (!team) return;
+                    const runs = [];
+                    for (const [i, from] of starts.entries()) {
+                        progress?.(0, 0, '先手初筛', i + 1, starts.length);
+                        runs.push(await screen(team, from));
+                    }
+                    return retest(runs.sort(byYield)[0], []);
                 }
                 const searches = new Map();
                 const results = [];
@@ -4275,7 +4352,7 @@
                         type: 'progress', index, total: ready.length, theme: theme.key, tested, totalTeams, phase, step, totalSteps, screenTrials,
                     });
                     progress(0, 0);
-                    const {teams, nativeTeam} = candidateTeams(game, adventure, rosterFor(bay), ug.guardsOf(theme.key), game.S.eventTeams?.['under:' + bay], need(bay), backup.get(bay));
+                    const {teams, nativeTeam, speedPick} = candidateTeams(game, adventure, rosterFor(bay), ug.guardsOf(theme.key), game.S.eventTeams?.['under:' + bay], need(bay), backup.get(bay));
                     if (!teams.length) {
                         results.push({bay, theme: theme.key});
                         continue;
@@ -4337,6 +4414,7 @@
                             candidates.push(await screen(team, from));
                         }
                     }
+                    const extra = await speedTrial(speedPick, theme, candidates, screen, retest, progress);
                     searches.set(bay, {theme, screen, retest, evaluate, measured: candidates, tested});
                     const finalists = [];
                     const selected = shortlist(candidates, nativeTeam, 6);
@@ -4346,7 +4424,7 @@
                         finalists.push(await retest(candidate, []));
                     }
                     progress(teams.length, teams.length, '验证', 1, 1);
-                    const estimate = await validate(finalists, evaluate);
+                    const estimate = await validate(finalists, evaluate, extra);
                     results.push({...estimate, bay, theme: theme.key, team: describeTeam(estimate.team)});
                 }
                 results.sort((left, right) => left.team && right.team ? byYield(left, right) : Boolean(right.team) - Boolean(left.team));
@@ -4399,7 +4477,7 @@
                         const {theme, screen, retest, evaluate, measured} = searches.get(original.bay);
                         const remaining = rosterFor(original.bay).filter(mon => free(mon, reserved));
                         if (remaining.length < 3) continue;
-                        const {teams, nativeTeam} = candidateTeams(game, adventure, remaining, ug.guardsOf(theme.key),
+                        const {teams, nativeTeam, speedPick} = candidateTeams(game, adventure, remaining, ug.guardsOf(theme.key),
                             game.S.eventTeams?.['under:' + original.bay], fixed, backup.get(original.bay));
                         if (!teams.length) continue;
                         // Preserve already screened alternatives, even outside the new shortlist.
@@ -4411,9 +4489,10 @@
                             if (seen.has(JSON.stringify(team.map(mon => mon.uid)))) continue;
                             for (const from of starts) options.push(await screen(team, from));
                         }
+                        const extra = await speedTrial(speedPick, theme, options, screen, retest);
                         const finalists = [];
                         for (const row of shortlist(options, baseline || nativeTeam, 4)) finalists.push(await retest(row));
-                        const estimate = await validate(finalists, evaluate);
+                        const estimate = await validate(finalists, evaluate, extra);
                         pick = {...estimate, bay: original.bay, theme: original.theme, team: describeTeam(estimate.team)};
                     }
                     if (fixed.length) {
@@ -5273,6 +5352,7 @@
             Mega: {open: () => !!story.REGIONS.find(row => row.key === 'kalos' && !row.wip)},
             Game: {
                 S: save, DEX: dex, regionOfDex, regionDone, rankOf: ranks, load() {},
+                statsOf: mon => stats(mon.lent ? {...mon, underTeam:true} : mon),
                 getMon: uid => own.get(uid) || runtime.FriendLend?.mon(uid),
                 isLegend: id => !!(dex[id]?.legendary || dex[id]?.mythical),
                 isMegaMon: mon => forms.isMega(mon.id),
