@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.109
+// @version      1.3.110
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      raw.githubusercontent.com
 // @noframes
 // @downloadURL  https://raw.githubusercontent.com/q727912610-afk/pokecatch-egg-forecast/refs/heads/main/pokecatch-egg-forecast.user.js
 // @updateURL    https://raw.githubusercontent.com/q727912610-afk/pokecatch-egg-forecast/refs/heads/main/pokecatch-egg-forecast.user.js
@@ -16,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.110', '进入游戏及每隔 30 分钟检查插件版本。发现新版时悬浮按钮显示红点，展开后可点「立即更新」。点版本号可手动检查。适配 a1d85fb417 的精英与传说超级团体战配队、地下通道进度、图鉴、路闪、游戏城、世界交换和挂机经验统计，修正异色首领的属性加成。'],
         ['1.3.109', '适配游戏构建 a1d85fb417 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测。'],
         ['1.3.108', '适配游戏构建 a8d6877e98 的路闪、固定神兽、游戏城、图鉴补全、世界交换、地下通道队伍进度、闪光图鉴和挂机经验统计。修复传说超级团体战及精英配队在部分版本无法读取基础数据的问题，校正天气和临时现象对图鉴路线的影响。'],
         ['1.3.107', '恢复游戏构建 a8d6877e98 的传说超级团体战、精英挑战和异色团体战配队入口，修正本机首领数据读取。点队伍头像后可模拟胜率或一键上阵，不会自动开战。'],
@@ -572,7 +575,7 @@
             const title = document.querySelector('.title-fx .ti-menu > button.ti-go');
             const recap = dialog?.querySelector(':scope.oc-modal > .modal-actions.solo > button.gold:only-child');
             const label = title?.textContent.trim();
-            const translation = window.I18N?.[document.documentElement.lang]?.Continuer;
+            const translation = gamePage().I18N?.[document.documentElement.lang]?.Continuer;
             const canContinue = label && [translation, 'Continuer', 'Continue', '继续', '繼續'].includes(label);
             const resume = dialog ? recap || (wild?.restoring ? shinyCaptureCard()?.next : null) : canContinue ? title : null;
             if (isVisible(resume) && !clicked.has(resume)) {
@@ -2941,7 +2944,7 @@
                     case 'money': label = '金币'; amount = n; break;
                     case 'shards': label = '碎片'; amount = n; break;
                     case 'item':
-                        label = UNDERGROUND_ITEM_NAMES.get(id) ?? globalThis.I18N_DATA?.['zh-Hans']?.items?.[id] ?? ('未收录道具 · ' + id);
+                        label = UNDERGROUND_ITEM_NAMES.get(id) ?? gamePage().I18N_DATA?.['zh-Hans']?.items?.[id] ?? ('未收录道具 · ' + id);
                         break;
                     case 'geode':
                         label = t === 4 ? (SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEODE_NAME : OPAL_TIER + '晶洞')
@@ -3120,7 +3123,7 @@
         ['a8d6877e98', {hash: 'a8d6877e98abb0276c9a0520c0fdcd29f847709432fad74938eeda8596b06623',
             scope: 'As', timer: 'hs', interval: 'br', names: '/bundle/lang-zh-Hans.7a36835a1c.js', tradeLayout: 28}],
         ['a1d85fb417', {hash: 'a1d85fb417e219a91033558c1585adf8fa86c87c79a43aa329e50549142d033f',
-            scope: 'Rs', timer: 'us', interval: 'fr', names: '/bundle/lang-zh-Hans.e79afa5bf7.js'}],
+            scope: 'Rs', timer: 'us', interval: 'fr', names: '/bundle/lang-zh-Hans.e79afa5bf7.js', tradeLayout: 29}],
         ['34dfb8a4eb', {hash: '34dfb8a4eba87dd27d7867a9cc76f1f2ac8f91eb69828ced0bff134444d98919',
             timer: 'ds', interval: 'tr', names: '/bundle/lang-zh-Hans.d66374e368.js'}],
         ['3e8639af06', {hash: '3e8639af06550ec5b03af6c80d4e9af0a927f6b4a508e0dd8b318085b6e6d713',
@@ -3306,10 +3309,10 @@
     async function undergroundTeamNames(url, signal) {
         const shortNames = words => Object.fromEntries(Object.entries(words)
             .filter(([key, value]) => key.length < 32 && typeof value === 'string' && value.length < 18));
-        const loaded = window.I18N_DATA?.['zh-Hans']?.pokemon;
+        const loaded = gamePage().I18N_DATA?.['zh-Hans']?.pokemon;
         if (loaded?.[1]?.[0] === '妙蛙种子') {
             const names = Object.fromEntries(Object.entries(loaded).map(([id, info]) => [id, info[0]]));
-            names.forms = shortNames(window.I18N?.['zh-Hans'] || {});
+            names.forms = shortNames(gamePage().I18N?.['zh-Hans'] || {});
             return names;
         }
         try {
@@ -3330,6 +3333,13 @@
         }
     }
 
+    // A userscript manager may put the updater in a separate window wrapper.
+    // The game's translations and its own fetch still live in the page.
+    function gamePage() {
+        if (typeof unsafeWindow !== 'undefined' && unsafeWindow) return unsafeWindow;
+        return typeof window !== 'undefined' ? window : globalThis;
+    }
+
     // Only retain the public lend cards returned to this game's own friends screen.
     // Never issue a request or inspect headers, request bodies, or login credentials.
     let friendCards = null;
@@ -3339,10 +3349,11 @@
     const friendUID = uid => typeof uid === 'string' && uid.startsWith('f:');
     const trainerKey = save => save?.trainer?.id != null ? save.trainer.since + ':' + save.trainer.id : '';
     function observeFriends() {
-        if (typeof window === 'undefined' || !window.fetch) return;
-        const original = window.fetch;
+        const page = gamePage();
+        const original = page.fetch;
+        if (typeof original !== 'function') return;
         let serial = 0, applied = 0;
-        window.fetch = function (...args) {
+        page.fetch = function (...args) {
             const result = original.apply(this, args);
             try {
                 const input = args[0];
@@ -5324,7 +5335,7 @@
         launch(mobile || typeof MessageChannel !== 'function' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0, false);
     }
 
-    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a8d6877e98')]);
+    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a1d85fb417')]);
 
     function currentMegaRaid(now) {
         const {year, month, day} = parisDateParts(now);
@@ -5660,7 +5671,8 @@
             const hpScale = useZoneStats ? zone.hp : hp * shp * elite.BASE.hp * elite.HP[rankTier];
             const damage = (config.ENEMY_DAMAGE.static ?? 1) * (useZoneStats ? zone.power :
                 power * spower * elite.BASE.power * elite.POWER[rankTier]);
-            const boss = fighter({id: foe, level: config.MAX_LEVEL, rank: useZoneStats ? 0 : rankTier, shiny: !!chroma, foe: true},
+            const boss = fighter({id: foe, level: config.MAX_LEVEL, rank: useZoneStats ? 0 : rankTier, shiny: !!chroma, foe: true,
+                sb: chroma && elite.CHROMA?.STAT != null ? elite.CHROMA.STAT * 100 : undefined},
                 hpScale * (1 + config.ENEMY_HP_PER_ALLY * (config.TEAM_SIZE - 1)));
             const allies = team.map(mon => fighter(mon));
             for (const unit of allies) {
@@ -6486,7 +6498,7 @@
         }
     }
 
-    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', 'a8d6877e98')]);
+    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', 'a1d85fb417')]);
 
     let elitePreview, openElitePicker, openTeamShelf;
     // Per-tab only. Never reuse a lineup for a different trainer, build, mode, team or guest pool.
@@ -7070,7 +7082,7 @@
             try {
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
-                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
+                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
                 if (cached?.build !== build) {
                     const {signal} = job.controller;
                     const {bundle, names} = await forecastAssets(build, native, output, signal);
@@ -8717,7 +8729,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -8752,7 +8764,7 @@
 
     const isMegaDexId = id => id >= 70000 && id < 80000 && id !== 72001 && KALOS_NO_EGGS.has(id);
 
-    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98']);
+    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
 
     // Like Game.shinyGot, a recorded form also counts for its base, but not for sibling forms.
     function shinyFamilyDex(dex, build) {
@@ -10470,7 +10482,7 @@
 
     function encounterEngineSource(bundle, build) {
         const engine = undergroundEngineSource(bundle);
-        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) return engine;
+        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) return engine;
         // Include the chapter weather used by Mega raids in both encounter workers.
         const scope = UNDERGROUND_TEAM_BUILDS.get(build).scope;
         const first = bundle.indexOf(scope + '.MegaChapters=function');
@@ -10578,7 +10590,7 @@
             }
             if (!forRoutes) {
                 // After the Kalos League these routes only get blizzards during the Abomasnow raid.
-                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
+                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
                     (step.name === 'Route 216' || step.name === 'Route 217')) {
                     if (megaRaidActive('abomasite', slot, save, now, build)) sky = 'blizzard';
                     else if (sky === 'blizzard') sky = 'snow';
@@ -10778,7 +10790,7 @@
             runtime.STORY = {REGIONS: data.story.REGIONS, CHAPTERS: chapters, TOWN_TRADES: trades};
             runtime.CONFIG = data.config;
             runtime.EVOLUTIONS = data.evolutions;
-            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) {
+            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) {
                 for (const id of [41201, 41202]) {
                     const mon = data.dex[id];
                     mon.name = mon.name + ' (' + mon.form + ')';
@@ -10838,8 +10850,8 @@
                 return snapshot;
             } catch { return null; }
         };
-        const tr = key => window.I18N?.['zh-Hans']?.[key] || key;
-        const itemName = key => window.I18N_DATA?.['zh-Hans']?.items?.[key] ?? UNDERGROUND_ITEM_NAMES.get(key) ?? key;
+        const tr = key => gamePage().I18N?.['zh-Hans']?.[key] || key;
+        const itemName = key => gamePage().I18N_DATA?.['zh-Hans']?.items?.[key] ?? UNDERGROUND_ITEM_NAMES.get(key) ?? key;
         const taskControl = registerAutoTask(automation, 'dex', status, () => {
             const remaining = farm.targets.filter(item => !snapshot?.dex?.[item.id]);
             const current = remaining.find(item => item.id === farm.targetId && item.current);
@@ -10962,7 +10974,7 @@
                 const input = {raw, key: run.region, now: undergroundNow(), names: source.names, specialIds};
                 const fallback = () => {
                     if (pending !== run) return;
-                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
+                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
                     let report;
                     try { report = buildLocalDexReport(source.bundle, input, build); }
                     catch (error) { return complete({error: error.message}); }
@@ -11164,7 +11176,7 @@
         setInterval(tick, 750);
     }
 
-    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', 'a8d6877e98')]);
+    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', 'a1d85fb417')]);
     const WILD_FORECAST_REGIONS = {
         kanto: [0, 1, 151], johto: [14, 152, 251], hoenn: [31, 252, 386],
         sinnoh: [48, 387, 493], unova: [66, 494, 649], kalos: [84, 650, 721],
@@ -11184,9 +11196,9 @@
     const SLOT_PAYOUTS = {seven: 220, bar: 66, pika: 15, magneti: 12, psy: 10, koki: 8, berry: 6};
     const SLOT_NAMES = {seven: '7', bar: 'BAR', pika: '皮卡丘', magneti: '小磁怪', psy: '可达鸭', koki: '大舌贝', berry: '树果'};
     const SLOT_MULTIPLIERS = [1, 5, 10, 50, 100, 250];
-    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', 'a8d6877e98')]);
-    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', 'a8d6877e98')]);
-    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98']);
+    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', 'a1d85fb417')]);
+    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', 'a1d85fb417')]);
+    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
     const PUSHER_GEM_TYPES = [
         'normal', 'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
         'flying', 'psychic', 'bug', 'rock', 'ghost', 'dragon', 'dark', 'steel', 'fairy',
@@ -11593,7 +11605,7 @@
         if (once && !save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
         if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
         if (!save.team?.length) throw Error('请先配置冒险队伍。');
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
         const {chapters, zonePool} = localDexMap(bundle, save, now, undefined, build);
         const routes = chapters[chapter].steps.filter(step => step.kind === 'route' && step.wild);
         const index = routes.findIndex(step => step.name === area);
@@ -12171,7 +12183,7 @@
                 const {build, problem} = gameBuild();
                 const before = pcSnapshot();
                 const owner = trainerKey(before);
-                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
+                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
                 task.build = build;
                 if (!before?.adv) throw Error('没有冒险存档。');
                 task.seed = encounterSeed(before);
@@ -12494,7 +12506,7 @@
     async function localRouteWildForecast(bundle, build, {raw, now, region, k}, signal, cache = {}) {
         if (signal?.aborted) throw signal.reason || new DOMException('已取消', 'AbortError');
         if (!Number.isSafeInteger(k) || k < 0) return [];
-        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
+        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
         if (!cache.routeData) {
             const save = JSON.parse(raw);
             if (!Number.isInteger(save.adv?.unlocked)) return [];
@@ -12669,7 +12681,7 @@
     }
 
     function routeWildLabels(rows, names) {
-        const translate = key => window.I18N?.['zh-Hans']?.[key] || names.forms?.[key] || key;
+        const translate = key => gamePage().I18N?.['zh-Hans']?.[key] || names.forms?.[key] || key;
         const places = new Map();
         for (const row of rows) {
             const key = row.chapter + '/' + row.area;
@@ -12997,10 +13009,10 @@
     }
 
     // Only load the market and settlement code from a verified public bundle, in the worker.
-    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a8d6877e98')]);
+    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a1d85fb417')]);
 
     // Check the same offers and settlements with Worker disabled whenever the layout changes.
-    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98']);
+    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
 
     // This path uses only data tables from the verified release and the
     // player's snapshot. All mutations are private to this one forecast.
@@ -13903,10 +13915,10 @@
             16: {roll: 'Oe', outs: 'Z', region: 'ue', any: 'Qt', owned: 'ta'},
             17: {roll: 'Pe', outs: 'Z', region: 'de', any: 'ta', owned: 'aa'},
         }[native.tradeLayout];
-        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28].includes(native.tradeLayout);
+        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].includes(native.tradeLayout);
         const board = tradeSymbols || mystery ? `{
             let at = data.now;
-            const ${native.tradeLayout === 28 ? '_n' : [25, 26, 27].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
+            const ${native.tradeLayout === 29 ? 'Fn' : native.tradeLayout === 28 ? '_n' : [25, 26, 27].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
             class Date extends globalThis.Date {
                 constructor(...args) { super(...(args.length ? args : [at])); }
                 static now() { return at; }
@@ -13920,7 +13932,19 @@
         }` : boardSource;
         const post = source.indexOf('.WORLD_TRADE?.ON&&' + (['Rs', 'Es', 'Os', 'As'].includes(scope) ? 't' : scope) + '.WorldTrade');
         if (post < 0) throw Error('找不到交换结算规则。');
-        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 28 ? [
+        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 29 ? [
+            'Fn', 'Ze', 'settleWorld',
+            section('ge=()=>t.Clock?.steady?.()', ',U=()=>!!Mt.WORLD_TRADE', post) + ',' +
+                section('xt=p=>{let fe=2166136261;', 'const nt=()=>Array.isArray(A.S.worldOuts)', post),
+            [
+                section('const wn=(p,fe=ge())=>{ne(p,fe)', 'async function Dn(', post),
+                'const A=t.Game,wa=0,' + section('C=p=>A.regionOfDex(p)', ',Xt=p=>!!t.CONFIG.SOLO', post) + ';',
+                'const ' + section('ce=()=>A.pension().mons.map(p=>p.mon)', ',ke=p=>ce().includes(p)', post) + ';',
+                section('function Ca(p){const fe=new Set([...A.S.mons', 'const Va=()=>`pokecatch-trades-sp-', post),
+                section('const Ua=new Map;function ms(p)', 'function Ys(p,fe)', post),
+                'function settleWorld(p,fe){' + section('wn(p,fe),p.want===wa&&p.anyId', 'const De=p.want===wa?p.anyId:p.want', post) + '}',
+            ].join('\n'),
+        ] : native.tradeLayout === 28 ? [
             '_n', 'Ze', 'settleWorld',
             section('he=()=>t.Clock?.steady?.()', ',j=()=>!!Mt.WORLD_TRADE', post) + ',' +
                 section('vt=p=>{let pe=2166136261;', 'const at=()=>Array.isArray(A.S.worldOuts)', post),
@@ -14662,7 +14686,7 @@
                 if (owner !== trainerKey(pcSnapshot())) throw Error('存档已切换，请重新读取。');
                 status.textContent = '正在本机计算世界交换…';
                 const input = {raw: localStorage.getItem(SAVE_KEY), names: {...loaded.names},
-                    translations: window.I18N?.['zh-Hans'], now: Date.now(), minutes: Number(range.value)};
+                    translations: gamePage().I18N?.['zh-Hans'], now: Date.now(), minutes: Number(range.value)};
                 const portable = LOCAL_WORLD_TRADE_BUILDS.has(build);
                 let retry = forecastWorkerBlocked || typeof Worker !== 'function' || loaded.useLocal;
                 let result;
@@ -15414,7 +15438,7 @@
         for (const node of [panel,view]) observer.observe(node, {attributes:true, attributeFilter:['hidden']});
     }
     function pcItem(key) {
-        return window.I18N_DATA?.['zh-Hans']?.items?.[key] || UNDERGROUND_ITEM_NAMES.get(key) ||
+        return gamePage().I18N_DATA?.['zh-Hans']?.items?.[key] || UNDERGROUND_ITEM_NAMES.get(key) ||
             ({coin:'游戏币','poke-ball':'精灵球','great-ball':'超级球','ultra-ball':'高级球',
                 'master-ball':'大师球','rare-candy':'神奇糖果','thunder-stone':'雷之石','water-stone':'水之石',
                 'fire-stone':'火之石','leaf-stone':'叶之石','moon-stone':'月之石','sun-stone':'日之石',
@@ -15425,7 +15449,7 @@
             id>=10000 ? Math.floor(id/100) : id;
     }
     function pcName(id) {
-        const names = window.I18N_DATA?.['zh-Hans']?.pokemon;
+        const names = gamePage().I18N_DATA?.['zh-Hans']?.pokemon;
         const root = pcDexNumber(id);
         return names?.[id]?.[0] || (names?.[root]?.[0] ? (isMegaDexId(id) ? '超级' : '') + names[root][0] +
             (root === id ? '' : ' #' + id) : '#' + id);
@@ -15473,7 +15497,7 @@
             if (rank !== old[2] || level < old[0]) {state.skipped++; continue;}
             let delta = xp - old[1];
             if (level !== old[0]) {
-                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
+                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
                     state.skipped++;
                     continue;
                 }
@@ -15813,7 +15837,7 @@
         pcWhenVisible(view,()=>{
             status.textContent='';
             render();
-            if (translated || window.I18N_DATA?.['zh-Hans']?.pokemon?.[1]) return;
+            if (translated || gamePage().I18N_DATA?.['zh-Hans']?.pokemon?.[1]) return;
             const url = DEX_BUILDS.get(gameBuild().build)?.names;
             if (url) undergroundTeamNames(url).then(names=>{
                 if (names[1]) {translated = names;if (!view.hidden && !busy) render();}
@@ -15823,7 +15847,7 @@
     }
 
     function pcShinyReport(bundle, names, save, now, build) {
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
         if (!Number.isInteger(save.adv?.unlocked) || !save.dex) throw Error('请先进入冒险并保存。');
         const data = undergroundPortableData(bundle, save, now);
         const {forms, dex, evolutions, story} = data;
@@ -15840,7 +15864,7 @@
         const roster = all.filter(m=>m.shiny && !m.lent);
         const got = shinyFamilyDex(save.dex,build);
         const runtime = {FORMS:forms, Game:{DEX:dex}};
-        const translate = value => window.I18N?.['zh-Hans']?.[value] || names.forms?.[value] || value;
+        const translate = value => gamePage().I18N?.['zh-Hans']?.[value] || names.forms?.[value] || value;
         const regional = id => story.REGIONS.find(r=>id>=r.dex[0] && id<=r.dex[1]);
         const baseId = id => id>20100 && id<=20127 ? 201 : forms.baseOf(id);
         const label = id => {
@@ -16117,7 +16141,7 @@
         if (!save.adv.badges?.includes('Maître') && !save.raids?.ignoreLock) draw = '需先通过关都联盟';
         else if (Object.hasOwn(DEX_REGIONS, region)) {
             const id = file?.day === date && file.raids?.days?.[date]?.[region];
-            const label = DEX_REGIONS[region] + (id ? ' · ' + (window.I18N_DATA?.['zh-Hans']?.pokemon?.[id]?.[0] || '#' + id) : '');
+            const label = DEX_REGIONS[region] + (id ? ' · ' + (gamePage().I18N_DATA?.['zh-Hans']?.pokemon?.[id]?.[0] || '#' + id) : '');
             const key = region + '|' + date;
             const doneId = save.raids?.doneBoss?.[key];
             const done = save.raids?.done?.[key] && (!doneId || !id || +id === +doneId);
@@ -16543,6 +16567,118 @@
         return svg;
     }
 
+    const PLUGIN_URL = 'https://raw.githubusercontent.com/q727912610-afk/pokecatch-egg-forecast/refs/heads/main/pokecatch-egg-forecast.user.js';
+    const PLUGIN_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
+    const PLUGIN_CHECK_MS = 30 * 60 * 1000;
+
+    function publishedVersion(response) {
+        if (![200, 206].includes(response?.status) ||
+            (response.finalUrl && response.finalUrl !== PLUGIN_URL)) return null;
+        // Read metadata only. Some managers or mirrors ignore the Range header.
+        const text = response.responseText?.slice(0, 1024) || '';
+        const meta = /^\uFEFF?\/\/ ==UserScript==\r?\n([\s\S]*?)^\/\/ ==\/UserScript==\r?$/m.exec(text);
+        if (!meta || meta.index !== 0 ||
+            !/^\/\/ @namespace[ \t]+local\.pokecatch\.egg-forecast[ \t]*\r?$/m.test(meta[1]) ||
+            !/^\/\/ @name[ \t]+PokéCatch 孵蛋闪光预测[ \t]*\r?$/m.test(meta[1])) return null;
+        const versions = meta[1].match(/^\/\/ @version[ \t]+[^\r\n]+/gm);
+        const version = versions?.length === 1 && versions[0].split(/\s+/)[2];
+        return version && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(version) ? version : null;
+    }
+
+    function newerPlugin(remote, current) {
+        const a = remote.split('.').map(Number), b = current.split('.').map(Number);
+        for (let i = 0; i < a.length; i++) {
+            if (a[i] !== b[i]) return a[i] > b[i];
+        }
+        return false;
+    }
+
+    function checkPluginVersion() {
+        // The game CSP excludes GitHub. Only the manager requests the fixed official URL.
+        return new Promise(resolve => {
+            if (typeof GM_xmlhttpRequest !== 'function') return resolve(null);
+            let request, done = false;
+            const finish = version => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolve(version);
+            };
+            const failed = () => finish(null);
+            // In fetch mode some managers ignore their own timeout.
+            const timer = setTimeout(() => {
+                failed();
+                try { request?.abort(); } catch {}
+            }, 12000);
+            try {
+                request = GM_xmlhttpRequest({
+                    method:'GET', url:PLUGIN_URL, anonymous:true, redirect:'error', nocache:true,
+                    headers:{Range:'bytes=0-1023'}, timeout:10000, responseType:'text',
+                    onload(response) {
+                        try { finish(publishedVersion(response)); } catch { failed(); }
+                    },
+                    onerror:failed, ontimeout:failed, onabort:failed,
+                });
+            } catch { failed(); }
+        });
+    }
+
+    function mountPluginUpdates(panel, launcher) {
+        const version = panel.querySelector('.plugin-version');
+        const bar = element('div', undefined, 'plugin-update');
+        const message = element('span');
+        message.setAttribute('role', 'status');
+        const install = element('a', '立即更新');
+        install.href = PLUGIN_URL;
+        install.target = '_blank';
+        install.rel = 'noopener noreferrer';
+        install.addEventListener('click', () => { message.textContent = '安装完成后请刷新游戏'; });
+        bar.append(message, install);
+        let latest, pending, manual = false, dismiss, nextCheck, due = 0;
+        function show(text, link, temporary = false) {
+            clearTimeout(dismiss);
+            if (!text) return bar.remove();
+            message.textContent = text;
+            install.hidden = !link;
+            if (link) install.textContent = link;
+            if (!bar.isConnected) version.parentElement.after(bar);
+            if (temporary) dismiss = setTimeout(() => bar.remove(), link ? 12000 : 3500);
+        }
+        async function check(byHand = false) {
+            if (byHand) {
+                manual = true;
+                show('正在检查更新…');
+            }
+            if (pending) return;
+            clearTimeout(nextCheck);
+            due = Date.now() + PLUGIN_CHECK_MS;
+            nextCheck = setTimeout(check, PLUGIN_CHECK_MS);
+            pending = true;
+            const found = await checkPluginVersion();
+            pending = false;
+            // A failed background check must not clear a known update or disturb a running task.
+            if (found) latest = newerPlugin(found, PLUGIN_VERSION) ? found : null;
+            launcher.toggleAttribute('data-update', !!latest);
+            if (latest) launcher.setAttribute('aria-description', '插件有新版本 v' + latest);
+            else launcher.removeAttribute('aria-description');
+            version.hidden = !!latest;
+            if (latest) {
+                show('v' + PLUGIN_VERSION + ' → v' + latest, '立即更新');
+            } else if (manual) {
+                if (found) show('已是最新版本', null, true);
+                else show('无法检查版本', '打开更新页', true);
+            } else show();
+            manual = false;
+        }
+        version.addEventListener('click', () => check(true));
+        function catchUp() {
+            if (!document.hidden && Date.now() >= due) check();
+        }
+        document.addEventListener('visibilitychange', catchUp);
+        window.addEventListener('pageshow', catchUp);
+        check();
+    }
+
     function mountNavigation(panel, views, automation, readMegaStones) {
         const groups = [
             ['探索与挑战', [[2, '地下通道', 'cave'], [8, '神兽精英配队', 'shield'], [5, '刷联盟', 'cup']]],
@@ -16581,10 +16717,13 @@
         const logo = element('span', undefined, 'plugin-logo');
         logo.append(panelIcon('compass'));
         const title = element('h2');
-        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) || RELEASE_NOTES[0][0];
+        const version = element('button', 'v' + PLUGIN_VERSION, 'plugin-version');
+        version.type = 'button';
+        version.title = '检查插件更新';
+        version.setAttribute('aria-label', '插件版本 ' + PLUGIN_VERSION + '，点击检查更新');
         const config = control('settings', 'gear', '设置');
         const close = control('close', 'close', '收起插件');
-        header.append(back, logo, title, element('span', 'v' + version, 'plugin-version'), config, close);
+        header.append(back, logo, title, version, config, close);
         const menu = element('nav', undefined, 'plugin-menu');
         menu.setAttribute('aria-label', '插件功能');
         const settings = element('div', undefined, 'plugin-settings');
@@ -16922,7 +17061,19 @@
             .plugin-header h2 { font-size:16px; margin:0; line-height:1.2; }
             .plugin-logo:not([hidden]) + h2 { font-size:18px; letter-spacing:.35px; }
             .plugin-logo { display:inline-flex; background:var(--mint); color:#144339; border-radius:9px; padding:4px; }
-            .panel .plugin-version { margin-right:auto; color:var(--dim); white-space:nowrap; font:12px/1.4 "Segoe UI",sans-serif; }
+            .panel .plugin-version { margin-right:auto; color:var(--dim); white-space:nowrap; font:12px/1.4 "Segoe UI",sans-serif;
+                background:none; border:none; padding:0; }
+            .plugin-version:hover { color:var(--mint); text-decoration:underline; }
+            .plugin-header:has(.plugin-version[hidden]) h2 { margin-right:auto; }
+            .launcher[data-update][aria-expanded=false] { position:relative; }
+            .launcher[data-update][aria-expanded=false]::after { content:''; position:absolute; top:-3px; right:-3px;
+                width:9px; height:9px; border-radius:50%; background:#ff626b; border:2px solid #142523; pointer-events:none; }
+            .plugin-update { display:flex; flex:none; align-items:center; justify-content:space-between; gap:6px;
+                min-height:36px; padding:4px 12px; background:#1e3b38; color:var(--mint); font-size:13px;
+                font-variant-numeric:tabular-nums; border-bottom:1px solid #375550; }
+            .plugin-update a { flex:none; text-decoration:none; color:#0d372e; font-weight:650;
+                padding:6px 12px; border-radius:8px; background:var(--mint); touch-action:manipulation; }
+            .plugin-update a:focus-visible { outline-color:#0d372e; }
             .nav-icon, .menu-group button, .ug-tabs button, .ug-modes button, .ug-picks button, [data-sim-bay] {
                 display:flex; justify-content:center; align-items:center; border:none; background:none; color:inherit; padding:0; font-weight:500; }
             .nav-icon { width:34px; height:38px; color:#bfd2d1; flex:none; }
@@ -17238,6 +17389,7 @@
         mountElitePicker();
 
         mountLauncher(host, panel, launcher, automation);
+        mountPluginUpdates(panel, launcher);
         mountTaskQueue(planView, automation);
         mountRunMonitor(panel, planView, incomeView, automation);
         mountUpdateReentry(panel, automation);
