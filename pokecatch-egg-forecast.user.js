@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.114
+// @version      1.3.115
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.115', '修复传说超级团体战和精英挑战原队有地下通道占位时一键配队被弹窗拦住的问题。仓库内提前提示，按需替换探险占位并核对上阵结果。探险继续，已替换的占位不再自动归队，还原时只恢复可用队员。'],
         ['1.3.114', '修复传说超级团体战只出推荐却未上阵的问题。捕获失败增加尝试次数时继续配队，换队时临时解除并恢复仓库筛选。在游戏配队页点「一键配队」直接应用推荐，显示上阵结果并保留还原。'],
         ['1.3.113', '修复精英挑战显示推荐却不换队、能上满却留空位的问题。平局时按推荐上阵，挂机普通捕获不再误报过期。仓库列表延迟加载时等待并按个体查找，上阵后核对队员和保存结果。'],
         ['1.3.112', '地下通道初筛加入速度优势，按主题和试跑层数比较对野怪、守卫的先手机会。保留原攻防候选和游戏推荐队，额外入围的队伍按相同条件实战模拟。支持本波、指定坑和低负载重试。'],
@@ -6578,7 +6579,14 @@
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
-    async function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount, local, ownOnly}) {
+    // The native picker appends absent members after the active lineup. Only
+    // the icon distinguishes expeditions from daycare and trades on this row.
+    function pickerReservations(picker) {
+        return [...picker.querySelectorAll('#evt-team .slot.evt-gone')].map(slot =>
+            !!slot.querySelector('img.pc-ug[src$="/explorer-kit.png"]'));
+    }
+
+    async function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount, local, ownOnly}, shownExpeditions = 0) {
         const save = JSON.parse(localStorage.getItem(SAVE_KEY));
         const members = save?.fmt === 2 ? save.mz?.m : save?.mons;
         const verified = new Set();
@@ -6613,15 +6621,15 @@
             verified.add(uid);
         }
         if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
-        const restorable = await setPickerTeam(picker, best.uids, numbers, {verifyGuests: ownOnly});
+        const change = await setPickerTeam(picker, best.uids, numbers, {verifyGuests: ownOnly, shownExpeditions});
         const slots = picker.querySelectorAll('#evt-team .slot.filled[data-uid]');
         if (slots.length !== best.uids.length || best.uids.some((uid, i) => slots[i].dataset.uid !== uid))
             throw Error('上阵后队员或顺序与推荐不符，请检查当前队伍。');
-        return restorable;
+        return change;
     }
 
     const pendingPickers = new WeakSet();
-    async function setPickerTeam(picker, desired, numbers, {allowEmpty = false, verifyGuests = false, valid = () => true} = {}) {
+    async function setPickerTeam(picker, desired, numbers, {allowEmpty = false, verifyGuests = false, valid = () => true, shownExpeditions = 0} = {}) {
         if (pendingPickers.has(picker)) throw Error('正在上阵，请稍候。');
         const search = picker.querySelector('#evt-search');
         const grid = picker.querySelector('#evt-pc');
@@ -6768,14 +6776,20 @@
                 throw Error(friendUID(uid) ? '借用成员当前不可选，已保留原队，请刷新好友或取消借用后重试。' :
                     '未找到可上阵的 #' + numbers[uid] + '，已保留原队，请核对占用或筛选条件。');
             }
-            // v0.6.35 drops overflow teamAway entries permanently, even if the lineup is restored.
-            const away = picker.querySelectorAll('#evt-team .slot.evt-gone').length;
-            const lost = away && desired.length + away - picker.querySelectorAll('#evt-team .slot[data-slot]').length;
-            if (lost > 0 && !window.confirm('换队会占用 ' + lost + ' 个灰色位置，对应的宝可梦将无法自动归队。即使点“还原”也无法恢复这些占位。继续换队吗？'))
+            // The game retains the first N reservations that fit. Let it trim
+            // the tail as the active team fills. Never tap grey slots or recall
+            // an expedition. Only the inline action shows this warning up front.
+            const away = pickerReservations(picker);
+            const capacity = away.length && picker.querySelectorAll('#evt-team .slot[data-slot]').length;
+            const overflow = away.slice(Math.max(0, capacity - desired.length));
+            const lost = overflow.length;
+            const disclosed = lost <= shownExpeditions && overflow.every(Boolean);
+            if (lost && !disclosed && !window.confirm('换队会占用 ' + lost + ' 个灰色位置，对应的宝可梦将无法自动归队。即使点“还原”也无法恢复这些占位。继续换队吗？'))
                 throw Error('已取消换队，保留原阵容和灰色占位。');
             try {
                 await setTeam(desired);
-                return original.filter(uid => !expired.has(uid));
+                const replaced = away.length ? Math.max(0, away.length - pickerReservations(picker).length) : 0;
+                return {restorable: original.filter(uid => !expired.has(uid)), replaced};
             }
             catch (error) {
                 if (interrupted || !isCurrent()) throw error;
@@ -7109,6 +7123,20 @@
         restore.hidden = true;
         const buttons = styled('div', undefined, flex + ';margin-bottom:4px');
         buttons.append(run, apply, restore);
+        let reservationWatcher, expeditionCount = 0;
+        if (inline && !inline.daily) {
+            const warning = styled('div', undefined, 'flex:1 0 100%;color:#ffda85;font-size:12px;line-height:1.4');
+            buttons.append(warning);
+            function showReservations() {
+                expeditionCount = pickerReservations(inline.picker).filter(Boolean).length;
+                warning.hidden = !expeditionCount;
+                warning.textContent = expeditionCount ? '地下通道占位 ' + expeditionCount +
+                    ' 个 · 一键配队按需替换，探险继续，被替换的队员需手动归队。' : '';
+            }
+            showReservations();
+            reservationWatcher = new MutationObserver(showReservations);
+            reservationWatcher.observe(inline.picker.querySelector('#evt-team'), {childList: true});
+        }
         const force = styled('button', '仍用推荐队', buttonStyle);
         force.hidden = true;
         force.type = 'button';
@@ -7220,11 +7248,11 @@
                 force.hidden = false;
                 inline.status(message);
             };
-            inline.remember = (prior, after, numbers) => {
+            inline.remember = (prior, after, numbers, replaced = 0) => {
                 if (sameTeam(prior, after)) return;
-                undo = {prior, after, numbers};
+                undo = {prior, after, numbers, replaced};
                 restore.hidden = prior.some(friendUID) && (targetNow()?.replay || !allow.checked);
-                restore.textContent = prior.length ? '还原原队' : '还原空队';
+                restore.textContent = !prior.length ? '还原空队' : replaced ? '还原可用队员' : '还原原队';
             };
             inline.busy = () => !!(active || checking || pendingPickers.has(inline.picker));
             inline.allowBorrow = () => !targetNow()?.replay && allow.checked;
@@ -7258,7 +7286,8 @@
             } else {
                 try {
                     await setPickerTeam(inline.picker, undo.prior, undo.numbers, {allowEmpty: true});
-                    output.textContent = '已还原上次一键配队前的阵容。';
+                    output.textContent = undo.replaced ? '已还原 ' + undo.prior.length +
+                        ' 只可用队员，已替换的 ' + undo.replaced + ' 个占位无法恢复。' : '已还原上次一键配队前的阵容。';
                 } catch (error) { output.textContent = error.message; return; }
             }
             restore.hidden = true;
@@ -7311,9 +7340,9 @@
                 }
                 resetForce();
                 output.textContent = '正在按推荐顺序上阵…';
-                const restorable = await applyEliteTeam(current.picker, data);
+                const {restorable, replaced} = await applyEliteTeam(current.picker, data, inline?.shownExpeditions);
                 if (openElitePicker !== current || !current.picker.matches('#evt-pick.open')) return;
-                current.remember(restorable, preview.data.best.uids, preview.data.numbers);
+                current.remember(restorable, data.best.uids, data.numbers, replaced);
                 const key = data.daily ? 'raid:' + current.region : 'zone:' + current.id;
                 const saved = JSON.parse(localStorage.getItem(SAVE_KEY))?.eventTeams?.[key];
                 if (!data.daily && (!Array.isArray(saved) || !sameTeam(saved, data.best.uids))) {
@@ -7324,8 +7353,9 @@
                     const same = sameTeam(before, data.best.uids);
                     const lower = !same && data.previous && data.best.wins * data.previous.trials < data.previous.wins * data.best.trials;
                     const notice = restorable.length !== before.length ? ' · 失效借用无法还原' :
-                        same ? '（原队已一致）' : lower ? ' · 复测胜率较低，可还原原队' : '';
-                    output.textContent = '已按推荐顺序上阵 ' + count + ' 只' + notice + missing + ' · ' + summary(data);
+                        same ? '（原队已一致）' : lower ? (replaced ? ' · 复测胜率较低' : ' · 复测胜率较低，可还原原队') : '';
+                    const occupied = replaced ? ' · 已替换 ' + replaced + ' 个占位，返回后需手动归队' : '';
+                    output.textContent = '已按推荐顺序上阵 ' + count + ' 只' + occupied + notice + missing + ' · ' + summary(data);
                 }
                 if (!inline) current.status(output.textContent);
                 scrollView.scrollTop = output.scrollTop = 0;
@@ -7338,6 +7368,7 @@
         force.addEventListener('click', () => applySelection(true));
         async function applySelection(manually) {
             if (active || checking || (inline && pendingPickers.has(inline.picker))) return;
+            if (inline) inline.shownExpeditions = expeditionCount;
             const requested = inline && lineup(inline.picker);
             const checkedLoans = recommendation && !recommendation.data.ownOnly;
             if (checkedLoans) {
@@ -7568,6 +7599,7 @@
             } else if (!checking) start(targetNow(), {refreshLoans: true});
         });
         return () => {
+            reservationWatcher?.disconnect();
             window.removeEventListener('pc-battle-record', statsChanged);
             if (active) finish();
         };
