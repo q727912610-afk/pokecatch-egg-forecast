@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.115
+// @version      1.3.116
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.116', '修复普通精英挑战一键配队只显示胜率却没换队的问题。寄放屋累积糖果不再中断换队，旧推荐遇到新阵容会重新模拟。主动点一键配队会应用选中的阵容，复测胜率偏低时保留提示。按钮旁显示实际换人、仅换位、原队一致或下轮生效。'],
         ['1.3.115', '修复传说超级团体战和精英挑战原队有地下通道占位时一键配队被弹窗拦住的问题。仓库内提前提示，按需替换探险占位并核对上阵结果。探险继续，已替换的占位不再自动归队，还原时只恢复可用队员。'],
         ['1.3.114', '修复传说超级团体战只出推荐却未上阵的问题。捕获失败增加尝试次数时继续配队，换队时临时解除并恢复仓库筛选。在游戏配队页点「一键配队」直接应用推荐，显示上阵结果并保留还原。'],
         ['1.3.113', '修复精英挑战显示推荐却不换队、能上满却留空位的问题。平局时按推荐上阵，挂机普通捕获不再误报过期。仓库列表延迟加载时等待并按个体查找，上阵后核对队员和保存结果。'],
@@ -6819,10 +6820,12 @@
     function eliteProgress(records) {
         // The game creates mc/cx on the first unsuccessful ball, and rewrites
         // tries and battle history during auto-repeat. Neither changes the fight.
-        const stage = record => record?.caught ? 2 : record?.won ? 1 : 0;
         const result = [];
         for (const [id, row] of Object.entries(records || {})) {
             const rank = (row?.r || row)?.t || 0;
+            // Rank V already opens the shiny raid. Its first missed capture
+            // can add "won" without advancing the challenge.
+            const stage = record => record?.caught ? 2 : rank < 5 && record?.won ? 1 : 0;
             const captured = !!row?.mc?.caught || row?.got?.[1] === 'capture';
             const shiny = stage(row?.cx);
             const forms = Object.entries(row?.cxf || {}).flatMap(([form, record]) =>
@@ -6840,10 +6843,16 @@
             const row = save.dex[id];
             return Array.isArray(row) ? row[3] : row?.shiny;
         });
+        // Pension ticks change candy every five seconds. Only membership and
+        // form affect ownership here. Resolve packed regions per eligible mon,
+        // since adding an unrelated catch can grow or reorder the dictionary.
+        const pension = (save.pension?.mons || []).map(row => [row?.mon?.uid, row?.mon?.id]);
+        const away = (under?.slots || []).map(slot => slot?.mons?.map(mon =>
+            [mon?.uid, mon?.id, !!mon?.lent]) ?? slot?.team);
         return JSON.stringify([gameBuild().build, Math.floor(now / 3600000), currentMegaRaid(now), loanKey,
             trainerKey(save), save.autoSwitch, save.team, eliteProgress(save.elite), shiny, save.adv?.badges, save.adv?.unlocked,
-            save.link, save.travel, save.pension?.mons, save.items?.auroraticket, save.gear, save.buddy?.uid,
-            under?.day, under?.used, under?.slots?.map(slot => slot?.mons || slot?.team), save.mz?.r,
+            save.link, save.travel, pension, save.items?.auroraticket, save.gear, save.buddy?.uid,
+            under?.day, under?.used, away,
             roster?.flatMap(row => {
                 const packed = Array.isArray(row);
                 const mon = packed ? row[7] || {} : row;
@@ -7224,7 +7233,7 @@
         loanBox.style.cssText = 'font-size:13px;line-height:1.45;overflow-wrap:anywhere';
         // Put the result of the actual lineup change next to the action.
         // A simulated win rate alone never means that the roster was saved.
-        if (inline?.megaRaid) {
+        if (inline) {
             output.style.cssText += ';flex:1 0 100%;max-height:3.2em;color:#e8fff6;font-weight:600;margin:0';
             buttons.append(output);
         } else body.append(output);
@@ -7320,23 +7329,17 @@
                     output.textContent = '队伍已变更，保留当前队伍，请重新模拟。';
                     return;
                 }
-                if (!manually && !data.daily && !sameTeam(before, data.best.uids)) {
-                    const changed = !sameTeam(before, data.planned ?? []);
-                    const weaker = before.length >= data.best.uids.length && data.previous &&
-                        data.best.wins * data.previous.trials < data.previous.wins * data.best.trials;
-                    // In the raid picker the user explicitly chose to apply
-                    // this lineup. A lower validation rate is reported, not a
-                    // reason to ignore that tap. A manual edit still wins.
-                    if (changed || (weaker && !(inline && data.megaRaid))) {
-                        const why = changed ? '当前阵容与模拟时不同' : '推荐队复测胜率低于原队';
-                        output.textContent = why + '，已保留原队。';
-                        force.textContent = data.best.form ? '仍用换位队' : '仍用推荐队';
-                        confirmedTeam = before;
-                        force.hidden = false;
-                        if (!inline) current.keepOriginal(before, output.textContent);
-                        scrollView.scrollTop = output.scrollTop = 0;
-                        return;
-                    }
+                // One-click is an explicit selection even when the validation
+                // rate is lower. Keep edits made while the simulation ran.
+                if (!manually && !data.daily && !sameTeam(before, data.best.uids) &&
+                    !sameTeam(before, data.planned ?? [])) {
+                    output.textContent = '当前阵容与模拟时不同，已保留原队。';
+                    force.textContent = data.best.form ? '仍用换位队' : '仍用推荐队';
+                    confirmedTeam = before;
+                    force.hidden = false;
+                    if (!inline) current.keepOriginal(before, output.textContent);
+                    scrollView.scrollTop = output.scrollTop = 0;
+                    return;
                 }
                 resetForce();
                 output.textContent = '正在按推荐顺序上阵…';
@@ -7344,7 +7347,8 @@
                 if (openElitePicker !== current || !current.picker.matches('#evt-pick.open')) return;
                 current.remember(restorable, data.best.uids, data.numbers, replaced);
                 const key = data.daily ? 'raid:' + current.region : 'zone:' + current.id;
-                const saved = JSON.parse(localStorage.getItem(SAVE_KEY))?.eventTeams?.[key];
+                const state = JSON.parse(localStorage.getItem(SAVE_KEY));
+                const saved = state?.eventTeams?.[key];
                 if (!data.daily && (!Array.isArray(saved) || !sameTeam(saved, data.best.uids))) {
                     output.textContent = '页面已换队，但本机存档未确认。请检查是否同时打开了多个游戏页面，暂勿开战。';
                 } else {
@@ -7352,10 +7356,18 @@
                     const missing = !data.daily && count < 6 ? ' · 可同时上阵的 100 级闪光不足 6 只' : '';
                     const same = sameTeam(before, data.best.uids);
                     const lower = !same && data.previous && data.best.wins * data.previous.trials < data.previous.wins * data.best.trials;
+                    const added = data.best.uids.filter(uid => !before.includes(uid)).length;
+                    const change = same ? '（原队已一致）' : added ? ' · 新上阵 ' + added + ' 只' :
+                        before.length === count ? ' · 仅调整出战顺序' : ' · 移除 ' + (before.length - count) + ' 只';
+                    const zone = state?.adv?.zone;
+                    const inProgress = !data.daily && zone?.id === current.id &&
+                        (zone.chroma ? 6 : zone.mcap ? 7 : zone.elite) === data.tier &&
+                        Array.isArray(state.road) && state.road.length && !sameTeam(state.road, data.best.uids);
+                    const pending = inProgress ? ' · 本场仍用原队，下轮生效' : '';
                     const notice = restorable.length !== before.length ? ' · 失效借用无法还原' :
-                        same ? '（原队已一致）' : lower ? (replaced ? ' · 复测胜率较低' : ' · 复测胜率较低，可还原原队') : '';
+                        lower ? (replaced ? ' · 复测胜率较低' : ' · 复测胜率较低，可还原原队') : '';
                     const occupied = replaced ? ' · 已替换 ' + replaced + ' 个占位，返回后需手动归队' : '';
-                    output.textContent = '已按推荐顺序上阵 ' + count + ' 只' + occupied + notice + missing + ' · ' + summary(data);
+                    output.textContent = '已按推荐顺序上阵 ' + count + ' 只' + pending + change + occupied + notice + missing + ' · ' + summary(data);
                 }
                 if (!inline) current.status(output.textContent);
                 scrollView.scrollTop = output.scrollTop = 0;
@@ -7386,7 +7398,7 @@
             }
             // A preview may belong to an earlier visit to this boss. If the
             // picker has since changed, compare against what the user sees.
-            if (!fresh(recommendation) || (!manually && inline?.megaRaid &&
+            if (!fresh(recommendation) || (!manually && inline && !inline.daily &&
                     !sameTeam(requested, recommendation.data.planned || []) &&
                     !sameTeam(requested, recommendation.data.best.uids))) {
                 resetForce();
