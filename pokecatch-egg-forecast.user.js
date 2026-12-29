@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.112
+// @version      1.3.113
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.113', '修复精英挑战显示推荐却不换队、能上满却留空位的问题。平局时按推荐上阵，挂机普通捕获不再误报过期。仓库列表延迟加载时等待并按个体查找，上阵后核对队员和保存结果。'],
         ['1.3.112', '地下通道初筛加入速度优势，按主题和试跑层数比较对野怪、守卫的先手机会。保留原攻防候选和游戏推荐队，额外入围的队伍按相同条件实战模拟。支持本波、指定坑和低负载重试。'],
         ['1.3.111', '加强闪光切章保护、队列续跑与操作中延迟刷新。修复特殊获取直接入队、重复路闪、地下通道借用额度和预留分队，减少好友变化引发的重复模拟。补上地下通道派遣中和待领取队员的口味及今日参与标记。新增地下通道超时重试、老虎机双倍率推荐和执行。优化世界交换过期筛选、闪光图鉴、收藏形态名和更新提醒。'],
         ['1.3.110', '进入游戏及每隔 30 分钟检查插件版本。发现新版时悬浮按钮显示红点，展开后可点「立即更新」。点版本号可手动检查。适配 a1d85fb417 的精英与传说超级团体战配队、地下通道进度、图鉴、路闪、游戏城、世界交换和挂机经验统计，修正异色首领的属性加成。'],
@@ -6327,7 +6328,8 @@
             planned.every(uid => eligible.has(uid)) && eliteOrder(planned).length === planned.length;
         // Replace excluded members before testing. Never report a patched team as the original.
         addTeam([...(planned.length ? planned : save.team), ...ranked]);
-        if (comparable) addTeam(planned);
+        // Keep a partial original as a control, not a shortcut to shorter fights.
+        if (comparable && planned.length === size) addTeam(planned);
         const counters = adventure.counterTeam(candidates, size, config.ELITE.LEGENDS);
         addTeam([...counters, ...ranked]);
         addTeam(ranked);
@@ -6413,7 +6415,9 @@
         }
         const rounds = depth === 500 || depth === 40 ? depth : 80;
         const fast = rounds === 40, deep = rounds === 500;
-        const compare = (left, right) => right.wins - left.wins || left.remaining - right.remaining || left.steps - right.steps;
+        // Fill as many legal slots as the roster and the challenge allow.
+        const compare = (left, right) => right.team.length - left.team.length ||
+            right.wins - left.wins || left.remaining - right.remaining || left.steps - right.steps;
         // Keep the local fallback interruptible even during a long final comparison.
         async function sample(team, count, seed, label, start = null) {
             let wins = start?.wins || 0, remaining = (start?.remaining || 0) * (start?.trials || 0);
@@ -6573,7 +6577,7 @@
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
-    function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount, local, ownOnly}) {
+    async function applyEliteTeam(picker, {best, numbers, forms, loans, daily, loanLimit, ownCount, local, ownOnly}) {
         const save = JSON.parse(localStorage.getItem(SAVE_KEY));
         const members = save?.fmt === 2 ? save.mz?.m : save?.mons;
         const verified = new Set();
@@ -6602,13 +6606,15 @@
             verified.add(uid);
         }
         if (!best.uids.every(uid => verified.has(uid))) throw Error('成员等级、闪光状态或形态已变化，请重新模拟。');
-        setPickerTeam(picker, best.uids, numbers, {verifyGuests: ownOnly});
+        await setPickerTeam(picker, best.uids, numbers, {verifyGuests: ownOnly});
         const slots = picker.querySelectorAll('#evt-team .slot.filled[data-uid]');
         if (slots.length !== best.uids.length || best.uids.some((uid, i) => slots[i].dataset.uid !== uid))
             throw Error('上阵后队员或顺序与推荐不符，请检查当前队伍。');
     }
 
-    function setPickerTeam(picker, desired, numbers, {allowEmpty = false, verifyGuests = false} = {}) {
+    const pendingPickers = new WeakSet();
+    async function setPickerTeam(picker, desired, numbers, {allowEmpty = false, verifyGuests = false, valid = () => true} = {}) {
+        if (pendingPickers.has(picker)) throw Error('正在上阵，请稍候。');
         const search = picker.querySelector('#evt-search');
         const grid = picker.querySelector('#evt-pc');
         const slots = () => [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
@@ -6622,9 +6628,14 @@
         const query = search.value;
         const scroll = grid.scrollTop;
         const lend = picker.querySelector('#evt-lend');
-        const initialTab = lend && !lend.hidden ? 'lend' : 'pc';
+        const activeTab = () => picker.querySelector('#evt-seg [data-tab].on')?.dataset.tab ||
+            (lend && !lend.hidden ? 'lend' : 'pc');
+        const initialTab = activeTab();
+        const toolbar = picker.querySelector('.pc-elite-tools');
+        const isCurrent = () => picker.matches('#evt-pick.open') &&
+            (!toolbar || toolbar === picker.querySelector('.pc-elite-tools')) && valid();
         function tab(key) {
-            if (!lend || (key === 'lend') === !lend.hidden) return;
+            if (activeTab() === key) return;
             picker.querySelector('#evt-seg [data-tab="' + key + '"]')?.click();
         }
         function filter(value) {
@@ -6632,7 +6643,8 @@
             grid.scrollTop = 0;
             search.dispatchEvent(new Event('input', {bubbles: true}));
         }
-        function find(uid) {
+        let interrupted = false;
+        async function find(uid) {
             if (friendUID(uid)) {
                 if (!lend) return;
                 tab('lend');
@@ -6641,15 +6653,45 @@
             }
             tab('pc');
             filter(String(numbers[uid]));
-            return [...grid.querySelectorAll('.pc-cell[data-uid]:not(.evt-lock):not(.ug-out)')].find(cell => cell.dataset.uid === uid);
+            const locate = () => [...grid.querySelectorAll('.pc-cell[data-uid]:not(.evt-lock):not(.ug-out)')]
+                .find(cell => cell.dataset.uid === uid);
+            let found = locate();
+            if (found || typeof requestAnimationFrame !== 'function') return found;
+            // VGrid renders only a window of matching cards. Searching by dex
+            // number does not identify the right individual when copies exist.
+            const expected = lineup(), text = search.value;
+            const paint = async () => {
+                await new Promise(resolve => {
+                    const timeout = setTimeout(resolve, 250);
+                    requestAnimationFrame(() => { clearTimeout(timeout); resolve(); });
+                });
+                const actual = lineup();
+                if (!isCurrent() || search.value !== text || activeTab() !== 'pc' ||
+                    actual.length !== expected.length || expected.some((id, i) => actual[i] !== id)) {
+                    interrupted = true;
+                    throw Error('配队页面或队伍已变化，已停止操作，请核对当前队伍。');
+                }
+            };
+            await paint();
+            found = locate();
+            const end = Math.max(0, grid.scrollHeight - grid.clientHeight);
+            const step = Math.max(80, Math.min(grid.clientHeight || 320, window.innerHeight || 320));
+            for (let top = 0; !found && top < end;) {
+                top = Math.min(end, top + step);
+                grid.scrollTop = top;
+                grid.dispatchEvent(new Event('scroll'));
+                await paint();
+                found = locate();
+            }
+            return found;
         }
         function tap(node) {
-            if (!node?.isConnected || !picker.classList.contains('open')) throw Error('成员已变化，请重新模拟。');
+            if (!node?.isConnected || !isCurrent()) throw Error('成员已变化，请重新模拟。');
             const options = {bubbles: true, pointerId: 790, pointerType: 'mouse', button: 0};
             node.dispatchEvent(new PointerEvent('pointerdown', options));
             node.dispatchEvent(new PointerEvent('pointerup', options));
         }
-        function setTeam(ids) {
+        async function setTeam(ids) {
             const before = lineup();
             let keep = 0;
             while (keep < ids.length && before[keep] === ids[keep]) keep++;
@@ -6658,33 +6700,42 @@
                 if (slots().length !== index) throw Error('移除成员失败。');
             }
             for (let index = keep; index < ids.length; index++) {
-                tap(find(ids[index]));
+                tap(await find(ids[index]));
                 if (lineup()[index] !== ids[index]) throw Error('成员不可用。');
             }
         }
+        pendingPickers.add(picker);
         try {
             // Temporarily show the entire PC so a rollback can also find non-shiny members.
             shiny?.click();
             // The game virtualizes the PC. Search by Pokédex number and verify each individual UID.
-            if (original.some(uid => friendUID(uid) ? verifyGuests && !lend : !numbers[uid]) || desired.some(uid => !original.includes(uid) && !find(uid))) {
-                throw Error('仓库成员已变化，请清除筛选后重新模拟。');
+            if (original.some(uid => friendUID(uid) ? verifyGuests && !lend : !numbers[uid]))
+                throw Error('原队成员已变化，已保留原队，请重新模拟。');
+            for (const uid of desired) {
+                if (original.includes(uid) || await find(uid)) continue;
+                throw Error(friendUID(uid) ? '借用成员当前不可选，已保留原队，请刷新好友或取消借用后重试。' :
+                    '未找到可上阵的 #' + numbers[uid] + '，已保留原队，请核对占用或筛选条件。');
             }
             // v0.6.35 drops overflow teamAway entries permanently, even if the lineup is restored.
             const away = picker.querySelectorAll('#evt-team .slot.evt-gone').length;
             const lost = away && desired.length + away - picker.querySelectorAll('#evt-team .slot[data-slot]').length;
             if (lost > 0 && !window.confirm('换队会占用 ' + lost + ' 个灰色位置，对应的宝可梦将无法自动归队。即使点“还原”也无法恢复这些占位。继续换队吗？'))
                 throw Error('已取消换队，保留原阵容和灰色占位。');
-            try { setTeam(desired); }
-            catch {
-                try { setTeam(original); }
+            try { await setTeam(desired); }
+            catch (error) {
+                if (interrupted || !isCurrent()) throw error;
+                try { await setTeam(original); }
                 catch { throw Error('换队未完成，请核对当前队员。'); }
                 throw Error(lost > 0 ? '已恢复可用队员，请检查灰色占位。' : '换队失败，已恢复原阵容。');
             }
         } finally {
-            tab(initialTab);
-            if (shiny && !picker.querySelector('#evt-shiny.on')) picker.querySelector('#evt-shiny')?.click();
-            filter(query);
-            grid.scrollTop = scroll;
+            pendingPickers.delete(picker);
+            if (!interrupted && isCurrent()) {
+                tab(initialTab);
+                if (shiny && !picker.querySelector('#evt-shiny.on')) picker.querySelector('#evt-shiny')?.click();
+                filter(query);
+                grid.scrollTop = scroll;
+            }
         }
     }
 
@@ -6697,17 +6748,23 @@
     function eliteInputs(save, now, loanKey) {
         const roster = save.fmt === 2 ? save.mz?.m : save.mons;
         const under = save.under;
+        // Passive catches and levelling an ineligible member don't alter a
+        // challenge. Keep the shiny unlocks that affect the regional bonus.
+        const shiny = Object.keys(save.dex || {}).filter(id => {
+            const row = save.dex[id];
+            return Array.isArray(row) ? row[3] : row?.shiny;
+        });
         return JSON.stringify([gameBuild().build, Math.floor(now / 3600000), currentMegaRaid(now), loanKey,
-            save.trainer, save.autoSwitch, save.team, save.elite, save.dex, save.adv?.badges, save.adv?.unlocked,
+            trainerKey(save), save.autoSwitch, save.team, save.elite, shiny, save.adv?.badges, save.adv?.unlocked,
             save.link, save.travel, save.pension?.mons, save.items?.auroraticket, save.gear, save.buddy?.uid,
             under?.day, under?.used, under?.slots?.map(slot => slot?.mons || slot?.team), save.mz?.r,
-            roster?.map(row => {
+            roster?.flatMap(row => {
                 const packed = Array.isArray(row);
                 const mon = packed ? row[7] || {} : row;
-                if (!mon) return null;
-                return [mon.uid ?? row[0], mon.id ?? row[1], mon.level ?? row[2], mon.reg ?? row[4], mon.home,
+                if (!mon?.shiny || (mon.level ?? row[2]) !== 100) return [];
+                return [[mon.uid ?? row[0], mon.id ?? row[1], mon.level ?? row[2], mon.reg ?? save.mz?.r?.[row[4]], mon.home,
                     mon.rank, mon.shiny, mon.taste, mon.statMult, mon.nickname, mon.move, mon.skill, mon.sb, mon.lent,
-                    mon.ban, mon.learn, mon.src, mon.underTeam];
+                    mon.ban, mon.learn, mon.src, mon.underTeam]];
             })]);
     }
     function mountElitePicker() {
@@ -7091,10 +7148,10 @@
                 restore.hidden = prior.some(friendUID) && (targetNow()?.replay || !allow.checked);
                 restore.textContent = prior.length ? '还原原队' : '还原空队';
             };
-            inline.busy = () => !!(active || checking);
+            inline.busy = () => !!(active || checking || pendingPickers.has(inline.picker));
             inline.allowBorrow = () => !targetNow()?.replay && allow.checked;
             inline.canUndo = () => !!undo && !restore.hidden && !inline.busy();
-            inline.undoTeam = () => restore.click();
+            inline.undoTeam = restoreTeam;
             inline.undoMessage = () => output.textContent;
             const shelf = pcButton('阵容收藏', () => openTeamShelf?.());
             shelf.style.cssText = buttonStyle + ';font-size:12px;padding-inline:7px';
@@ -7113,25 +7170,26 @@
             return [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')].map(node => node.dataset.uid);
         }
         function sameTeam(a, b) { return a.length === b.length && a.every((id, i) => id === b[i]); }
-        restore.addEventListener('click', () => {
-            if (active || checking || !undo || !inline || openElitePicker !== inline) return;
+        restore.addEventListener('click', restoreTeam);
+        async function restoreTeam() {
+            if (!undo || !inline || inline.busy() || openElitePicker !== inline) return;
             resetForce();
             if (undo.prior.some(friendUID) && (targetNow()?.replay || !allow.checked)) return;
             if (!sameTeam(lineup(inline.picker), undo.after)) {
                 output.textContent = '队伍已手动调整，已保留当前阵容。';
             } else {
                 try {
-                    setPickerTeam(inline.picker, undo.prior, undo.numbers, {allowEmpty: true});
+                    await setPickerTeam(inline.picker, undo.prior, undo.numbers, {allowEmpty: true});
                     output.textContent = '已还原上次一键配队前的阵容。';
                 } catch (error) { output.textContent = error.message; return; }
             }
             restore.hidden = true;
             undo = null;
             scrollView.scrollTop = 0;
-        });
+        }
         const compatible = (preview, open) => matches(preview, open) ||
             (open?.dual && preview.id === open.id && (preview.data.replay || preview.tier === 6) && !preview.data.megaRaid);
-        function equip(preview, manually = false) {
+        async function equip(preview, manually = false) {
             const current = openElitePicker;
             if (!currentLoans(preview)) {
                 output.textContent = '好友名单或资格已变化，请再点一键配队。';
@@ -7157,9 +7215,10 @@
                 }
                 if (!manually && !data.daily && !sameTeam(before, data.best.uids)) {
                     const changed = !sameTeam(before, data.planned ?? []);
-                    const weaker = data.previous && data.best.wins * data.previous.trials <= data.previous.wins * data.best.trials;
+                    const weaker = before.length >= data.best.uids.length && data.previous &&
+                        data.best.wins * data.previous.trials < data.previous.wins * data.best.trials;
                     if (changed || weaker) {
-                        const why = changed ? '当前阵容与模拟时不同' : '推荐队复测胜率未高于原队';
+                        const why = changed ? '当前阵容与模拟时不同' : '推荐队复测胜率低于原队';
                         output.textContent = why + '，已保留原队。';
                         force.textContent = data.best.form ? '仍用换位队' : '仍用推荐队';
                         confirmedTeam = before;
@@ -7170,17 +7229,30 @@
                     }
                 }
                 resetForce();
-                applyEliteTeam(current.picker, preview.data);
+                output.textContent = '正在按推荐顺序上阵…';
+                await applyEliteTeam(current.picker, data);
+                if (openElitePicker !== current || !current.picker.matches('#evt-pick.open')) return;
                 current.remember(before, preview.data.best.uids, preview.data.numbers);
-                output.textContent = '已按推荐顺序上阵 · ' + summary(preview.data);
+                const key = data.daily ? 'raid:' + current.region : 'zone:' + current.id;
+                const saved = JSON.parse(localStorage.getItem(SAVE_KEY))?.eventTeams?.[key];
+                if (!data.daily && (!Array.isArray(saved) || !sameTeam(saved, data.best.uids))) {
+                    output.textContent = '页面已换队，但本机存档未确认。请检查是否同时打开了多个游戏页面，暂勿开战。';
+                } else {
+                    const count = data.best.uids.length;
+                    const missing = !data.daily && count < 6 ? ' · 可同时上阵的 100 级闪光不足 6 只' : '';
+                    output.textContent = '已按推荐顺序上阵 ' + count + ' 只' + missing + ' · ' + summary(data);
+                }
                 if (!inline) current.status(output.textContent);
                 scrollView.scrollTop = output.scrollTop = 0;
-            } catch (error) { output.textContent = error.message; }
+            } catch (error) {
+                output.textContent = error.message;
+                if (!inline && openElitePicker === current) current.status(error.message);
+            }
         }
         apply.addEventListener('click', () => applySelection(false));
         force.addEventListener('click', () => applySelection(true));
         async function applySelection(manually) {
-            if (active || checking) return;
+            if (active || checking || (inline && pendingPickers.has(inline.picker))) return;
             const checkedLoans = recommendation && !recommendation.data.ownOnly;
             if (checkedLoans) {
                 checking = true;
@@ -7807,7 +7879,7 @@
                 const picker = document.querySelector('#evt-pick.open');
                 if (!picker?.querySelector('#evt-pick-head .ug-leg')) throw Error('无法确认地下通道配队窗口。');
                 try {
-                    setPickerTeam(picker, uids, numbers);
+                    await setPickerTeam(picker, uids, numbers, {valid: () => running === run && automation.owner === 'underground'});
                     const bay = checkDeparture(run, row);
                     const selected = [...picker.querySelectorAll('#evt-team .slot.filled[data-uid]')];
                     if (selected.length !== 3 || selected.some((node, j) => node.dataset.uid !== uids[j]) ||
@@ -7818,7 +7890,7 @@
                     if (!go || go.disabled || !picker.matches('#evt-pick.open')) throw Error(go?.title || '当前队伍无法出发。');
                     go.click();
                 } catch (error) {
-                    picker.querySelector('[data-evt-close]')?.click();
+                    if (picker.querySelector('#evt-pick-head .ug-leg')) picker.querySelector('[data-evt-close]')?.click();
                     throw error;
                 }
                 await until(run, () => {
@@ -16023,11 +16095,11 @@
         const names = row => row.members.map(m=>(m.shiny?'✦':'') + titleOf(m.id)+(friendUID(m.uid)?'（借）':'')).join(' → ');
         let shown, undo, busy = false;
         const capture = pcButton('收藏当前队伍', () => guard(()=>collect(currentPicker())));
-        const revert = pcButton('还原原队', () => guard(() => {
+        const revert = pcButton('还原原队', () => guard(async () => {
             if (automation.owner) throw Error('请先停止自动任务再换队。');
             const picker = currentPicker();
             if (picker && picker.canUndo?.()) {
-                picker.undoTeam();
+                await picker.undoTeam();
                 return picker.undoMessage();
             }
             if (picker || !undo) throw Error('请回到换队时的配队页。');
@@ -16039,10 +16111,12 @@
         }), 'pc-outline');
         toolbar.append(capture,revert,pcButton('刷新',()=>{status.textContent='';render();},'pc-outline'));
         view.append(info,label,toolbar,status,list);
-        function guard(work) {
+        async function guard(work) {
             if (busy) return;
-            try { status.textContent = work() || ''; }
+            busy = true;
+            try { status.textContent = await work() || ''; }
             catch(error) { status.textContent = error.message; }
+            finally { busy = false; }
             render();
         }
         function collect(picker) {
@@ -16138,7 +16212,7 @@
                     swapAdventure(save, ids, true);
                 } else {
                     const numbers = Object.fromEntries(Array.from(map, ([uid,m])=>[uid,pcDexNumber(m.id)]));
-                    setPickerTeam(picker.picker,ids,numbers,{verifyGuests:true});
+                    await setPickerTeam(picker.picker,ids,numbers,{verifyGuests:true});
                     picker.remember(before,ids,numbers);
                     picker.status('已上阵收藏「'+displayName(row)+'」。');
                 }
