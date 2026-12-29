@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.110
+// @version      1.3.111
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.111', '加强闪光切章保护、队列续跑与操作中延迟刷新。修复特殊获取直接入队、重复路闪、地下通道借用额度和预留分队，减少好友变化引发的重复模拟。补上地下通道派遣中和待领取队员的口味及今日参与标记。新增地下通道超时重试、老虎机双倍率推荐和执行。优化世界交换过期筛选、闪光图鉴、收藏形态名和更新提醒。'],
         ['1.3.110', '进入游戏及每隔 30 分钟检查插件版本。发现新版时悬浮按钮显示红点，展开后可点「立即更新」。点版本号可手动检查。适配 a1d85fb417 的精英与传说超级团体战配队、地下通道进度、图鉴、路闪、游戏城、世界交换和挂机经验统计，修正异色首领的属性加成。'],
         ['1.3.109', '适配游戏构建 a1d85fb417 的孵蛋预测、本地与服务器开蛋提示、指定神兽捕获、特殊获取、地下通道召回与多主题配队、晶洞预测。'],
         ['1.3.108', '适配游戏构建 a8d6877e98 的路闪、固定神兽、游戏城、图鉴补全、世界交换、地下通道队伍进度、闪光图鉴和挂机经验统计。修复传说超级团体战及精英配队在部分版本无法读取基础数据的问题，校正天气和临时现象对图鉴路线的影响。'],
@@ -454,16 +455,21 @@
     // Several independent previews can run at once; a stopped job releases only its own hold.
     const runningPreviews = new Set();
 
+    function captureInProgress(adv) {
+        // A live shiny or capture animation can precede the next local autosave.
+        return !!(adv?.pending || adv?.battle?.enemies?.some(enemy => enemy?.shiny) ||
+            document.querySelector('.cu-veil, #enemy-slot .enemy.in-ball, #screen-adventure.active #enemy-slot .enemy:not(.fxclone) .wrap > img[src*="/shiny/"]'));
+    }
+
     function protectedAdventure(adv) {
-        return !!(adv?.zone || adv?.tower || adv?.event || adv?.league || adv?.pending ||
-            adv?.battle?.enemies?.some(enemy => enemy?.shiny));
+        return !!(adv?.zone || adv?.tower || adv?.event || adv?.league || captureInProgress(adv));
     }
 
     function ordinaryAdventure(save) {
         const adv = save?.adv;
         return save?.team?.length && adv && !protectedAdventure(adv) &&
             document.querySelector('#screen-adventure.active') &&
-            !document.querySelector('.title-fx, .cu-veil, body.launching, body.titled, #evt-pick.open, #screen-trade.active, #enemy-slot .enemy.in-ball');
+            !document.querySelector('.title-fx, body.launching, body.titled, #evt-pick.open, #screen-trade.active');
     }
 
     function mountUpdateReentry(panel, automation) {
@@ -505,15 +511,30 @@
         let elapsed = 0;
         let lastTick = null;
         let unloading = false;
+        let idleAfter = 0;
+        const noteUse = event => {
+            if (event.isTrusted) idleAfter = performance.now() + 10000;
+        };
+        for (const type of ['pointerdown', 'pointerup', 'keydown', 'wheel', 'input'])
+            document.addEventListener(type, noteUse, {capture:true, passive:true});
+        function userBusy() {
+            const focused = document.activeElement?.shadowRoot?.activeElement || document.activeElement;
+            return performance.now() < idleAfter || !!focused?.isContentEditable ||
+                !!focused?.matches?.('textarea,select,input:not([type=button],[type=checkbox],[type=radio],[type=submit])');
+        }
+        function canRefreshHere() {
+            return !!document.querySelector('#screen-adventure.active, .sleep-fx') && !userBusy();
+        }
         // Only tasks with a resumable checkpoint may be interrupted.
         function blocksRefresh() {
             return handoff?.restoring || plan?.requesting || (automation.owner && !current()?.canReload());
         }
-        function markReturn() {
+        function markReturn(retryAt) {
             try {
                 // Delay both the timer and the game's update prompt, even without a queue.
                 if (document.querySelector('#evt-pick.open, #screen-trade.active, #enemy-slot .enemy.in-ball')) return false;
                 if (automation.owner ? !current()?.saveReturn(false) : protectedAdventure(pcSnapshot()?.adv)) return false;
+                if (retryAt && plan?.restoring && !plan.retryUpdate(retryAt)) return false;
                 sessionStorage.setItem(key, String(Date.now()));
                 return true;
             } catch { return false; }
@@ -527,7 +548,7 @@
                 else if (blocksRefresh()) text += ' · 自动任务占用，计时暂停';
                 else if (runningPreviews.size) text += ' · 模拟计算中，已暂停';
                 else if (remaining) text += ` · 剩余 ${remaining} 分钟`;
-                else text += ' · 等待可刷新';
+                else text += ' · 等待回到冒险或休眠页，停止操作 10 秒后刷新';
             }
             if (caption.textContent !== text) caption.textContent = text;
         }
@@ -539,7 +560,7 @@
                 document.querySelector('.screen.active, .sleep-fx');
             lastTick = playing ? now : null;
             updateCaption();
-            if (!playing || elapsed < refreshInterval || unloading ||
+            if (!playing || elapsed < refreshInterval || unloading || !canRefreshHere() ||
                 document.querySelector('#modal-root.open, #screen-trade.active, #enemy-slot .enemy.in-ball')) return;
             if (!markReturn()) return;
             unloading = true;
@@ -563,9 +584,10 @@
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
             // A regular refresh may land on the old build with a new update prompt.
             // Allow one immediate second reload without creating a reload loop.
-            if (isVisible(reload) && !clicked.has(reload) && (Date.now() - started >= timeout || wild?.canRetryUpdate())) {
-                if (!markReturn()) return;
-                started = Date.now();
+            if (isVisible(reload) && !clicked.has(reload) && (Date.now() - started >= timeout || handoff?.canRetryUpdate())) {
+                const at = Date.now();
+                if (userBusy() || !markReturn(at)) return;
+                started = at;
                 wild?.retryUpdate(started);
                 clicked.add(reload);
                 reload.click();
@@ -590,8 +612,9 @@
                 returning = handoff.restoring;
             } else if (Date.now() - readySince >= 3000) returning = false;
         }
+        automation.userBusy = userBusy;
         automation.refreshQueue = () => {
-            if (unloading || document.hidden || runningPreviews.size || !plan?.canReload() ||
+            if (unloading || document.hidden || runningPreviews.size || !plan?.canReload() || !canRefreshHere() ||
                 document.querySelector('#modal-root.open') || !markReturn()) return false;
             unloading = true;
             location.reload();
@@ -900,6 +923,14 @@
             } catch { halt('无法核对存档，请手动开始队列。'); }
             return !!restoring;
         }
+        function retryUpdate(at) {
+            if (!restoring || restoring.retried) return false;
+            // Some browsers skip pagehide on reload. Write the verified handoff before the click.
+            const next = {...restoring, at, retried:true};
+            sessionStorage.setItem(returnKey, JSON.stringify(next));
+            restoring = next;
+            return true;
+        }
         function resume() {
             if (!restoring) return;
             try {
@@ -956,8 +987,9 @@
             notice(badData ? '队列数据损坏，请清空后重新添加。' : '');
             return true;
         }
-        function pending(save) {
-            return items.filter(item => !handlers[item.owner]?.done(item.config, save));
+        function pending(save, resumeState) {
+            return items.filter(item => !handlers[item.owner]?.done(item.config, save,
+                item === resumeState?.item ? resumeState.state : deferred.get(item)?.state));
         }
         function add(item) {
             if (active || requesting || restoring) throw Error('任务队列运行中，请先停止再编辑。');
@@ -1089,14 +1121,14 @@
                 const save = local();
                 if (!key || key !== account(save) || localStorage.getItem(key) !== raw)
                     throw Error('账号或队列变化，已停止。');
-                const next = pending(save);
+                const next = pending(save, resumeState);
                 if (next.length !== items.length) write(next);
                 if (!items.length) return halt('任务队列已完成。', 'complete');
                 if (!resumeState && mode.checked && save?.team?.length && save.adv && !save.adv.tower &&
                     !save.adv.event && !save.adv.league && (protectedAdventure(save.adv) || document.hidden ||
                     document.querySelector('#modal-root.open, .cu-veil, #evt-pick.open, #enemy-slot .enemy.in-ball')))
                     return waitForConditions();
-                if (!mode.checked && (save?.adv?.pending || save?.adv?.battle?.enemies?.some(enemy => enemy?.shiny) ||
+                if (!mode.checked && (captureInProgress(save?.adv) ||
                     document.querySelector('#modal-root.open, .cu-veil, #evt-pick.open, #enemy-slot .enemy.in-ball')))
                     throw Error('请先处理当前战斗或弹窗，再启动队列。');
                 if (!save?.team?.length || !save.adv || save.adv.zone || save.adv.tower || save.adv.event ||
@@ -1155,6 +1187,7 @@
             } catch (error) { halt('队列读取失败 · ' + error.message); }
         }
         automation.taskQueue = {add, guard, ended, canReload, saveReturn, takeReturn, checkReturn, resume,
+            canRetryUpdate: () => !!restoring && !restoring.retried, retryUpdate,
             defer, stop: message => halt(message || '已停止队列。', message ? 'error' : 'stop'),
             get allowsDefer() { return mode.checked; },
             get deferring() { return deferring; },
@@ -1635,7 +1668,7 @@
                 const adventure = document.getElementById('screen-adventure');
                 if (!adventure?.classList.contains('active')) return;
                 const state = save?.adv;
-                if (state?.zone || state?.league || state?.tower || state?.event
+                if (!state || protectedAdventure(state)
                     || document.querySelector('#modal-root.open')) return;
 
                 const now = Date.now();
@@ -2144,9 +2177,16 @@
         return {place, progress, destination, available};
     }
 
-    function spiritombCatchCount(save) {
-        const entry = save?.dex?.[442];
+    function specialCatchCount(save, id) {
+        const entry = save?.dex?.[id];
         return Number(Array.isArray(entry) ? entry[0] : entry?.caught) || 0;
+    }
+
+    // Keep the menu's warehouse-only rule. A capture during a running task may
+    // go directly into an empty party slot, including just before a reload.
+    function specialCaptureCompleted(target, save, baseline) {
+        return target.id === baseline?.id && isCounter(baseline.count) &&
+            specialCatchCount(save, target.id) > baseline.count;
     }
 
     function specialAvailability(target, save, now, warehouse = specialWarehouse(save)) {
@@ -2198,6 +2238,8 @@
                 return {temporary: true, reason: `当前${WEATHER_NAMES[weather] ?? '晴朗'}，需要${target.skies.map(key => WEATHER_NAMES[key]).join('或')}`, place};
             }
         }
+        if (!destination.item && save.adv.capture?.on === false)
+            return {reason: '请先开启游戏的自动捕捉', place};
         return {destination, place};
     }
 
@@ -2264,7 +2306,7 @@
 
         let active = null;
         let activeSite = null;
-        let initialSpiritombCount = 0;
+        let captureBaseline;
         let displayedSpiritombProgress;
         let retryAt = 0;
         let rounds = 0;
@@ -2280,9 +2322,10 @@
         const targetKey = entry => [entry.id, entry.region, entry.daily, entry.once, entry.place].join('/');
         const findTarget = key => SPECIAL_TARGETS.find(entry => targetKey(entry) === key);
         (automation.queueHandlers ??= Object.create(null)).special = {
-            done(key, save) {
+            done(key, save, checkpoint) {
                 const target = findTarget(key);
                 return target && (specialWarehouse(save)?.has(target.id) ||
+                    specialCaptureCompleted(target, save, checkpoint?.capture) ||
                     (target.id === 637 && !!larvestaProgress(save)));
             },
             wait(key) {
@@ -2292,7 +2335,7 @@
                 const result = specialAvailability(target, save, now, warehouse);
                 return result.temporary ? result.reason : '';
             },
-            checkpoint: () => ({site:activeSite}),
+            checkpoint: () => ({site:activeSite, capture:captureBaseline}),
             run(key, snapshot, checkpoint) {
                 const target = findTarget(key);
                 if (!target || !supported()) throw Error('当前游戏版本无法确认特殊目标。');
@@ -2301,7 +2344,7 @@
                 if (!result.destination) throw Error(target.name + ' · ' + (result.reason || '可用条件已变化。'));
                 if (checkpoint?.site && checkpoint.site !== result.destination.site) throw Error('今日热点已更换，请重新读取。');
                 scanned = true;
-                start(target);
+                start(target, checkpoint?.capture);
             },
             cancel: () => stop('已停止队列中的特殊获取。'),
         };
@@ -2389,6 +2432,7 @@
         function stop(message, success = false) {
             active = null;
             activeSite = null;
+            captureBaseline = null;
             taskControl.stop(success, message);
             stopButton.hidden = true;
             status.textContent = message;
@@ -2419,8 +2463,8 @@
             const {save, now} = inspect();
             if (automation.taskQueue?.guard('special', save) === false || automation.monitor?.protect('special',save)) return;
             const result = specialAvailability(active, save, now, warehouse);
-            if (active.id === 442 && spiritombCatchCount(save) > initialSpiritombCount) {
-                stop('花岩怪已捕获，自动重开已停止。', true);
+            if (specialCaptureCompleted(active, save, captureBaseline)) {
+                stop((active.item ? '牙牙' : active.name) + '已捕获，自动重开已停止。', true);
                 return;
             }
             if (active.id === 442 && result.progress !== displayedSpiritombProgress) display();
@@ -2456,7 +2500,7 @@
                 return;
             }
             if (!document.querySelector('#screen-adventure.active')
-                || document.querySelector('#modal-root.open, #enemy-slot .enemy.in-ball')) return;
+                || document.querySelector('#modal-root.open, .cu-veil, #enemy-slot .enemy.in-ball')) return;
             if (state.chapter === target.chapter) {
                 if (!Array.isArray(state.nodes) || !state.nodes.length || !Number.isSafeInteger(state.node)) {
                     stop('已停止 · 存档尚未记录可确认的章节路线。');
@@ -2487,7 +2531,7 @@
             status.textContent = `${target.name} · 已换章或重开 ${rounds} 次，正在核对新路线`;
         }
 
-        function start(target) {
+        function start(target, baseline) {
             if (automation.owner) {
                 status.textContent = '同一时间只能运行一个目标，请先停止其他自动捕获。';
                 return;
@@ -2499,7 +2543,8 @@
                 return;
             }
             active = target;
-            if (target.id === 442) initialSpiritombCount = spiritombCatchCount(save);
+            captureBaseline = baseline?.id === target.id && isCounter(baseline.count)
+                ? baseline : {id:target.id, count:specialCatchCount(save, target.id)};
             activeSite = result.destination.site ?? null;
             rounds = 0;
             retryAt = 0;
@@ -3410,20 +3455,35 @@
         return owner === friendOwner ? friendCards : null;
     }
 
-    // A five-minute recommendation can be stale as soon as a loan is listed or used.
-    function eliteLoanKey(save, now, cards) {
-        const {year, month, day} = parisDateParts(now);
-        const today = [year, month, day].join('-');
+    // Refreshes can reorder identical offers. Only a change of friendship tier
+    // affects loot or battle strength. Keep identity and availability checks.
+    function loanInputs(save, today, cards) {
+        if (!cards) return null;
         const used = save.fl?.day === today && save.fl.used;
         const sent = save.under?.day === today && save.under.used;
         const away = new Set((save.under?.slots || []).flatMap(s => s?.team || s?.mons?.map(m => m.uid) || []));
         // A removed offer can still consume one of that friend's three daily slots.
-        const usedIds = Object.keys(used || {});
-        const offers = cards?.map(c => {
+        const counts = new Map();
+        for (const key of Object.keys(used || {})) if (friendUID(key)) {
+            const owner = key.split(':')[1];
+            counts.set(owner, (counts.get(owner) || 0) + 1);
+        }
+        // CONFIG.FRIENDS.LEVELS in the verified builds with loans.
+        const levels = [1, 15, 40, 80];
+        return cards.map(c => {
             const uid = 'f:' + c.from + ':' + c.u;
-            const count = usedIds.filter(key => key.startsWith('f:' + c.from + ':')).length;
-            return [c, count, !!(used?.[uid] || sent?.[uid] || away.has(uid)), save.fl?.fp?.[c.from]];
-        });
+            const points = save.fl?.fp?.[c.from];
+            const local = c.since && points?.[1] === c.since ? +points[0] || 0 : 0;
+            const total = (+c.pts || 0) + (c.since ? local + (+c.incoming || 0) : 0);
+            return [uid, c.since, c.name, c.id, c.level, !!c.shiny, c.rank || 0, c.sb, loanTasteKey(c.taste),
+                counts.get(c.from) || 0, !!(used?.[uid] || sent?.[uid] || away.has(uid)), levels.filter(v => total >= v).length];
+        }).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+    }
+
+    function eliteLoanKey(save, now, cards) {
+        const {year, month, day} = parisDateParts(now);
+        const today = [year, month, day].join('-');
+        const offers = loanInputs(save, today, cards);
         return JSON.stringify([trainerKey(save), today, save.adv?.unlocked, save.adv?.badges, offers]);
     }
 
@@ -3892,10 +3952,15 @@
         // Keep interchangeable copies in the same bucket (including all Mega forms).
         // A bucket with >= k members can supply at most one member to each of k teams.
         const strength = new Map();
-        function reserveTeams(game, mons, limit) {
+        function reserveTeams(game, mons, limit, committed = []) {
             if (limit <= 0) return [];
             const groups = new Map();
             const score = mon => strength.get(mon.uid) || 0;
+            const borrowed = new Map();
+            for (const mon of committed) if (mon.lent) {
+                const owner = mon.lent.from;
+                borrowed.set(owner, (borrowed.get(owner) || 0) + 1);
+            }
             for (const mon of mons) {
                 const group = mon.lent ? 'friend-loan' : game.beingOf(mon);
                 if (!groups.has(group)) groups.set(group, []);
@@ -3905,22 +3970,46 @@
             for (const pool of pools) pool.sort((a, b) => score(b) - score(a));
             for (let count = Math.min(limit, Math.floor(mons.length / 3)); count > 0; count--) {
                 if (pools.reduce((sum, pool) => sum + Math.min(pool.length, count), 0) < count * 3) continue;
-                const left = pools.map(pool => pool.slice(0, count));
+                // Keep alternate lenders and species in the loan pool. A greedy
+                // first team may otherwise make the last legal team impossible.
+                const left = pools.map(pool => pool[0].lent ? pool.slice() : pool.slice(0, count));
                 const teams = [];
-                for (let k = count; k > 0; k--) {
+                let budget = 6000;
+                function complete(k) {
+                    if (!k) return true;
+                    if (left.reduce((n, pool) => n + Math.min(k, pool.length), 0) < k * 3) return false;
                     const team = [];
                     const choices = left.filter(pool => pool.length).sort((a, b) =>
                         Number(b.length >= k) - Number(a.length >= k) || score(b[0]) - score(a[0]));
-                    for (const pool of choices) {
-                        const i = pool.findIndex(mon => team.every(other => !game.teamApart(other, mon) && game.beingOf(other) !== game.beingOf(mon)));
-                        if (i < 0) continue;
-                        team.push(pool.splice(i, 1)[0]);
-                        if (team.length === 3) break;
+                    function fill(start) {
+                        if (team.length === 3) {
+                            teams.push(team);
+                            if (complete(k - 1)) return true;
+                            teams.pop();
+                            return false;
+                        }
+                        for (let j = start; j <= choices.length - (3 - team.length); j++) {
+                            const pool = choices[j];
+                            for (let i = 0; i < pool.length; i++) {
+                                if (--budget < 0) return false;
+                                const mon = pool[i], owner = mon.lent?.from;
+                                const used = borrowed.get(owner) || 0;
+                                if (mon.lent && used >= mon.lent.remaining) continue;
+                                if (team.some(other => game.teamApart(other, mon) || game.beingOf(other) === game.beingOf(mon))) continue;
+                                pool.splice(i, 1);
+                                team.push(mon);
+                                if (mon.lent) borrowed.set(owner, used + 1);
+                                if (fill(j + 1)) return true;
+                                if (mon.lent) borrowed.set(owner, used);
+                                team.pop();
+                                pool.splice(i, 0, mon);
+                            }
+                        }
+                        return false;
                     }
-                    if (team.length < 3) break;
-                    teams.push(team);
+                    return fill(0);
                 }
-                if (teams.length === count) return teams;
+                if (complete(count)) return teams;
             }
             return [];
         }
@@ -4287,7 +4376,7 @@
                     const spent = new Set(best.team.map(mon => mon.uid));
                     const remaining = held.length ? ug.left() - held.length - 1 : 0;
                     const spare = available.filter(mon => !assignment.has(mon.uid) && free(mon, spent));
-                    await report([best], reserveTeams(game, spare, remaining));
+                    await report([best], reserveTeams(game, spare, remaining, best.team.map(mon => roster.get(mon.uid))));
                     return;
                 }
                 // Keep the highest-yield original recommendation. Only re-evaluate a theme if a prior
@@ -4305,7 +4394,8 @@
                     if (plan.length >= limit || !original.team) break;
                     let pick = original;
                     const fixed = need(original.bay);
-                    if (original.team.some(mon => !free(mon, reserved))) {
+                    // Display rows expose "loan", while the simulation uses "lent".
+                    if (original.team.some(mon => !free(roster.get(mon.uid), reserved))) {
                         const {theme, screen, retest, evaluate, measured} = searches.get(original.bay);
                         const remaining = rosterFor(original.bay).filter(mon => free(mon, reserved));
                         if (remaining.length < 3) continue;
@@ -4342,7 +4432,7 @@
                     // Reject a local improvement that would strand the last few trips.
                     const keep = Math.max(0, reserves.length - 1);
                     const spent = new Set([...reserved, ...pick.team.map(mon => mon.uid)]);
-                    let after = reserveTeams(game, reservePool(spent), goal - plan.length - 1);
+                    let after = reserveTeams(game, reservePool(spent), goal - plan.length - 1, [...spent].map(uid => roster.get(uid)));
                     if (!fixed.length && after.length < keep) {
                         const allowed = new Set(rosterFor(original.bay).map(mon => mon.uid));
                         const fallback = reserves.find(team => team.every(mon => allowed.has(mon.uid) && free(mon, reserved)));
@@ -4373,7 +4463,7 @@
     }
 
     // Parse only data literals from a previously verified game bundle, never executable source.
-    function undergroundPortableData(bundle, save, now) {
+    function undergroundPortableData(bundle, save, now, catalogueOnly = false) {
         const invalid = () => { throw Error('无法识别当前游戏的基础数据，请更新插件。'); };
         const token = /"(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*|![01]|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/iy;
         let cursor;
@@ -4534,6 +4624,8 @@
             if (next?.length) evolutions[key] = next;
             else delete evolutions[key];
         }
+        // The Pokédex never simulates moves or constructs underground guards.
+        if (catalogueOnly) return {readAt:at, dex, forms, config, story, evolutions};
         const additions = field('=', after('}const ', cursor));
         for (const [id, rows] of Object.entries(additions)) dex[id].learn = [...dex[id].learn, ...rows.filter(([, key]) => moves[key])];
         for (const mon of Object.values(dex)) {
@@ -5218,9 +5310,25 @@
     });
     function startUndergroundPreview(run, native, bundle, input, receive) {
         const {signal} = run.controller;
-        let batch, url, startup;
+        let batch, url, startup, watchdog;
+        function monitor() {
+            clearTimeout(watchdog);
+            if (signal.aborted || document.hidden) return;
+            watchdog = setTimeout(() => {
+                if (signal.aborted || document.hidden) return;
+                dispose();
+                receive({type:'error', stalled:true, message:'前台 90 秒没有模拟进展，已停止。原方案仍保留。'});
+            }, 90000);
+        }
+        function deliver(message) {
+            if (signal.aborted) return;
+            if (['loans', 'progress', 'partial'].includes(message.type)) monitor();
+            else clearTimeout(watchdog);
+            receive(message);
+        }
         function dispose() {
             clearTimeout(startup);
+            clearTimeout(watchdog);
             const workers = batch;
             batch = null;
             for (const worker of workers || []) worker.terminate();
@@ -5232,37 +5340,38 @@
             if (batch && !batch.started) estimate();
         }
         document.addEventListener('securitypolicyviolation', blocked);
+        document.addEventListener('visibilitychange', monitor);
         signal.addEventListener('abort', () => {
             document.removeEventListener('securitypolicyviolation', blocked);
+            document.removeEventListener('visibilitychange', monitor);
             dispose();
             if (url) URL.revokeObjectURL(url);
         }, {once: true});
 
-        const sleep = () => new Promise(resolve => setTimeout(resolve, 0));
+        const sleep = () => new Promise(resolve => setTimeout(resolve, run.lowLoad ? 12 : 0));
         async function estimate() {
             if (signal.aborted || run.identity.approximate) return;
             dispose();
             run.identity.approximate = true;
-            receive({type: 'retry', message: '正在本机逐回合模拟地下通道…'});
+            monitor();
+            receive({type: 'retry', message: run.lowLoad ? '正在本机低负载重试…' : '正在本机逐回合模拟地下通道…'});
             try {
                 await sleep();
                 if (signal.aborted) return;
                 const runtime = undergroundPortableRuntime(bundle, input.raw, input.now, run.identity.build);
                 let last = performance.now();
                 async function checkpoint() {
-                    if (performance.now() - last >= 12) {
+                    if (performance.now() - last >= (run.lowLoad ? 6 : 12)) {
                         await sleep();
                         last = performance.now();
                     }
                     if (signal.aborted) throw Error('模拟已停止。');
                 }
-                const channel = {postMessage(message) {
-                    if (!signal.aborted) receive(message);
-                }};
+                const channel = {postMessage: deliver};
                 runUndergroundTeamWorker(null, channel, checkpoint, runtime);
                 await channel.onmessage({data: input});
             } catch (error) {
-                if (!signal.aborted) receive({type: 'error', message: '本机模拟未完成。' + error.message});
+                deliver({type: 'error', message: '本机模拟未完成。' + error.message});
             }
         }
         function launch(helperCount, retried) {
@@ -5299,7 +5408,7 @@
                     if (!current()) return;
                     if (data.type !== 'ready') {
                         if (data.type === 'loans' || data.type === 'progress') clearTimeout(startup);
-                        receive(data);
+                        deliver(data);
                         return;
                     }
                     workers.started = true;
@@ -5330,6 +5439,7 @@
                 };
             } catch { retry(); }
         }
+        if (run.lowLoad) return estimate();
         const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad/i.test(navigator.userAgent);
         const cores = navigator.hardwareConcurrency || 2;
         launch(mobile || typeof MessageChannel !== 'function' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0, false);
@@ -7247,6 +7357,19 @@
         return {suggested, waves, possible, trips};
     }
 
+    // Legacy slots may not carry a bay number. Assign them before checking any empty bay.
+    function bayLayout(under) {
+        const slots = under.slots || [];
+        const size = Math.max(slots.length, 1 + Math.min(3, under.extra || 0));
+        const occupied = new Map(), legacy = [];
+        for (const slot of slots) {
+            if (Number.isInteger(slot.bay) && slot.bay >= 0 && slot.bay < size && !occupied.has(slot.bay)) occupied.set(slot.bay, slot);
+            else legacy.push(slot);
+        }
+        for (let i = 0; i < size && legacy.length; i++) if (!occupied.has(i)) occupied.set(i, legacy.shift());
+        return {size, occupied};
+    }
+
     function mountUndergroundTeams(view, automation = {owner: null}) {
         const screen = () => document.querySelector('#screen-underground.active #ug-root');
         let snapshotRaw, snapshot;
@@ -7279,19 +7402,6 @@
             if (running !== run) return;
             root.querySelector('[data-ug-tab="exp"]')?.click();
             await until(run, () => screen()?.querySelector('[data-ug-bays]'), 4000, '探险槽位尚未加载。');
-        }
-
-        // Legacy slots may not carry a bay number. Assign them before checking any empty bay.
-        function bayLayout(under) {
-            const slots = under.slots || [];
-            const size = Math.max(slots.length, 1 + Math.min(3, under.extra || 0));
-            const occupied = new Map(), legacy = [];
-            for (const slot of slots) {
-                if (Number.isInteger(slot.bay) && slot.bay >= 0 && slot.bay < size && !occupied.has(slot.bay)) occupied.set(slot.bay, slot);
-                else legacy.push(slot);
-            }
-            for (let i = 0; i < size && legacy.length; i++) if (!occupied.has(i)) occupied.set(i, legacy.shift());
-            return {size, occupied};
         }
 
         // Lock exactly one saved individual, never the first matching species. No game
@@ -7809,9 +7919,9 @@
         // Keep at most four validated results in memory. Only combat, availability,
         // reward and exploration inputs matter, not every adventure tick or coin.
         async function previewKey(save, identity, friends, held) {
-            const {adv, under, fl} = save;
+            const {adv, under} = save;
             const roster = (save.fmt === 2 ? save.mz?.m : save.mons) || [];
-            const values = [identity, held, friends, fl?.day, fl?.used, fl?.fp, save.fmt, save.mz?.r,
+            const values = [identity, held, loanInputs(save, identity.day, friends), save.fmt, save.mz?.r,
                 under?.day, under?.used, under?.n, under?.sent, under?.extra, under?.next, under?.best, under?.top, slotsOf(save), teamsOf(save),
                 save.candy?.run?.mons?.map(mon => mon.src), save.travel, save.link, adv?.unlocked, adv?.badges, adv?.gifts,
                 save.wb?.live, !!save.seen?.[493], save.mega, save.team, save.road,
@@ -8285,7 +8395,7 @@
 
         sendWave.addEventListener('click', () => sendSaved(pickedRows(), true));
         button.addEventListener('click', () => start({refreshLoans: true}));
-        async function start({saved, focus, previousPool, refreshLoans = false}) {
+        async function start({saved, focus, previousPool, refreshLoans = false, lowLoad = false}) {
             clearTimeout(replanTimer);
             replanTimer = null;
             if (running) {
@@ -8302,7 +8412,7 @@
                 status.textContent = '请先停止其他自动任务，再派遣。';
                 return;
             }
-            const run = {controller: new AbortController(), sending: !!saved, feature: 'underground'};
+            const run = {controller: new AbortController(), sending: !!saved, feature: 'underground', lowLoad};
             if (saved) automation.owner = 'underground';
             running = run;
             lockBox.open = false;
@@ -8380,7 +8490,7 @@
                     throw Error('其他坑的队伍或好友额度已变化，请重新核对。');
                 const signature = await previewKey(initial, run.identity, friends, held);
                 if (running !== run) return;
-                const cached = previews.get(signature);
+                const cached = !lowLoad && previews.get(signature);
                 let drawnAt = -Infinity;
                 const receive = data => {
                     if (running !== run) return;
@@ -8409,8 +8519,17 @@
                         return;
                     }
                     output.replaceChildren();
-                    if (data.type === 'error') output.append(element('p', data.message, 'notice'));
-                    else {
+                    if (data.type === 'error') {
+                        output.append(element('p', data.message, 'notice'));
+                        if (data.stalled) {
+                            const retry = element('button', '低负载重试');
+                            retry.type = 'button';
+                            retry.addEventListener('click', () => {
+                                if (!running) start({focus, previousPool, lowLoad:true});
+                            });
+                            output.append(retry);
+                        }
+                    } else {
                         const {best, results, unknown, available} = data;
                         try { remember(run, data); }
                         catch (error) {
@@ -8832,7 +8951,8 @@
 
     function mountPokemonBadges() {
         const selector = '.pc-cell[data-uid], #team-mini .slot[data-uid], #team-slots .slot[data-uid], #evt-team .slot[data-uid]';
-        let underground, eventTeams;
+        const slotSelector = '.ug-slot.full[data-ug-slot], .ug-bay[data-bay] .ug-slots > .ug-slot.full.lock, .ug-bay[data-bay] .ug-rc-f > .ug-rc-m[data-i]';
+        let underground, eventTeams, expeditions;
         const tastes = new Map();
         const stats = ['atk', 'def', 'spa', 'spd', 'spe'];
         function hasTaste(taste) {
@@ -8960,7 +9080,7 @@
             if (raw === lastRaw) return;
             lastRaw = raw;
             tastes.clear();
-            underground = eventTeams = dex = shinyDex = null;
+            underground = eventTeams = expeditions = dex = shinyDex = null;
             const save = pcSnapshot(raw);
             if (isObject(save?.dex) && (save.fmt == null || save.fmt === 2)) dex = save.dex;
             const locked = save?.adv?.unlocked < 66; // First Unova chapter
@@ -8971,6 +9091,17 @@
                 const data = packed ? mon[7] : mon;
                 const uid = data?.uid ?? mon?.[0];
                 if (uid && !locked && hasTaste(data?.taste)) tastes.set(uid, data.taste);
+            }
+            // Dispatched members leave the PC. Even packed saves keep their
+            // snapshots in slot.mons, including only the loan's shared fields.
+            if (Array.isArray(underground?.slots) && underground.slots.length) {
+                expeditions = bayLayout(underground).occupied;
+                if (!locked) for (const slot of expeditions.values()) {
+                    if (!Array.isArray(slot.mons)) continue;
+                    for (const mon of slot.mons) {
+                        if (mon?.uid && hasTaste(mon.taste)) tastes.set(mon.uid, mon.taste);
+                    }
+                }
             }
         }
 
@@ -8992,7 +9123,11 @@
                 > :is(.slot,.ug-slot,.pc-cell) { margin-bottom:42px; align-self:start; }
             html.pc-tastes :is(#team-slots,#team-mini,#evt-team,.ug-slots,.evt-lend-grid)
                 > :is(.slot,.ug-slot,.pc-cell):has(> .pc-taste-badge) { overflow:visible; }
-            :is(.pc-cell,.slot,.ug-slot) > .pc-taste-badge {
+            /* The pickup overlay replaces the live team visually. Reserve the
+               same two lines below its portraits without covering XP or loot. */
+            html.pc-tastes .ug-rc-f:has(> .ug-rc-m > .pc-taste-badge) > .ug-rc-m {
+                margin-bottom:42px; overflow:visible; }
+            :is(.pc-cell,.slot,.ug-slot,.ug-rc-m) > .pc-taste-badge {
                 position:absolute; top:calc(100% + 5px); left:-2px; right:-2px; z-index:2;
                 display:flex; flex-direction:column; justify-content:center; align-items:stretch;
                 container:pc-taste / inline-size; height:36px; padding:1px 0; border-radius:6px;
@@ -9032,13 +9167,13 @@
                 font:800 11px/1 system-ui,sans-serif; }
             @media (max-width:640px) { .pc-under-badge { width:12px; height:12px; font-size:10px; } }
 
-            :is(.slot, .ug-slot) > .pc-under-badge { top:1px; right:1px; width:11px; height:11px; font-size:9px; }
+            :is(.slot, .ug-slot, .ug-rc-m) > .pc-under-badge { top:1px; right:1px; width:11px; height:11px; font-size:9px; }
         `));
         // A virtualized box recycles rows as the user scrolls. Paint new cards before
         // the next frame without re-reading a large save on every scroll event.
         function paintCards() {
             const cards = document.querySelectorAll(selector);
-            const slots = document.querySelectorAll('.ug-slot.full[data-ug-slot]');
+            const slots = document.querySelectorAll(slotSelector);
             if (!cards.length && !slots.length) return;
             let used;
             try {
@@ -9046,8 +9181,18 @@
                 if (underground?.day === `${year}-${month}-${day}`) used = underground.used;
             } catch {}
             for (const slot of slots) {
-                const [bay, index] = slot.dataset.ugSlot.split('.');
-                const uid = eventTeams?.['under:' + bay]?.[index];
+                let uid;
+                if (slot.dataset.ugSlot != null) {
+                    const [bay, index] = slot.dataset.ugSlot.split('.');
+                    uid = eventTeams?.['under:' + bay]?.[index];
+                } else {
+                    // The game renders both in-flight and pickup cards in slot.mons
+                    // order. Never infer identity from species, name or eventTeams.
+                    const bay = slot.closest('.ug-bay[data-bay]');
+                    const active = !bay.querySelector('[data-ug-paid]') && expeditions?.get(Number(bay.dataset.bay));
+                    const index = slot.dataset.i == null ? Array.prototype.indexOf.call(slot.parentElement.children, slot) : Number(slot.dataset.i);
+                    uid = active?.mons?.[index]?.uid;
+                }
                 updateParticipation(slot, uid, used);
                 updateTaste(slot, uid);
             }
@@ -9067,7 +9212,7 @@
             }
             refreshFamily();
             tasteControls();
-            if (lastRaw !== undefined && !document.querySelector(selector + ',.ug-slot.full[data-ug-slot]')) return;
+            if (lastRaw !== undefined && !document.querySelector(selector + ',' + slotSelector)) return;
             try { readBadges(); } catch { tastes.clear(); }
             document.documentElement.classList.toggle('pc-tastes', showTaste && tastes.size > 0);
             lastPaint = Date.now();
@@ -9076,7 +9221,7 @@
         let scheduled = false, lastPaint = 0;
         const gridObserver = new MutationObserver(records=>{
             if (scheduled || document.hidden || !records.some(r => r.type === 'attributes' ||
-                (r.addedNodes.length && r.target.matches?.('.vg-block,#pc-grid,#evt-pc,#pen-grid,#team-mini,#team-slots,#evt-team,.ug-slots,.evt-lend-grid')))) return;
+                (r.addedNodes.length && r.target.matches?.('.vg-block,#pc-grid,#evt-pc,#pen-grid,#team-mini,#team-slots,#evt-team,.ug-slots,.ug-veil,.evt-lend-grid')))) return;
             scheduled = true;
             requestAnimationFrame(()=>{
                 scheduled = false;
@@ -9994,7 +10139,7 @@
                     return;
                 }
             }
-            if (state.pending || state.battle?.enemies?.some(enemy => enemy?.shiny)) return;
+            if (captureInProgress(state)) return;
             if (now < farm.next) return;
             farm.next = now + (isBoss ? 10000 : 3000);
             const entry = mapEntry(chapter);
@@ -10304,6 +10449,10 @@
         }
         function tick() {
             if (!active() || taskControl.paused || document.hidden) return;
+            if (captureInProgress(read())) {
+                status.textContent = '刷联盟中 · 等待闪光战斗或捕捉结束，暂不切图。';
+                return;
+            }
             onMap();
             const now = Date.now();
             if (now >= saveAt) {
@@ -10313,6 +10462,7 @@
             }
             const state = read();
             if (automation.monitor?.protect('league',save)) return;
+            if (captureInProgress(state)) return;
             const problem = missingRequirement(state);
             if (problem) {
                 stopFarm(problem);
@@ -10344,6 +10494,10 @@
                 return;
             }
             const problem = missingRequirement(read());
+            if (captureInProgress(save?.adv)) {
+                status.textContent = '请等闪光战斗或捕捉结束后再开启刷联盟。';
+                return;
+            }
             if (problem || document.querySelector('#modal-root.open, .title-fx, .cu-veil')) {
                 status.textContent = problem || '请先进入游戏并处理弹窗。';
                 return;
@@ -10364,7 +10518,8 @@
         const adventure = document.getElementById('screen-adventure');
         if (adventure) {
             new MutationObserver(() => {
-                if (active() && !taskControl.paused && adventure.classList.contains('active')) onMap();
+                if (active() && !taskControl.paused && !document.hidden &&
+                    adventure.classList.contains('active') && !captureInProgress(read())) onMap();
             }).observe(adventure, {attributes: true, attributeFilter: ['class']});
         }
         document.addEventListener('visibilitychange', tick);
@@ -10491,7 +10646,7 @@
         return engine + ';\n' + bundle.slice(first, last);
     }
 
-    function localDexMap(bundle, save, now, data = undergroundPortableData(bundle, save, now), build, forRoutes = false) {
+    function localDexMap(bundle, save, now, data = undergroundPortableData(bundle, save, now), build, forRoutes = false, tables = {}) {
         const {dex, forms, story, evolutions} = data;
         const fail = () => { throw Error('当前游戏的章节遭遇表无法识别，请刷新游戏后重试。'); };
         const read = marker => {
@@ -10519,11 +10674,12 @@
                 }));
             } catch { fail(); }
         }
-        const chapters = table('CHAPTERS:', '},t.STORY.starterOf');
-        const trades = table('TOWN_TRADES:', ',ITEM_TABLE:');
-        const habitats = read('.HABITATS='), weather = read(',WEATHER:'), stages = read(',STAGE_ODDS:');
-        const safari = read(',SAFARI_DAYS:'), extras = read(',ZONE_EXTRAS:');
-        const forestRules = read(',CONDITIONAL_WILD:').RULES.filter(rule => rule.bg === 'forest' && !rule.area && !rule.place);
+        const {chapters, trades, habitats, weather, stages, safari, extras, forestRules} = tables.routes ??= {
+            chapters:table('CHAPTERS:', '},t.STORY.starterOf'), trades:table('TOWN_TRADES:', ',ITEM_TABLE:'),
+            habitats:read('.HABITATS='), weather:read(',WEATHER:'), stages:read(',STAGE_ODDS:'),
+            safari:read(',SAFARI_DAYS:'), extras:read(',ZONE_EXTRAS:'),
+            forestRules:read(',CONDITIONAL_WILD:').RULES.filter(rule => rule.bg === 'forest' && !rule.area && !rule.place)
+        };
         const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
         const homeZone = /^(Asia\/(Shanghai|Chongqing|Chungking|Harbin|Urumqi|Kashgar)|PRC)$/.test(timezone) ? 'cn' :
             /^(Asia\/(Hong_Kong|Macau|Macao|Tokyo|Seoul|Pyongyang)|Hongkong|Japan|ROK)$/.test(timezone) ? 'east' :
@@ -10544,8 +10700,8 @@
         const regions = chapters.map(c => story.REGIONS.find(r => r.key === (c.reg || 'kanto')));
         const aces = chapters.map((c, i) => c.ace ?? (regions[i].ace[0] + regions[i].ace[1] *
             chapters.slice(0, i).filter((other, j) => regions[i] === regions[j] && other.ace == null).length + (c.aceUp || 0)));
-        const scenes = new Map();
-        for (const match of bundle.matchAll(/\["([^"]+)"\]=\{src:"[^"]+",indoor:!([01])/g)) scenes.set(match[1], match[2] === '0');
+        const scenes = tables.scenes ??= new Map();
+        if (!scenes.size) for (const match of bundle.matchAll(/\["([^"]+)"\]=\{src:"[^"]+",indoor:!([01])/g)) scenes.set(match[1], match[2] === '0');
         const climate = (step, region) => {
             const raw = typeof step.climate === 'string' ? weather.CLIMATES[step.climate] : step.climate;
             const weights = weather.REGION_WEIGHTS?.[region];
@@ -11062,7 +11218,7 @@
                     return;
                 }
             }
-            if (state.pending || state.battle?.enemies?.some(enemy => enemy.shiny) || Date.now() < farm.retryAt) return;
+            if (captureInProgress(state) || Date.now() < farm.retryAt) return;
             farm.retryAt = Date.now() + 3500;
             if (!goChapter(route, state.chapter === route.chapter)) stopFarm('无法进入或重开所选章节，请检查游戏地图。');
         }
@@ -11255,37 +11411,69 @@
     // from the same immutable counters without touching any casino controls.
     function slotBudget({seed, money, counts}, progress, pause) {
         if (!Number.isSafeInteger(money) || money < 0) throw Error('无法读取当前金币。');
-        const units = Math.floor(money / 2500);
-        const rows = [], prefix = [0], lines = 5;
-        const bets = SLOT_MULTIPLIERS.filter(bet => units >= bet);
-        const total = bets.reduce((n, bet) => n + Math.floor(units / bet), 0);
-        let done = 0, partial = 0, offset = 0, last = -1;
+        const units = Math.floor(money / 2500), lines = 5;
+        const bets = SLOT_MULTIPLIERS.filter(b => units >= b).reverse();
+        const starts = bets.map(b => Number(counts[b + 'x' + SLOT_LINE_SETTINGS[lines]] ?? 0));
+        const total = bets.reduce((n, b) => n + Math.floor(units / b), 0);
+        const fixed = [], pairs = new Map(), prefixes = [], cursors = [], ones = [0];
+        const order = (a, b) => b.coins - a.coins || (a.spins + a.extra) - (b.spins + b.extra);
+        let index = 0, offset = 0, done = 0, sum = 0, last = -1;
+        // Each multiplier has its own spin counter. Process the larger ones first.
+        // Bound prefix storage on phones. With very large wallets, walk each larger
+        // sequence backwards once per pair instead of allocating unbounded arrays.
+        function previous(i, count) {
+            if (prefixes[i]) return prefixes[i][count];
+            const cursor = cursors[i];
+            while (cursor.count > count)
+                cursor.value -= predictSlotSpin(seed, bets[i], lines, starts[i] + --cursor.count, true);
+            return cursor.value;
+        }
         function advance() {
             const tick = pause && performance.now();
-            while (rows.length < bets.length) {
-                const bet = bets[rows.length];
-                const spins = Math.floor(units / bet);
-                const start = Number(counts[bet + 'x' + SLOT_LINE_SETTINGS[lines]] ?? 0);
-                if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(start + spins))
-                    throw Error('无法读取 ×' + bet + ' 的转数。');
-                const limit = Math.min(spins, offset + 512);
-                for (; offset < limit; offset++) {
-                    partial += predictSlotSpin(seed, bet, lines, start + offset, true);
-                    if (bet === 1 && offset < bets[bets.length - 1] - 1) prefix.push(partial);
+            while (index < bets.length) {
+                const bet = bets[index], spins = Math.floor(units / bet), start = starts[index];
+                if (!offset) {
+                    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(start + spins))
+                        throw Error('无法读取 ×' + bet + ' 的转数。');
+                    if (bet > 1 && spins <= 500000) prefixes[index] = new Float64Array(spins + 1);
+                    for (let i = 0; i < index; i++)
+                        cursors[i] = {count: fixed[i].spins, value: fixed[i].primary};
+                }
+                const limit = Math.min(spins, offset + 256);
+                while (offset < limit) {
+                    sum += predictSlotSpin(seed, bet, lines, start + offset, true);
+                    offset++;
+                    if (!Number.isSafeInteger(sum)) throw Error('预计游戏币超出可精确计算的范围。');
+                    if (prefixes[index]) prefixes[index][offset] = sum;
+                    if (bet === 1 && offset < bets[0]) ones.push(sum);
+                    const left = units - offset * bet;
+                    for (let i = 0; i < index; i++) {
+                        const high = bets[i];
+                        if (left < high || left % high) continue;
+                        const n = left / high, primary = previous(i, n);
+                        const coins = primary + sum, key = i * bets.length + index, old = pairs.get(key);
+                        if (!Number.isSafeInteger(coins)) throw Error('预计游戏币超出可精确计算的范围。');
+                        if (!old || coins > old.coins)
+                            pairs.set(key, {lines, bet:high, spins:n, primary, second:bet, extra:offset, coins});
+                    }
                     done++;
                 }
                 if (offset === spins) {
-                    const extra = units % bet;
-                    const coins = partial + prefix[extra];
-                    if (!Number.isSafeInteger(coins)) throw Error('预计游戏币超出可精确计算的范围。');
-                    rows.push({lines, bet, spins, primary:partial, extra, coins});
-                    offset = partial = 0;
+                    fixed.push({lines, bet, spins, primary:sum, extra:units % bet});
+                    index++;
+                    sum = offset = 0;
                 }
                 const percent = Math.floor(done * 100 / total);
                 if (percent !== last) { last = percent; progress?.(percent); }
                 if (pause && performance.now() - tick > 10) return pause().then(advance);
             }
-            return rows.sort((a, b) => b.coins - a.coins || (a.spins + a.extra) - (b.spins + b.extra));
+            for (const row of fixed) {
+                row.coins = row.primary + ones[row.extra];
+                if (!Number.isSafeInteger(row.coins)) throw Error('预计游戏币超出可精确计算的范围。');
+            }
+            const mixed = [...pairs.values()].filter(row => row.second !== 1 ||
+                !fixed.some(f => f.bet === row.bet && f.spins === row.spins));
+            return fixed.concat(mixed).sort(order);
         }
         return advance();
     }
@@ -11314,12 +11502,14 @@
             let done = 0, pending = 0, budget = input.money;
             let spent = input.spent;
             const total = best.spins + best.extra;
+            const multiplier = () => done < best.spins ? best.bet : (best.second || 1);
+            let measured = 0, samples = 0, launched = 0;
             const key = bet => bet + 'x3';
             const counts = {...input.counts};
             describeSpin = resumed => {
-                if (resumed && pending) pending = Date.now();
+                if (resumed && pending) { pending = Date.now(); launched = 0; }
                 return {
-                    title: '老虎机', target: '×' + (done < best.spins ? best.bet : 1) + ' 倍计划',
+                    title: '老虎机', target: '×' + multiplier() + ' 倍计划',
                     detail: '已结算 ' + fmt(done) + ' 转 · 剩余预算 ' + fmt(budget) + ' 金币',
                     progress: [done, total],
                 };
@@ -11340,7 +11530,7 @@
                     if (pending && mult.disabled) return;
                     const save = pcSnapshot();
                     if (gameBuild().build !== build || encounterSeed(save) !== input.seed) return stop('版本或账号变化，已停止。');
-                    const bet = done < best.spins ? best.bet : 1;
+                    const bet = multiplier();
                     const cost = bet * 2500;
                     const current = save.casino?.n?.sq ?? {};
                     // Adventure income can change the wallet while the reels are moving.
@@ -11354,6 +11544,10 @@
                         if (paid - spent !== cost) return stop('第 ' + (done + 1) + ' 转 · 预计花费 ' + fmt(cost) + '，老虎机支出变化 ' + fmt(paid - spent) + '，已停止。');
                         spent = paid;
                         counts[key(bet)] = current[key(bet)];
+                        if (launched && Date.now() >= launched) {
+                            measured += Date.now() - launched + 250;
+                            samples++;
+                        }
                         budget -= cost;
                         pending = 0;
                         done++;
@@ -11370,8 +11564,9 @@
                     if (mult.textContent.trim() !== '×' + bet || Number(machine.querySelector('.cs-betv')?.textContent.replace(/\D/g, '')) !== cost)
                         return stop('倍率或单次费用不符，已停止。');
                     start.remove();
-                    pending = Date.now();
-                    report.textContent = '执行中 · ×' + bet + ' · 第 ' + fmt(done + 1) + ' / ' + fmt(total) + ' 转';
+                launched = pending = Date.now();
+                report.textContent = '执行中 · ×' + bet + ' · 第 ' + fmt(done + 1) + ' / ' + fmt(total) + ' 转' +
+                    (samples ? ' · 预计剩余 ' + pcDuration(measured * (total - done) / samples) : '');
                     spin.click();
                 } catch (e) { stop('执行已停止 · ' + e.message); }
             }
@@ -11390,7 +11585,7 @@
             button.textContent = '按现有金币推荐倍率';
         }
         const fmt = n => n.toLocaleString('zh-CN');
-        const plan = row => `×${row.bet} 转 ${fmt(row.spins)} 次` + (row.extra ? `，再 ×1 转 ${row.extra} 次` : '');
+        const plan = row => `×${row.bet} 转 ${fmt(row.spins)} 次` + (row.extra ? `，再 ×${row.second || 1} 转 ${fmt(row.extra)} 次` : '');
         button.addEventListener('click', () => {
             if (timer) return stop('已停止，已启动的本转仍会结算。');
             report.textContent = '';
@@ -11452,18 +11647,24 @@
                     if (data.error) { output.textContent = data.error; return; }
                     const best = data.rows[0];
                     output.replaceChildren(element('p', `推荐 ${best.lines} 条线 · ${plan(best)}`, 'egg-shiny'));
-                    field(output, '预计获得　', fmt(best.coins) + ' 枚游戏币');
+                    field(output, '预计获得　', fmt(best.coins) + ' 枚游戏币 · 共 ' + fmt(best.spins + best.extra) + ' 转');
+                    const single = data.rows.find(row => !row.second);
+                    if (best.second && single) {
+                        const diff = best.spins + best.extra - single.spins - single.extra;
+                        const spins = diff ? (diff > 0 ? '多 ' : '少 ') + fmt(Math.abs(diff)) + ' 转' : '转数相同';
+                        output.append(element('p','比原固定倍率方案多得 ' + fmt(best.coins - single.coins) + ' 枚 · ' + spins,'muted'));
+                    }
                     field(output, '现有金币　', fmt(wallet) + ' · 剩余 ' + fmt(reserve + money % 2500));
                     if (reserve) field(output, '保留金币　', fmt(reserve) + ' · 可用 ' + fmt(money));
                     const more = element('details');
-                    more.append(element('summary', '查看全部可用组合（按游戏币排序）'));
+                    more.append(element('summary', '固定倍率及各双倍率最佳方案'));
                     for (const row of data.rows) {
                         more.append(element('p', `${row.lines} 条线 · ${plan(row)} → ${fmt(row.coins)} 枚`));
                     }
                     const start = element('button', '执行推荐 · 花费 ' + fmt(money - money % 2500) + ' 金币');
                     start.type = 'button';
                     start.onclick = () => execute(input, best, build, start);
-                    output.append(start, report, more, element('p', '请先打开游戏城老虎机，关闭游戏自带自动旋转。固定五线，按原预算用 ×1 补转，挂机新增金币不追加投注。离开页面会停止。', 'muted'));
+                    output.append(start, report, more, element('p', '请打开游戏城老虎机并关闭游戏自带自动旋转。固定五线，原方案余量用 ×1 补转，双倍率按所列顺序执行。只花原预算，离开页面会停止。', 'muted'));
                 };
                 if (forecastWorkerBlocked || typeof Worker !== 'function' || money < 25000000) return runLocal();
                 try {
@@ -11998,6 +12199,34 @@
             get restoring() { return !!pending && !waiting; }};
     }
 
+    // Each of the eight single targets has two shiny slots per linked side
+    // in the verified game. Lending, depositing or listing one does not free a slot.
+    function singleWildInventory(save, target) {
+        let owned = 0, onSide = 0;
+        const to = save.link?.to;
+        function count(mon, roster = false) {
+            if (!mon) return;
+            const packed = Array.isArray(mon);
+            const data = packed ? mon[7] : mon;
+            if (!data?.shiny || (data.id ?? mon[1]) !== target.id) return;
+            if (roster) owned++;
+            const region = data.reg ?? (packed ? save.mz?.r?.[mon[4]] : null) ?? 'kanto';
+            if (!to || (region === to) === (target.region === to)) onSide++;
+        }
+        const mons = save.fmt === 2 ? save.mz?.m : save.mons;
+        if (!Array.isArray(mons)) throw Error('无法核对闪光持有数量，请重新读取存档。');
+        for (const mon of mons) count(mon, true);
+        for (const entry of save.pension?.mons ?? []) count(entry?.mon);
+        for (const slot of save.under?.slots ?? []) {
+            for (const mon of slot?.mons ?? []) if (!mon?.lent) count(mon);
+        }
+        count(save.tradeOut?.mon);
+        count(save.tradeIn?.mon);
+        for (const entry of save.worldOuts ?? []) count(entry?.mon);
+        for (const entry of save.mktOut ?? []) count(entry?.mon);
+        return {owned, full:onSide >= 2};
+    }
+
     function mountTargetWild(view, automation) {
         const areas = {442: 'Route 209', 479: 'Vieux Château', 47901: 'Route 227', 47902: 'Route 213',
             47903: 'Route 217', 47904: 'Les Éoliennes', 47905: 'Jardin Trophée'};
@@ -12051,8 +12280,15 @@
             run.textContent = '自动获取';
             status.textContent = message;
         }
-        const caught = (save, id) => (save.fmt === 2 ? save.mz.m : save.mons).filter(mon =>
-            Array.isArray(mon) ? (mon[7]?.id ?? mon[1]) === id && mon[7]?.shiny : mon.id === id && mon.shiny).length;
+        function singleStatus(task, save) {
+            if (task.snapshot === save) return;
+            const {owned, full} = singleWildInventory(save, task.target);
+            task.snapshot = save;
+            task.initial ??= owned;
+            if (owned > task.initial) throw Error('已捕获闪光' + task.target.name + '，已停止。');
+            if (full && task.auto) throw Error('当前一侧已持有两只闪光' + task.target.name +
+                '，再次捕获将转化为糖果，已停止自动获取。');
+        }
         function slot(save, now, regionKey) {
             save = routeWildRegion(save, regionKey);
             const buffs = ['shiny','rare','dex'].map(k => {
@@ -12198,9 +12434,8 @@
                     checkCollection(task,before);
                     if (!task.ids.size) return finish('已完成全部所选闪光图鉴。');
                 } else if (!batch) {
-                    const total = caught(before,target.id);
-                    task.initial = restored?.initial ?? total;
-                    if (total > task.initial) return finish('已捕获闪光' + target.name + '，已停止。');
+                    task.initial = restored?.initial;
+                    singleStatus(task,before);
                 }
                 if (batch) {
                     const assets = await forecastAssets(build, UNDERGROUND_TEAM_BUILDS.get(build), status, task.controller.signal);
@@ -12224,7 +12459,7 @@
                 if (!owner || trainerKey(save) !== owner) throw Error('存档已切换，请重新读取。');
                 if (gameBuild().build !== build) throw Error('游戏版本已切换，请重新读取。');
                 if (batch) return scanCollection(task,raw,save,undergroundNow());
-                if (caught(save,target.id) > task.initial) return finish('已捕获闪光' + target.name + '，已停止。');
+                singleStatus(task,save);
                 task.accept = data => {
                     if (job !== task) return;
                     clearTimeout(task.timer);
@@ -12285,7 +12520,7 @@
                     const version = gameBuild();
                     if (!adv || version.problem || version.build !== job.build || encounterSeed(save) !== job.seed)
                         throw Error('账号或版本变化，已停止。');
-                    if (!job.batch && caught(save, target.id) > job.initial) throw Error('已捕获闪光' + target.name + '，已停止。');
+                    if (!job.batch) singleStatus(job,save);
                     if (job.batch && adv.capture?.shiny===false && ['new','missing'].includes(adv.capture.target))
                         throw Error('当前捕捉设置会跳过部分闪光，请开启闪光捕捉或选择全部捕捉。');
                     if (adv.zone || adv.event || adv.league || adv.tower || !save.team?.length || adv.capture?.on === false)
@@ -14521,7 +14756,7 @@
         more.type = 'button';
         more.hidden = true;
         view.append(toolbar, status, summary, filters, count, list, more);
-        let report, reportOwner, loaded, matches = [], shown = 0;
+        let report, reportOwner, loaded, matches = [], shown = 0, limit = 20, refreshTimer;
         const tiers = ['常见', '少见', '稀有'];
         const moods = ['冷清', '平稳', '活跃', '火爆'];
         const pad = n => String(n).padStart(2, '0');
@@ -14540,7 +14775,7 @@
             for (let i = 1; i < hours.length; i += 3) {
                 mood.append(element('p', hours.slice(i, i + 3).map(h => clock(h.at, true) + ' ' + moods[h.level]).join('　'), 'muted'));
             }
-            summary.append(mood, element('p', '今日异色可用 · ' + tiers.map((t, i) => t + ' ' + free[i] + '/' + caps[i]).join('　')));
+            summary.append(mood, element('p', '今日异色可用（读取时） · ' + tiers.map((t, i) => t + ' ' + free[i] + '/' + caps[i]).join('　')));
             if (side !== 'all') summary.append(element('p', '按当前存档所在一侧预测。', 'muted'));
             summary.append(element('strong', own.length ? '我的交换' : '我的交换 · 挂单后可预测成交或退回时间'));
             for (const row of own) {
@@ -14555,7 +14790,7 @@
         function page() {
             const name = n => report.labels[n] || '#' + n;
             const group = document.createDocumentFragment();
-            for (const row of matches.slice(shown, shown + 20)) {
+            for (const row of matches.slice(shown, limit)) {
                 const item = element('div', undefined, 'trade-entry');
                 const kind = row.shiny ? '异色' : '普通';
                 const get = row.get ? name(row.get) : '神秘异色';
@@ -14578,23 +14813,30 @@
             more.hidden = shown >= matches.length;
         }
 
-        function filter() {
+        function filter(preserve = false) {
             if (!report) return;
+            clearTimeout(refreshTimer);
+            const top = view.scrollTop;
+            if (preserve !== true) limit = 20;
             const query = search.value.trim().toLowerCase().replace(/^#/, '');
             const now = Math.max(report.now, Date.now());
+            let next = report.end;
             const category = type.value, timing = when.value, condition = match.value;
             const deadline = timing === 'current' ? now : report.end;
             const found = new Map();
             let total = 0;
             matches = report.rows.filter(row => {
                 if (row.until <= now || category !== 'all' && row.shiny !== (category === 'shiny')) return false;
-                if (timing !== 'all' && (row.from > now) !== (timing === 'future')) return false;
                 if (query) {
                     const id = row.get;
                     if (!found.has(id)) found.set(id, String(id) === query || String(report.bases[id]) === query ||
                         (report.labels[id] || '神秘异色').toLowerCase().includes(query));
                     if (!found.get(id)) return false;
                 }
+                if (row.from > now && timing !== 'all') next = Math.min(next, row.from);
+                if (timing !== 'all' && (row.from > now) !== (timing === 'future')) return false;
+                next = Math.min(next, row.until);
+                if (row.at > now && row.at > row.from) next = Math.min(next, row.at);
                 total++;
                 if (condition === 'wish') return row.wanted;
                 if (condition === 'all') return true;
@@ -14607,26 +14849,36 @@
             list.replaceChildren();
             shown = 0;
             page();
+            if (preserve === true) view.scrollTop = top;
+            if (visible()) refreshTimer = setTimeout(refreshListings, Math.max(0, next - now) + 50);
         }
         for (const input of [type, when, match]) input.addEventListener('change', filter);
         search.addEventListener('input', filter);
-        more.addEventListener('click', page);
-        pcWhenVisible(view, () => {
-            if (!report) return;
+        more.addEventListener('click', () => {
+            limit += 20;
+            refreshListings();
+        });
+        const visible = () => !document.hidden && !view.hidden && !view.closest('.panel')?.hidden;
+        function refreshListings() {
+            clearTimeout(refreshTimer);
+            if (!report || !visible()) return;
             try {
                 if (reportOwner === trainerKey(pcSnapshot()) && Date.now() < report.end) {
-                    if (shown <= 20) filter();
+                    filter(true);
                     return;
                 }
             } catch {}
             report = null;
             matches = [];
+            shown = 0;
             summary.replaceChildren();
             list.replaceChildren();
             count.textContent = '';
             more.hidden = filters.hidden = true;
             status.textContent = '预测已过期或存档已切换，请重新读取。';
-        });
+        }
+        pcWhenVisible(view, refreshListings);
+        document.addEventListener('visibilitychange', refreshListings);
         let current;
         scan.addEventListener('click', async () => {
             if (current) {
@@ -14637,6 +14889,7 @@
             scan.textContent = '停止预测';
             range.disabled = true;
             more.hidden = filters.hidden = true;
+            clearTimeout(refreshTimer);
             report = null;
             matches = [];
             summary.replaceChildren();
@@ -15351,6 +15604,8 @@
                 notify(text);
             };
             if (!prefs.heal) return warn(info + '，请检查游戏界面。');
+            // A pending automatic recovery can wait without spending its 15-minute cooldown.
+            if (automation.userBusy?.()) return;
             const recap = modal?.querySelector(':scope > .modal.oc-modal > .modal-actions.solo > button.gold:only-child');
             const card = modal?.querySelector(':scope > .modal.dexcard-modal:not(.pl-modal)');
             const caught = card?.querySelector('.dc-hero.caught') && !card.querySelector('.dc-x,.dc-nav') &&
@@ -15361,12 +15616,12 @@
                 stage = 1;
                 lastPulse = now;
                 if (modal) confirm.click();
-                else if (!adv.pending && !battle?.enemies?.some(m=>m?.shiny)) {
+                else if (!captureInProgress(adv)) {
                     document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
                 }
                 return;
             }
-            if (modal || adv.pending || battle?.enemies?.some(m=>m?.shiny) || !automation.taskQueue?.canReload())
+            if (modal || captureInProgress(adv) || !automation.taskQueue?.canReload())
                 return warn(info + '，当前状态需要手动检查。');
             const cooldownKey = prefix + 'heal.' + run.owner;
             const last = Number(load(sessionStorage,cooldownKey)) || 0;
@@ -15448,11 +15703,22 @@
         return [90025,90125,90225].includes(id) ? 25 : isMegaDexId(id) ? Math.floor((id-70000)/10) :
             id>=10000 ? Math.floor(id/100) : id;
     }
-    function pcName(id) {
-        const names = gamePage().I18N_DATA?.['zh-Hans']?.pokemon;
+    function pcName(id, translated, catalogue) {
+        const local = gamePage().I18N_DATA?.['zh-Hans']?.pokemon;
         const root = pcDexNumber(id);
-        return names?.[id]?.[0] || (names?.[root]?.[0] ? (isMegaDexId(id) ? '超级' : '') + names[root][0] +
-            (root === id ? '' : ' #' + id) : '#' + id);
+        const name = local?.[root]?.[0] || translated?.[root];
+        if (id >= 20101 && id <= 20127)
+            return (name || '未知图腾') + ' · ' + (id <= 20125 ? String.fromCharCode(65 + id - 20100) : id === 20126 ? '!' : '?');
+        if (catalogue && translated?.[1] && catalogue.forms.isForm(id))
+            return simulationName({FORMS:catalogue.forms,Game:{DEX:catalogue.dex}}, translated, id);
+        // Inline pickers can save a team before the collection has loaded.
+        const named = {17201:'刺刺耳皮丘',64601:'暗黑酋雷姆',64602:'焰白酋雷姆',72001:'解放胡帕'};
+        if (named[id]) return named[id];
+        if (name && isMegaDexId(id)) {
+            const xy = ({70061:'X',70062:'Y',71501:'X',71502:'Y'})[id] || '';
+            return ([73821,73831].includes(id) ? '原始' : '超级') + name + xy;
+        }
+        return local?.[id]?.[0] || translated?.[id] || (name ? name + ' #' + id : '#' + id);
     }
     function pcDuration(ms) {
         const seconds = Math.floor(Math.max(0, ms) / 1000);
@@ -15650,15 +15916,10 @@
         const status = element('p', '', 'muted');
         status.setAttribute('role','status');
         const list = element('div');
-        let translated;
-        const titleOf = id => {
-            const n = pcName(id);
-            if (!n.startsWith('#') || !translated) return n;
-            const root = pcDexNumber(id);
-            const legend = {17201:'刺刺耳皮丘',64601:'暗黑酋雷姆',64602:'焰白酋雷姆',72001:'解放胡帕'};
-            return legend[id] || translated[id] || (translated[root] ?
-                (isMegaDexId(id) ? '超级' : '') + translated[root] + (id===root?'':' #'+id) : n);
-        };
+        let translated, catalogue, loading, needsForms;
+        const titleOf = id => pcName(id, translated, catalogue);
+        const displayName = row => row.autoName ?
+            (row.boss ? titleOf(row.boss) : '冒险队') + ' · ' + titleOf(row.members[0].id) : row.name;
         const key = save => 'pokecatch-plugin.teams.v1.' + trainerKey(save);
         const equals = (a,b) => Array.isArray(a) && a.length === b.length && a.every((v,i)=>v===b[i]);
         const currentPicker = () => openElitePicker?.picker?.matches('#evt-pick.open') ? openElitePicker : null;
@@ -15720,10 +15981,11 @@
             });
             const rows = read(save);
             const dup = rows.findIndex(r=>r.kind===kind && equals(r.members.map(m=>m.uid),ids));
-            const name = (!view.hidden && label.value.trim()) || rows[dup]?.name ||
-                (picker ? titleOf(picker.id) : '冒险队') + ' · ' + titleOf(members[0].id);
+            const custom = (!view.hidden && label.value.trim()) || (!rows[dup]?.autoName && rows[dup]?.name);
+            const entry = {kind, members, at:Date.now(), autoName:!custom, boss:picker?.id, name:custom};
+            const name = entry.name = displayName(entry);
             if (dup>=0) rows.splice(dup,1);
-            rows.unshift({kind,name,members,at:Date.now()});
+            rows.unshift(entry);
             set(save,rows);
             label.value = '';
             return '已收藏「' + name + '」，可在插件的「阵容收藏」中调用。';
@@ -15798,9 +16060,9 @@
                     const numbers = Object.fromEntries(Array.from(map, ([uid,m])=>[uid,pcDexNumber(m.id)]));
                     setPickerTeam(picker.picker,ids,numbers,{verifyGuests:true});
                     picker.remember(before,ids,numbers);
-                    picker.status('已上阵收藏「'+row.name+'」。');
+                    picker.status('已上阵收藏「'+displayName(row)+'」。');
                 }
-                status.textContent = '已上阵「'+row.name+'」，未开始战斗。';
+                status.textContent = '已上阵「'+displayName(row)+'」，未开始战斗。';
             } catch(error) { status.textContent = error.message; }
             finally { busy=false; render(); }
         }
@@ -15816,6 +16078,7 @@
                 shown = trainerKey(save);
                 if (undo && undo.owner!==shown) {undo=null;revert.hidden=true;}
                 const rows = read(save);
+            needsForms = rows.some(row => row.boss >= 10000 || row.members.some(m => m.id >= 10000));
                 if (!rows.length) list.append(element('p','还没有收藏，选好队员后点击上方收藏。','muted'));
                 for (const [i,row] of rows.entries()) {
                     const group = element('section',undefined,'pc-list');
@@ -15829,39 +16092,77 @@
                     },'pc-outline');
                     const tools = element('div',undefined,'toolbar');
                     tools.append(pcButton('上阵',()=>apply(row)),del);
-                    group.append(element('strong',titles[row.kind]+' · '+row.name),element('p',names(row),'muted'),tools);
+                    group.append(element('strong',titles[row.kind]+' · '+displayName(row)),element('p',names(row),'muted'),tools);
                     list.append(group);
                 }
+            if (!loading && ((!translated && !gamePage().I18N_DATA?.['zh-Hans']?.pokemon?.[1]) || (needsForms && !catalogue)))
+                void loadNames();
             } catch(error){ status.textContent=error.message; }
+        }
+        async function loadNames() {
+            const {build} = gameBuild(), native = DEX_BUILDS.get(build);
+            if (!native) return;
+            loading = true;
+            try {
+                translated = await publicForecastNames(native.names);
+                if (needsForms) {
+                    const bundle = await publicForecastSource(build, native, {});
+                    catalogue = pcCatalogue(bundle, build).data;
+                }
+            } catch { /* Keep local names if the public tables are offline. */ }
+            finally {
+                if (!view.hidden && !view.closest('.panel')?.hidden && !busy) render();
+                loading = false;
+            }
         }
         pcWhenVisible(view,()=>{
             status.textContent='';
             render();
-            if (translated || gamePage().I18N_DATA?.['zh-Hans']?.pokemon?.[1]) return;
-            const url = DEX_BUILDS.get(gameBuild().build)?.names;
-            if (url) undergroundTeamNames(url).then(names=>{
-                if (names[1]) {translated = names;if (!view.hidden && !busy) render();}
-            }).catch(()=>{});
         });
         return collect;
     }
 
+    // Keep only static tables for one verified bundle. Never cache the trainer,
+    // unlocked regions, weather or available evolution results across reads.
+    let staticDex;
+    function pcCatalogue(bundle, build) {
+        if (staticDex?.build !== build || staticDex.bundle !== bundle) {
+            const data = undergroundPortableData(bundle, {}, 0, true);
+            staticDex = {bundle, build, data, tables:{}};
+        }
+        return staticDex;
+    }
     function pcShinyReport(bundle, names, save, now, build) {
+        const steps = shinyReportSteps(bundle, names, save, now, build);
+        let result;
+        do { result = steps.next(); } while (!result.done);
+        return result.value;
+    }
+    function* shinyReportSteps(bundle, names, save, now, build) {
         if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
         if (!Number.isInteger(save.adv?.unlocked) || !save.dex) throw Error('请先进入冒险并保存。');
-        const data = undergroundPortableData(bundle, save, now);
+        const {data:common, tables} = pcCatalogue(bundle, build);
+        const regions = common.story.REGIONS.map(r => save.travel?.to?.includes(r.key) ? {...r, open:true} : r);
+        const data = {...common, story:{REGIONS:regions}};
         const {forms, dex, evolutions, story} = data;
-        const {chapters, trades, conditions, zonePool, vivillonGroups} = localDexMap(bundle, save, now, data, build, NATURAL_RAID_BUILDS.has(build));
+        yield;
+        const {chapters, trades, conditions, zonePool, vivillonGroups} = localDexMap(bundle, save, now, data, build, NATURAL_RAID_BUILDS.has(build), tables);
+        yield;
         const literal = marker => {
             const index = bundle.indexOf(marker);
             if (index < 0) throw Error('无法读取进化条件。');
             return data.readAt(index + marker.length);
         };
-        const timed = literal(',TIME_EVOLUTIONS:'), flip = literal(',FLIP_EVOLUTIONS:');
+        const timed = tables.timed ??= literal(',TIME_EVOLUTIONS:'), flip = tables.flip ??= literal(',FLIP_EVOLUTIONS:');
         const all = pcRoster(save);
         const team = new Set([...(save.team || []), ...(save.road || [])]);
         const inParty = new Set(all.filter(m=>team.has(m.uid)).map(m=>m.id));
         const roster = all.filter(m=>m.shiny && !m.lent);
+        const bySpecies = new Map();
+        for (const mon of roster) {
+            if (!bySpecies.has(mon.id)) bySpecies.set(mon.id, []);
+            bySpecies.get(mon.id).push(mon);
+        }
         const got = shinyFamilyDex(save.dex,build);
         const runtime = {FORMS:forms, Game:{DEX:dex}};
         const translate = value => gamePage().I18N?.['zh-Hans']?.[value] || names.forms?.[value] || value;
@@ -15913,10 +16214,12 @@
             if (female.has(from) || dex[from].female) return to;
             return roll('female', 0) < .5 ? female.get(to) : to;
         }
+        let batch = 0;
         for (const [key,rules] of Object.entries(evolutions)) for (const evo of rules) {
+            if (batch++ % 32 === 0) yield;
             const from = Number(key);
             if (!dex[from]) continue;
-            const copies = roster.filter(m=>m.id===from).sort((a,b)=>
+            const copies = (bySpecies.get(from) || []).sort((a,b)=>
                 Number(!!a.rank || busy.has(a.uid)) - Number(!!b.rank || busy.has(b.uid)) || b.level-a.level);
             const targets = new Map();
             for (const copy of copies) {
@@ -15969,6 +16272,7 @@
         for (const [,fossils] of Object.entries(data.config.UNDERGROUND?.LOOT?.FOSSILS || {}))
             for (const [id] of fossils) add(id,'other','地下通道 · 化石复活',44);
         for (const [ch,c] of chapters.entries()) {
+            if (ch % 3 === 0) yield;
             if (c.league) continue;
             const open = ch<=save.adv.unlocked && story.REGIONS.some(r=>r.key===(c.reg||'kanto') && r.open);
             for (const node of c.steps) {
@@ -16037,7 +16341,15 @@
                 }
                 const save=pcSave();
                 if (owner!==trainerKey(save)) throw Error('存档已切换，请重新读取。');
-                report=pcShinyReport(cache.bundle,cache.names,save,undergroundNow(),build);
+                const steps = shinyReportSteps(cache.bundle,cache.names,save,undergroundNow(),build);
+                let started = performance.now(), step;
+                while (!(step = steps.next()).done) {
+                    if (performance.now() - started < 8) continue;
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    started = performance.now();
+                }
+                if (owner !== trainerKey(pcSave()) || gameBuild().build !== build) throw Error('账号或游戏版本已变化，请重新读取。');
+                report=step.value;
                 status.textContent='读取于 '+new Date().toLocaleTimeString()+' · 仅统计闪光';
                 filters.hidden=note.hidden=false;
                 limit=35;
@@ -16635,6 +16947,7 @@
         install.addEventListener('click', () => { message.textContent = '安装完成后请刷新游戏'; });
         bar.append(message, install);
         let latest, pending, manual = false, dismiss, nextCheck, due = 0;
+        let recheck, lowerVersion;
         function show(text, link, temporary = false) {
             clearTimeout(dismiss);
             if (!text) return bar.remove();
@@ -16657,7 +16970,20 @@
             const found = await checkPluginVersion();
             pending = false;
             // A failed background check must not clear a known update or disturb a running task.
-            if (found) latest = newerPlugin(found, PLUGIN_VERSION) ? found : null;
+            if (found) {
+                // A single stale mirror response must not erase an update. Two matching
+                // checks at least a minute apart also allow an intentional rollback.
+                if (latest && newerPlugin(latest, found) &&
+                    (lowerVersion?.value !== found || Date.now() - lowerVersion.at < 60000)) {
+                    if (lowerVersion?.value !== found) lowerVersion = {value:found, at:Date.now()};
+                    clearTimeout(recheck);
+                    recheck = setTimeout(check, 61000);
+                } else {
+                    clearTimeout(recheck);
+                    lowerVersion = null;
+                    latest = newerPlugin(found, PLUGIN_VERSION) ? found : null;
+                }
+            }
             launcher.toggleAttribute('data-update', !!latest);
             if (latest) launcher.setAttribute('aria-description', '插件有新版本 v' + latest);
             else launcher.removeAttribute('aria-description');
