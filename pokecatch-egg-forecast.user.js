@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.117
+// @version      1.3.118
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.118', '地下通道「收益优先」改按本波队员不重复的实际配队计算平均碎片等值，减少多坑只勾选一队的情况。保留临近重置多派、必带队员和手动勾选规则。旧方案可点「恢复推荐」按新规则重选。'],
         ['1.3.117', '适配游戏 v0.6.40（279cf4dacc）。孵蛋预测支持培育屋辅助、双蛋和独立闪光判定。修复精英挑战与地下通道配队，更新招式、能力和探险规则。周二传说超级团体战可选择同组首领，分别显示普通和异色捕获进度及下一球概率。修正路闪、世界交换、晶洞、推币机和章节超级团体战预测。自动续跑时可关闭新版介绍，手动打开不会关闭。'],
         ['1.3.116', '修复普通精英挑战一键配队只显示胜率却没换队的问题。寄放屋累积糖果不再中断换队，旧推荐遇到新阵容会重新模拟。主动点一键配队会应用选中的阵容，复测胜率偏低时保留提示。按钮旁显示实际换人、仅换位、原队一致或下轮生效。'],
         ['1.3.115', '修复传说超级团体战和精英挑战原队有地下通道占位时一键配队被弹窗拦住的问题。仓库内提前提示，按需替换探险占位并核对上阵结果。探险继续，已替换的占位不再自动归队，还原时只恢复可用队员。'],
@@ -8336,7 +8337,7 @@
             for (const mode of modes.children) mode.setAttribute('aria-pressed', String(mode.dataset.priority === priority.value));
             modeHint.textContent = priority.value === 'time'
                 ? '按每小时碎片等值选队。模拟本波时尽量派满空坑，减少收队轮数。'
-                : '按每趟碎片等值选队。模拟本波时可留空坑，临近重置会建议多派。';
+                : '按每趟碎片等值选队。优先勾选高于本波实际平均收益的队伍，临近重置会建议多派。';
         }
         hint();
         const pricing = element('details');
@@ -8359,7 +8360,7 @@
         tools.append(toggleAll, resetPicks);
         wave.append(total, sendWave);
         wave.hidden = true;
-        pricing.append(element('p', '收益优先会比较各洞单独配队的平均等值，先派高于平均的队，至少一队。两种模式都按巴黎午夜重置时间预排，最后一波只需在重置前出发。后续洞窟随机，预排用时可能变化。', 'muted'));
+        pricing.append(element('p', '收益优先只用本波已配好、队员不重复的队伍计算平均值。各坑单独模拟的结果和后续预留队不计入。至少推荐一队。两种模式都按巴黎午夜重置时间预排，最后一波只需在重置前出发。后续洞窟随机，预排用时可能变化。', 'muted'));
         const scroll = element('div', undefined, 'ug-scroll');
         const estimated = element('p', '本机逐回合模拟 · 预计层数、耗时和收益可能与实战有差异。', 'muted');
         estimated.hidden = true;
@@ -8847,6 +8848,15 @@
                 if (updateButtons) updateActions();
             }
         }
+        // Single-pit comparisons may reuse the same members. Use the complete
+        // dispatchable wave, including retained teams from a single-pit rerun.
+        function waveTarget(plan) {
+            return {
+                value: plan.reduce((sum, row) => sum + row.shardValue, 0) / plan.length,
+                duration: Math.max(...plan.map(row => row.duration)),
+            };
+        }
+
         function remember(run, data) {
             const {focus, day, owner, build, locks} = run.identity;
             const save = readSave();
@@ -8867,11 +8877,7 @@
                 plan.sort((a,b) => (order.get(a.bay) ?? Infinity) - (order.get(b.bay) ?? Infinity));
             }
             const single = focus && !kept.length;
-            const eligible = kept.length ? plan : data.results.filter(row => row.team);
-            const target = !single && {
-                value: eligible.reduce((sum, row) => sum + row.shardValue, 0) / eligible.length,
-                duration: Math.max(...plan.map(row => row.duration)),
-            };
+            const target = !single && waveTarget(plan);
             const initial = plan.slice(0,1).map(row => row.bay);
             const picked = kept.length ? before.picked.filter(bay => plan.some(row => row.bay === bay)) : single ? initial : null;
             if (kept.length && !before.plan.some(row => row.bay === focus.bay)) picked.push(focus.bay);
@@ -8889,6 +8895,8 @@
         try {
             savedPlan = JSON.parse(sessionStorage.getItem(cacheKey));
             if (!savedPlan?.plan?.length || savedPlan.priority !== priority.value) savedPlan = null;
+            // Restore pre-1.3.118 waves with the new threshold without changing saved checkboxes.
+            else if (savedPlan.target) savedPlan.target = waveTarget(savedPlan.plan);
             refreshPlan(true);
         } catch { savedPlan = null; }
         priority.addEventListener('change', () => {
