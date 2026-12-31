@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.119
+// @version      1.3.120
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.120', '优化精英挑战配队。初筛按实战速度对比首领，保留先手和同速候选，同种宝可梦不同口味分别试战。扩大备选阵容和复试范围，按模拟表现选队。展开出战顺序可查看队员速度和先手情况。'],
         ['1.3.119', '适配游戏 v0.6.401（95b6422fe0），更新配队模拟、培育屋辅助、世界交换预测、定向路闪和图鉴的读取逻辑。精英挑战新增「自动连战」。从所选首领的当前阶开始，每次过阶重新模拟、上阵并核对存档，精英Ⅴ后继续同一首领的异色挑战，捕获或完成后停止。可在游戏配队页或插件内开启和停止，沿用模拟场次和好友借用设置。'],
         ['1.3.118', '地下通道「收益优先」改按本波队员不重复的实际配队计算平均碎片等值，减少多坑只勾选一队的情况。保留临近重置多派、必带队员和手动勾选规则。旧方案可点「恢复推荐」按新规则重选。'],
         ['1.3.117', '适配游戏 v0.6.40（279cf4dacc）。孵蛋预测支持培育屋辅助、双蛋和独立闪光判定。修复精英挑战与地下通道配队，更新招式、能力和探险规则。周二传说超级团体战可选择同组首领，分别显示普通和异色捕获进度及下一球概率。修正路闪、世界交换、晶洞、推币机和章节超级团体战预测。自动续跑时可关闭新版介绍，手动打开不会关闭。'],
@@ -5816,12 +5817,13 @@
         const region = key => key === 'kanto2' ? 'johto' : key || 'kanto';
         let rankTier;
         const effective = mon => ranks(mon) > rankTier ? rankTier + (ranks(mon) - rankTier) * elite.OVER : ranks(mon);
+        const battleUnit = mon => mon.foe ? mon : {...mon, rank: 0,
+            statMult: (mon.statMult || 1) * config.UNDERGROUND.RANK_STAT ** effective(mon)};
         const combatants = new Map();
         function fighter(mon, hpScale = 1) {
             const key = mon.uid ?? 'boss';
             if (!combatants.has(key)) {
-                const unit = mon.foe ? mon : {...mon, rank: 0,
-                    statMult: (mon.statMult || 1) * config.UNDERGROUND.RANK_STAT ** effective(mon)};
+                const unit = battleUnit(mon);
                 const base = stats(unit);
                 const hp = Math.floor(base.hp * Math.min(config.HP_LEVEL_MAX, 1 + config.HP_LEVEL_SCALE * unit.level / 100) * config.HP_BOOST * hpScale);
                 combatants.set(key, {...base, mon: unit, id: unit.id, level: unit.level, hp, attack: {}, defense: {}});
@@ -6123,6 +6125,7 @@
         return runtime => {
             const game = {
                 S: save, DEX: dex, regionDone, regionOfDex, rankOf: ranks, fightRank: effective, isArceus, load() {},
+                statsOf: mon => stats(battleUnit(mon)),
                 godOut: mon => isArceus(mon.id) && save.under?.slots?.some(slot =>
                     slot.mons?.some(member => isArceus(member.id) && !!member.shiny === !!mon.shiny)),
                 getMon: uid => own.get(uid) || runtime.FriendLend?.mon(uid),
@@ -6491,14 +6494,16 @@
         // The UI opens both shiny stages with tier 6; combat uses rank 5 and distinct shiny rules.
         const mcap = current.megaRaid && tier === 7;
         const rankTier = mcap ? 1 : chroma ? 5 : tier;
-        const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, rank: rankTier, elite: rankTier, shiny: !!chroma};
+        const enemy = {id: foe, level: config.MAX_LEVEL, boss: true, foe: true, rank: rankTier, elite: rankTier,
+            shiny: !!chroma, sb: chroma ? config.ELITE.CHROMA.STAT * 100 : undefined};
         const zone = current.megaRaid ? raid.zone(id) : zones.get(id);
         const canBorrow = zone && !zone.wb && !current.replay;
         const loans = loanRoster(runtime, canBorrow ? friends : null, names, now, {id, region: zone?.region});
         if (!canBorrow) loans.info = null;
         const usable = save.mons.concat(loans.mons);
         const borrowed = new Set(loans.mons.map(mon => mon.uid));
-        const effectiveRanks = new Map();
+        const effectiveRanks = new Map(), speeds = new Map();
+        const bossSpeed = game.statsOf(enemy).spe;
         const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: rankTier, chroma, mcap, level: enemy.level}, league: null, event: null}};
         const candidates = game.sandbox(preview, () => usable
             .filter(mon => mon.level === 100 && mon.shiny && mon.uid && game.DEX[mon.id] && !game.godOut?.(mon) && !game.can(mon, 'zone', id))
@@ -6506,6 +6511,9 @@
                 const rank = game.rankOf(mon);
                 const effective = game.fightRank(mon);
                 effectiveRanks.set(mon.uid, effective);
+                // Use the real unit inside the challenge sandbox so taste, the shiny
+                // Pokédex (or lender's bonus) and fractional ranks apply exactly once.
+                speeds.set(mon.uid, game.statsOf(mon).spe);
                 // counterParts marks both sides as foes, bypassing fightRank. Carry
                 // the native fractional multiplier into this scoring copy only.
                 const unit = effective === rank ? mon : {...mon, rank: 0,
@@ -6514,7 +6522,8 @@
             }));
         if (!candidates.length) throw Error('没有可参战的 100 级闪光宝可梦。请检查等级、闪光状态和队伍占用。');
         const score = row => row.value + row.dot + row.para;
-        candidates.sort((left, right) => score(right) - score(left));
+        const initiative = uid => Math.sign(speeds.get(uid) - bossSpeed);
+        candidates.sort((left, right) => score(right) - score(left) || initiative(right.uid) - initiative(left.uid));
         const size = config.TEAM_SIZE;
         const ranked = candidates.map(row => row.uid);
         const teams = new Map();
@@ -6525,7 +6534,10 @@
         }
         function addTeam(order) {
             const team = eliteOrder([...new Set(order)].filter(uid => eligible.has(uid))).slice(0, size);
-            if (team.length) teams.set(JSON.stringify(team), team);
+            if (!team.length) return;
+            const key = JSON.stringify(team);
+            if (!teams.has(key)) teams.set(key, team);
+            return teams.get(key);
         }
         const planned = selected ?? game.zoneTeam(id);
         const comparable = planned.length > 0 && planned.length <= size &&
@@ -6713,9 +6725,95 @@
             if (teams.size >= limit) break;
         }
         await screen();
-        const shortlist = tested.sort(compare).slice(0, 10);
-        const megaTeams = tested.filter(row => row.team.some(isMega)).slice(0, 3);
+        // Keep the damage and sustain search as a control. Also try crossing the
+        // opening speed threshold without assuming every fast attacker is better.
+        const original = [...tested].sort(compare);
+        const shortlist = original.slice(0, 10);
+        const megaTeams = original.filter(row => row.team.some(isMega)).slice(0, 3);
         for (const row of megaTeams) if (!shortlist.includes(row)) shortlist.push(row);
+        const front = new Set(), variants = new Set(), reserves = new Set();
+        const ordered = [...ranked].sort((a, b) => initiative(b) - initiative(a));
+        const opening = ordered.filter(uid => initiative(uid) >= 0);
+        const first = eliteOrder(opening).slice(0, size);
+        for (let n = 1; n <= first.length; n++) {
+            front.add(addTeam([...first.slice(0, n), ...lead, ...ranked]));
+        }
+        for (const uid of opening.slice(0, fast ? 6 : deep ? 16 : 10)) {
+            front.add(addTeam([uid, ...lead, ...ranked]));
+        }
+
+        // Compare copies by UID before the game's species filter removes them.
+        // Hold the other slots fixed, including when one copy is on loan.
+        const groups = new Map();
+        const main = new Set([...lead, ...first].map(uid => roster.get(uid).id));
+        for (const uid of ranked) {
+            const species = roster.get(uid).id;
+            if (!groups.has(species)) groups.set(species, []);
+            groups.get(species).push(uid);
+        }
+        const pairs = [];
+        for (const [species, copies] of groups) {
+            if (copies.length < 2) continue;
+            const distinct = new Map();
+            for (const uid of copies) {
+                const mon = roster.get(uid);
+                const key = JSON.stringify([mon.taste, effectiveRanks.get(uid), speeds.get(uid), mon.sb, mon.statMult,
+                    mon.ban, mon.learn, borrowed.has(uid)]);
+                if (!distinct.has(key) || lead.includes(uid)) distinct.set(key, uid);
+            }
+            if (distinct.size < 2) continue;
+            const options = [...distinct.values()];
+            const other = options.findIndex(uid => initiative(uid) !== initiative(options[0]));
+            if (other > 1) [options[1], options[other]] = [options[other], options[1]];
+            const slot = lead.findIndex(uid => roster.get(uid).id === species);
+            pairs.push({options, species, slot: Math.max(0, slot), priority: (main.has(species) ? 2 : 0) + (other >= 0 ? 1 : 0)});
+        }
+        pairs.sort((a, b) => b.priority - a.priority);
+        let paired = 0;
+        // Test one pair per species before devoting the remaining budget to
+        // third and later copies. All eligible individuals received a score.
+        const pairLimit = teams.size + (fast ? 14 : deep ? 48 : 26);
+        for (let pass = 0; teams.size < pairLimit; pass++) {
+            let pending = false;
+            for (const {options, species, slot} of pairs) {
+                if (teams.size >= pairLimit) break;
+                if (pass + 1 >= options.length) continue;
+                pending = true;
+                if (!pass) paired++;
+                const guest = options.some(uid => borrowed.has(uid));
+                const rest = [...lead, ...ranked].filter(uid => roster.get(uid).id !== species && !(guest && borrowed.has(uid)));
+                for (const uid of pass ? [options[pass + 1]] : options.slice(0, 2)) {
+                    const order = [...rest];
+                    order.splice(slot, 0, uid);
+                    variants.add(addTeam(order));
+                }
+            }
+            if (!pending) break;
+        }
+        const included = new Set([...teams.values()].flat());
+        const reserveLimit = fast ? 8 : deep ? 28 : 16;
+        for (const uid of ranked) {
+            if (included.has(uid)) continue;
+            reserves.add(addTeam([uid, ...lead, ...ranked]));
+            if (reserves.size >= reserveLimit) break;
+        }
+        if (teams.size > tested.length) report({progress: '正在比较先手和不同个体的阵容…'});
+        await screen();
+        // Reserve retests for different memberships, not just permutations.
+        const membersKey = team => JSON.stringify([...team].sort());
+        const seen = new Set(shortlist.map(row => membersKey(row.team)));
+        const sorted = [...tested].sort(compare);
+        for (const pool of [front, variants, reserves]) {
+            let left = fast ? 1 : deep ? 3 : 2;
+            for (const row of sorted) {
+                if (!pool.has(row.team) || row.team.length < lead.length) continue;
+                const key = membersKey(row.team);
+                if (seen.has(key)) continue;
+                seen.add(key);
+                shortlist.push(row);
+                if (!--left) break;
+            }
+        }
         const retests = [];
         for (const [index, {team}] of shortlist.entries()) {
             if (runtime.checkpoint) await runtime.checkpoint();
@@ -6725,6 +6823,9 @@
         const finalists = retests.sort(compare).filter(row => row.team !== lead).slice(0, 2);
         finalists.unshift(baseline);
         if (megaTeams.length && !finalists.some(row => row.team.some(isMega))) finalists.push(megaTeams[0]);
+        const extra = retests.find(row => row.team.length >= lead.length && (front.has(row.team) || variants.has(row.team)) &&
+            !finalists.some(other => membersKey(other.team) === membersKey(row.team)));
+        if (extra) finalists.push(extra);
         const results = [];
         for (const [index, {team}] of finalists.entries()) {
             if (runtime.checkpoint) await runtime.checkpoint();
@@ -6734,6 +6835,7 @@
         function describe(result) {
             const team = result.team;
             result.uids = [...team];
+            result.speeds = team.map(uid => speeds.get(uid));
             result.team = team.map(uid => {
                 const mon = roster.get(uid);
                 const rank = game.rankOf(mon);
@@ -6787,6 +6889,7 @@
             catchRate: capture ? (raid.odds?.(id, !mcap) ?? Math.min(1,rate + (pity ? Math.max(0, attempts - pity.FROM + 1) * pity.STEP : 0))) : null,
             catchPity: pity ? {base:rate, tries:attempts, from:pity.FROM, step:pity.STEP} : null,
             capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
+            paired,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
 
@@ -7546,7 +7649,13 @@
             } else if (data.hadTeam) box.append(mini('原阵容有不符合条件的成员，未参与对比。'));
             if (!current.wins) box.append(mini('首领平均剩余 ' + (current.remaining * 100).toFixed(1) + '% 血量'));
             const members = element('div');
-            current.team.forEach((text, i) => members.append(mini((i + 1) + '. ' + text)));
+            current.team.forEach((text, i) => {
+                const speed = current.speeds?.[i];
+                const turn = speed === boss.spe ? '同速随机' : speed > boss.spe ? '先手' : '后手';
+                const detail = Number.isFinite(speed) ? ' · 速度 ' + speed + '（' + turn + '）' : '';
+                members.append(mini((i + 1) + '. ' + text + detail));
+            });
+            if (data.paired) members.append(mini('已对比 ' + data.paired + ' 种宝可梦的不同个体。先后手按开场速度判断。'));
             members.append(mini('初筛 ' + data.tested + ' 套，另用 ' + current.trials + ' 场验证胜率。可用 100 级闪光 ' + data.available + ' 只 · 已试 ' + data.megaCount + ' 种 Mega'));
             if (current.trials > data.depth) box.append(mini('初次复测差距不超过 5 个百分点，两队已分别加测 ' + (current.trials - data.depth) + ' 场。'));
             const bossStats = mini('攻击 ' + boss.atk + ' · 防御 ' + boss.def + ' · 特攻 ' + boss.spa + ' · 特防 ' + boss.spd);
