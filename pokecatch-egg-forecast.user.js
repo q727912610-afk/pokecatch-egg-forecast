@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.116
+// @version      1.3.117
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.117', '适配游戏 v0.6.40（279cf4dacc）。孵蛋预测支持培育屋辅助、双蛋和独立闪光判定。修复精英挑战与地下通道配队，更新招式、能力和探险规则。周二传说超级团体战可选择同组首领，分别显示普通和异色捕获进度及下一球概率。修正路闪、世界交换、晶洞、推币机和章节超级团体战预测。自动续跑时可关闭新版介绍，手动打开不会关闭。'],
         ['1.3.116', '修复普通精英挑战一键配队只显示胜率却没换队的问题。寄放屋累积糖果不再中断换队，旧推荐遇到新阵容会重新模拟。主动点一键配队会应用选中的阵容，复测胜率偏低时保留提示。按钮旁显示实际换人、仅换位、原队一致或下轮生效。'],
         ['1.3.115', '修复传说超级团体战和精英挑战原队有地下通道占位时一键配队被弹窗拦住的问题。仓库内提前提示，按需替换探险占位并核对上阵结果。探险继续，已替换的占位不再自动归队，还原时只恢复可用队员。'],
         ['1.3.114', '修复传说超级团体战只出推荐却未上阵的问题。捕获失败增加尝试次数时继续配队，换队时临时解除并恢复仓库筛选。在游戏配队页点「一键配队」直接应用推荐，显示上阵结果并保留还原。'],
@@ -94,26 +95,26 @@
     ];
 
     const SAVE_KEY = 'gachamon-save-v1';
-    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
-    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
+    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
     const VERIFIED_BUILDS = new Map([
         ['f1ef0dd44e', 1], ['afec80c6e0', 1],
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4], ['4a1547283b', 4], ['327fba13ff', 4], ['221fb9ce33', 4], ['95e43dca13', 4], ['5718a4349b', 4], ['b2c3cb2405', 4], ['9f5e9f1437', 4], ['1cf3568bf0', 4], ['5dbccb4158', 4], ['0f1c482e35', 4], ['4c6da440b5', 4], ['113c9e7aba', 4], ['be599d53c2', 4], ['45817de6b3', 4], ['fc5403600d', 4], ['a67a76f50a', 4], ['0858e68d80', 4], ['f62bce8f30', 4], ['28dc9071b5', 4], ['21515a1bca', 4], ['784c82c0ab', 4], ['ef06dd7a47', 4], ['4fb5e1334c', 4], ['c76e4027d8', 4], ['242da9ca97', 4], ['4fd8e4e847', 4], ['7babe62851', 4], ['ce35d318f3', 4], ['c2ff35abc4', 4], ['c278bcb03f', 4], ['d188dcffca', 4], ['7262318498', 4], ['a81aa0cb63', 4], ['2c1dc664ea', 4], ['992dd35961', 4], ['87a54a15f7', 4], ['d9a7100d3f', 4], ['bb92ef7de7', 4], ['63f32d0a32', 4], ['1c6ca6eb54', 4], ['89a670ab8f', 4], ['d8f0c00f1d', 4], ['3e8639af06', 4], ['34dfb8a4eb', 4], ['6f10b7a9e6', 4], ['033642135f', 4], ['2f61b064ef', 4], ['fc0cd17bac', 4], ['b82d7dc967', 4], ['6a18c941ea', 4], ['9c5cbb99cb', 4], ['ed54d3cde5', 4], ['a96e004254', 4], ['6e9c1d36ea', 4], ['d2ae51c7ab', 4], ['a209244c0e', 4], ['84d26a2ecc', 4], ['109dfe8b29', 4], ['8ac72a5812', 4], ['b88fc5fa8a', 4], ['b8edcb9121', 4], ['6c8ff59690', 4], ['c66a5bfb29', 4], ['4953f74968', 4], ['dcec7d513c', 4], ['69ed3ef602', 4], ['9cd34683c1', 4], ['cd5ebdd3b7', 4], ['60316f0bbb', 4], ['443c0fff1a', 4], ['a01ad7ce1a', 4], ['ce02d6d06a', 4], ['a363c68c60', 4], ['1d3b846904', 4], ['a8d6877e98', 4], ['a1d85fb417', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4], ['4a1547283b', 4], ['327fba13ff', 4], ['221fb9ce33', 4], ['95e43dca13', 4], ['5718a4349b', 4], ['b2c3cb2405', 4], ['9f5e9f1437', 4], ['1cf3568bf0', 4], ['5dbccb4158', 4], ['0f1c482e35', 4], ['4c6da440b5', 4], ['113c9e7aba', 4], ['be599d53c2', 4], ['45817de6b3', 4], ['fc5403600d', 4], ['a67a76f50a', 4], ['0858e68d80', 4], ['f62bce8f30', 4], ['28dc9071b5', 4], ['21515a1bca', 4], ['784c82c0ab', 4], ['ef06dd7a47', 4], ['4fb5e1334c', 4], ['c76e4027d8', 4], ['242da9ca97', 4], ['4fd8e4e847', 4], ['7babe62851', 4], ['ce35d318f3', 4], ['c2ff35abc4', 4], ['c278bcb03f', 4], ['d188dcffca', 4], ['7262318498', 4], ['a81aa0cb63', 4], ['2c1dc664ea', 4], ['992dd35961', 4], ['87a54a15f7', 4], ['d9a7100d3f', 4], ['bb92ef7de7', 4], ['63f32d0a32', 4], ['1c6ca6eb54', 4], ['89a670ab8f', 4], ['d8f0c00f1d', 4], ['3e8639af06', 4], ['34dfb8a4eb', 4], ['6f10b7a9e6', 4], ['033642135f', 4], ['2f61b064ef', 4], ['fc0cd17bac', 4], ['b82d7dc967', 4], ['6a18c941ea', 4], ['9c5cbb99cb', 4], ['ed54d3cde5', 4], ['a96e004254', 4], ['6e9c1d36ea', 4], ['d2ae51c7ab', 4], ['a209244c0e', 4], ['84d26a2ecc', 4], ['109dfe8b29', 4], ['8ac72a5812', 4], ['b88fc5fa8a', 4], ['b8edcb9121', 4], ['6c8ff59690', 4], ['c66a5bfb29', 4], ['4953f74968', 4], ['dcec7d513c', 4], ['69ed3ef602', 4], ['9cd34683c1', 4], ['cd5ebdd3b7', 4], ['60316f0bbb', 4], ['443c0fff1a', 4], ['a01ad7ce1a', 4], ['ce02d6d06a', 4], ['a363c68c60', 4], ['1d3b846904', 4], ['a8d6877e98', 4], ['a1d85fb417', 4], ['279cf4dacc', 4],
     ]);
     // Reuse only these verified historical entries. Later releases still need explicit opt-in per feature.
     function pastBuilds(first, last) {
         const keys = [...VERIFIED_BUILDS.keys()], a = keys.indexOf(first), b = keys.indexOf(last);
         return a >= 0 && b >= a ? keys.slice(a,b+1) : [];
     }
-    const LOCAL_HATCH_DEFAULT_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
-    const SERVER_EGG_BUILDS = new Set([...pastBuilds('c6e894e455', 'a1d85fb417')]);
+    const LOCAL_HATCH_DEFAULT_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
+    const SERVER_EGG_BUILDS = new Set([...pastBuilds('c6e894e455', '279cf4dacc')]);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set([...pastBuilds('f382fb907a', 'a1d85fb417')]);
-    const QUEST_EGG_BUILDS = new Set([...pastBuilds('6cf4932077', 'a1d85fb417')]);
-    const FAIRY_ARCEUS_BUILDS = new Set([...pastBuilds('fc5403600d', 'a1d85fb417')]);
+    const FIRST_DITTO_BUILDS = new Set([...pastBuilds('f382fb907a', '279cf4dacc')]);
+    const QUEST_EGG_BUILDS = new Set([...pastBuilds('6cf4932077', '279cf4dacc')]);
+    const FAIRY_ARCEUS_BUILDS = new Set([...pastBuilds('fc5403600d', '279cf4dacc')]);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -157,14 +158,37 @@
     const validFlag = value => value === undefined || [true, false, 1, 0].includes(value);
     const isSeedPart = value => (typeof value === 'string' && value.trim() !== '') || Number.isFinite(value);
 
-    const MEGA_PARENT_BUILDS = new Set([...pastBuilds('5718a4349b', 'a1d85fb417')]);
+    const MEGA_PARENT_BUILDS = new Set([...pastBuilds('5718a4349b', '279cf4dacc')]);
     const FERTILE_MEGAS = new Set([
         70031, 70061, 70062, 70091, 70151, 70181, 70651, 70801, 70941, 71151, 71271, 71301, 71421, 71811,
         72081, 72121, 72141, 72291, 72481, 72541, 72571, 72601, 72821, 73021, 73031, 73061, 73081, 73101,
         73191, 73231, 73341, 73541, 73591, 73621, 73731, 73761, 74281, 74451, 74481, 74601, 74751, 75311,
     ]);
 
-    function parentSlots(pension, build, save) {
+    // New saves keep assistance and ordinary guests in one array. Before the
+    // first pension tick the game migrates a shiny Ditto in preference to a
+    // regular one, but only if there is no support already in place.
+    function nurserySupports(pension, build, save) {
+        if (!Array.isArray(pension.mons)) throw Error('找不到寄养亲本列表。');
+        const rows = pension.mons;
+        const marked = rows.filter(row => row?.sup);
+        if (build !== '279cf4dacc' && !pension.supIn && !marked.length) return null;
+        if (!pension.supIn && !marked.length) {
+            const dittos = rows.filter(row => row?.mon?.id === DITTO);
+            if (dittos.length) marked.push(dittos.find(row => row.mon.shiny) || dittos[0]);
+        }
+        const supports = marked.map(row => row.mon);
+        const ditto = supports.find(mon => mon?.id === DITTO);
+        const hatch = supports.find(mon => [113, 440, 242].includes(mon?.id));
+        const rank = mon => Math.min(5, Math.max(0, Math.floor(+mon.rank || 0))) +
+            Number(supports.some(other => other?.id === 494 && other.uid !== mon.uid));
+        const boost = ditto?.shiny ? [1.03, 1.05, 1.08, 1.12, 1.18, 1.25, 1.3][rank(ditto)] : 1;
+        const twins = hatch ? [5, 7, 10, 13, 16, 20, 25][rank(hatch)] : 0;
+        const autoBerry = supports.some(mon => [492, 49201].includes(mon?.id) && rank(mon) >= 5);
+        return {marked, boost, twins, autoBerry, johto: !!save.travel?.to?.includes('johto')};
+    }
+
+    function parentSlots(pension, build, save, support = nurserySupports(pension, build, save)) {
         const gifts = save.adv?.gifts;
         if (!Array.isArray(pension.mons)) throw Error('找不到寄养亲本列表。');
         const firstDitto = FIRST_DITTO_BUILDS.has(build) ? pension.mons.findIndex(entry => entry?.mon?.id === DITTO) : -1;
@@ -181,21 +205,22 @@
             if (!validFlag(mon.shiny) || !validFlag(mon.noEgg)) {
                 throw Error(`槽位 ${index + 1} 的亲本标记无法识别。`);
             }
-            const pairing = mon.id === DITTO && (firstDitto === -1 || index === firstDitto);
+            const helper = !!support?.marked.includes(entry);
+            const pairing = mon.id === DITTO && (support ? helper : firstDitto === -1 || index === firstDitto);
             const questGift = QUEST_EGG_BUILDS.has(build) ? QUEST_EGG_GIFTS.get(mon.id) : undefined;
             const megaRules = MEGA_PARENT_BUILDS.has(build);
             const megaParent = megaRules && FERTILE_MEGAS.has(id);
             const nursing = megaRules && (id === 531 || id === 75311) && megaLeagueDone(save) &&
                 !hasMegaStone(save, 'audinite', mon.shiny ? 's' : 'g') &&
-                pension.mons.some((other, i) => i !== index && other?.mon?.id !== DITTO);
+                pension.mons.some((other, i) => i !== index && (support ? !support.marked.includes(other) : other?.mon?.id !== DITTO));
             const canLay = questGift ? Boolean(gifts?.[questGift] && (id === 442 || gifts?.['rotom-tv'])) :
                 megaParent || (!fairyArceus && !NO_EGGS.has(id) && !(KALOS_BUILDS.has(build) && KALOS_NO_EGGS.has(id)));
-            return {slot: index + 1, id: mon.id, shiny: Boolean(mon.shiny), pairing,
-                eligible: !pairing && !mon.noEgg && !nursing && canLay};
+            return {slot: index + 1, id: mon.id, shiny: Boolean(mon.shiny), pairing, ...(helper ? {helper: true} : {}),
+                eligible: !helper && !pairing && !mon.noEgg && !nursing && canLay};
         });
     }
 
-    const QUEUED_GIFT_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a1d85fb417')]);
+    const QUEUED_GIFT_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '279cf4dacc')]);
     const STORY_EGG_IDS = new Set([172, 173, 174, 175, 236, 238, 239, 240, 447, 490, 636]);
 
     function waitingGiftCount(pension, build) {
@@ -236,8 +261,10 @@
         const trainer = save.trainer;
         const seed = isSeedPart(trainer?.since) && isSeedPart(trainer?.id) ?
             `${trainer.since}:${trainer.id}` : null;
+        const support = nurserySupports(pension, build, save);
         return {
-            slots: parentSlots(pension, build, save),
+            slots: parentSlots(pension, build, save, support),
+            ...(support ? {support: {boost: support.boost, twins: support.twins, autoBerry: support.autoBerry, johto: support.johto}} : {}),
             next: isCounter(next) ? next : null, counterSource, waitingGifts,
             pendingBerries: isCounter(queued) ? queued : null, eggs,
             berryStock: isCounter(save.items?.['belue-berry']) ? save.items['belue-berry'] : null,
@@ -263,13 +290,13 @@
         return hashRoll(`${seed}|egg|${number}|${draw}`);
     }
 
-    function eggRate(parentStrength, berry) {
+    function eggRate(parentStrength, berry, multiplier = 1) {
         let baseRate = 1 / 512;
         if (parentStrength) baseRate = Number(parentStrength) === 2 ? 1 / 16 : 1 / 10;
-        return baseRate * (berry ? 2 : 1);
+        return baseRate * (berry ? 2 : 1) * (multiplier || 1);
     }
 
-    const MANAPHY_LOCK_BUILDS = new Set(['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const MANAPHY_LOCK_BUILDS = new Set(['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
     const manaphyLocked = (egg, build) => MANAPHY_LOCK_BUILDS.has(build) && Number(egg?.id) === 490;
 
     function incubatingShiny(egg, seed, build) {
@@ -282,7 +309,8 @@
         if (locked) return false;
         if (!build || !validFlag(egg.bx)) return null;
         if (!validFlag(egg.sp) && ![2, '1', '2'].includes(egg.sp)) return null;
-        const rate = eggRate(egg.sp, egg.bx);
+        if (egg.sd != null && (!Number.isFinite(egg.sd) || egg.sd < 0)) return null;
+        const rate = eggRate(egg.sp, egg.bx, egg.sd);
         if (egg.k != null) {
             if (!isCounter(egg.k) || seed === null) return null;
             return roll(seed, egg.k, 0) < rate;
@@ -293,6 +321,9 @@
 
     function predict(snapshot, limit, maxQueuedBerries) {
         const layers = snapshot.slots.filter(parent => parent.eligible);
+        if (snapshot.support && !snapshot.slots.some(parent => parent.pairing)) {
+            return {reason: '请将百变怪放入辅助槽，普通寄放槽的百变怪不能启动产蛋。'};
+        }
         if (!snapshot.slots.some(parent => parent.id === DITTO)) {
             return {reason: '当前没有寄养百变怪，无法自然产蛋。'};
         }
@@ -311,12 +342,24 @@
         const onlyWithBerry = [];
         let nextEgg;
         let nextCurrentShiny;
+        const support = snapshot.support;
+        let twinParent = null;
         for (let offset = 0; offset < limit; offset++) {
             const number = firstNatural + offset;
-            const parent = layers[Math.floor(roll(snapshot.seed, number, 1) * layers.length)];
+            const parent = twinParent || layers[Math.floor(roll(snapshot.seed, number, 1) * layers.length)];
             const value = roll(snapshot.seed, number, 0);
-            const rate = eggRate(parent.shiny ? 2 : 0, false);
+            const rate = eggRate(parent.shiny ? 2 : 0, false, support?.boost);
             const egg = {number, position: offset + 1, parent, natural: value < rate, withBerry: value < 2 * rate};
+            // A twin gets its own shared number and berry, but shares the
+            // original parent. A second egg can never spawn another twin.
+            if (twinParent) {
+                egg.twin = 2;
+                twinParent = null;
+            } else if (support?.twins && hashRoll(`${snapshot.seed}|two|${number}|0`) * 100 < support.twins) {
+                const single = support.johto && (parent.id === 25 || parent.id === 26) &&
+                    roll(snapshot.seed, number, 2) < .01;
+                if (!single) { egg.twin = 1; twinParent = parent; }
+            }
             if (offset === 0) nextEgg = egg;
             if (egg.natural) natural.push(egg);
             else if (egg.withBerry) onlyWithBerry.push(egg);
@@ -341,7 +384,8 @@
     }
 
     function position(egg) {
-        return `第 ${egg.position} 枚（#${egg.number}）`;
+        const twin = egg.twin ? ' · 双蛋' + (egg.twin === 1 ? '①' : '②') : '';
+        return `第 ${egg.position} 枚（#${egg.number}${twin}）`;
     }
 
     function showSeries(container, label, hits) {
@@ -354,7 +398,8 @@
 
     function describeParent(parent) {
         const species = parent.id === DITTO ? '百变怪 #132' : `#${parent.id}`;
-        const status = parent.pairing ? '配对' : parent.eligible ? '可产蛋' : '不产蛋';
+        const status = parent.helper ? (parent.pairing ? '辅助配对' : '辅助') :
+            parent.pairing ? '配对' : parent.eligible ? '可产蛋' : '不产蛋';
         return `槽 ${parent.slot} ${species}${parent.shiny ? ' ✦' : ''}（${status}）`;
     }
 
@@ -384,7 +429,7 @@
             }
         }
         const list = element('span', undefined, 'egg-list');
-        eggs.forEach((egg, index) => {
+        function appendEgg(egg, index, twin) {
             const number = isCounter(egg?.k) ? `#${egg.k}` : `第 ${index + 1} 枚（无编号）`;
             const shiny = incubatingShiny(egg, seed, build);
             const conditional = serverEggs && !manaphyLocked(egg, build) && Number.isInteger(egg?.k) &&
@@ -392,8 +437,18 @@
             const localResult = shiny === true ? '闪光' : shiny === false ? '普通' : '待确认';
             const badge = conditional ? `绑定账号待开蛋确认 · 本地推算${localResult}` : shiny ? '✦ 闪光' : localResult;
             const item = element('span', undefined, 'egg-item');
-            item.append(number, ' ', element('span', badge, shiny && !conditional ? 'egg-shiny' : 'muted'));
+            item.append(number, twin ? ' 双蛋' + twin + ' ' : ' ', element('span', badge, shiny && !conditional ? 'egg-shiny' : 'muted'));
             list.append(item);
+        }
+        eggs.forEach((egg, index) => {
+            const twin = isObject(egg?.two);
+            appendEgg(egg, index, twin ? '①' : '');
+            if (twin) {
+                // Match the second egg the game materializes after the first
+                // hatches. Its berry and server response are independent.
+                const {two, so, sg, sig, bx, ...shared} = egg;
+                appendEgg({...shared, ...two}, index, '②');
+            }
         });
         return list;
     }
@@ -403,6 +458,12 @@
         field(output, '下一枚共享蛋号　', number);
         field(output, '正在孵化的蛋　', incubatingList(snapshot.eggs, snapshot.seed, build));
         field(output, '当前寄养　', snapshot.slots.map(describeParent).join('；') || '空');
+        if (snapshot.support && snapshot.slots.some(slot => slot.pairing)) {
+            const {boost, twins, autoBerry} = snapshot.support;
+            field(output, '辅助效果　', '闪光概率 ×' + boost + ' · 双蛋概率 ' + twins + '%');
+            if (autoBerry && snapshot.berryStock) output.append(element('p',
+                '谢米可自动喂靛莓果。以下仅按当前排队的果子推算，自动喂果后请重新读取。', 'notice'));
+        }
         const stock = snapshot.berryStock === null ? '' : ` · 背包记录 ${snapshot.berryStock} 枚`;
         const queued = snapshot.pendingBerries === null ? '未知' : snapshot.pendingBerries ?
             `${snapshot.pendingBerries} 枚，每颗新产的自然蛋消耗 1 枚` : '无';
@@ -424,8 +485,11 @@
         field(output, '下一枚 · 用靛莓果　', berryResult);
         field(output, '下一枚 · 按当前待用果状态　', snapshot.pendingBerries ? berryResult : naturalResult);
         field(output, '预计抽中亲本　', describeParent(nextEgg.parent));
+        if (nextEgg.twin === 1) field(output, '下一组双蛋　', '同亲本 · #' + nextEgg.number + ' 和 #' +
+            (nextEgg.number + 1) + ' 分别判定闪光，各消耗至多 1 枚待用果。');
         field(output, '距下一闪 · 按当前状态　', nextCurrentShiny ?
-            `再产 ${nextCurrentShiny.position} 枚（#${nextCurrentShiny.number}）` : `未来 ${limit} 枚内未找到`);
+            `再产 ${nextCurrentShiny.position} 枚（#${nextCurrentShiny.number}）` +
+            (nextCurrentShiny.twin ? ' · 双蛋' + (nextCurrentShiny.twin === 1 ? '①' : '②') : '') : `未来 ${limit} 枚内未找到`);
         showSeries(output, '不用果也闪', natural);
         showSeries(output, '仅该枚用果才闪', onlyWithBerry);
         output.append(element('p',
@@ -497,6 +561,9 @@
             started = resumedAt;
             returning = true;
         }
+        // The one-time news card can arrive after the queue has resumed.
+        // Never dismiss it on a normal visit or after a user has interacted.
+        let awaitingNews = returning;
         let readySince = 0;
         const clicked = new WeakSet();
         const refreshKey = 'pokecatch-plugin.hourly-refresh';
@@ -518,7 +585,10 @@
         let unloading = false;
         let idleAfter = 0;
         const noteUse = event => {
-            if (event.isTrusted) idleAfter = performance.now() + 10000;
+            if (event.isTrusted) {
+                awaitingNews = false;
+                idleAfter = performance.now() + 10000;
+            }
         };
         for (const type of ['pointerdown', 'pointerup', 'keydown', 'wheel', 'input'])
             document.addEventListener(type, noteUse, {capture:true, passive:true});
@@ -583,7 +653,16 @@
         function check() {
             tickRefresh();
             if (unloading) return;
-            if (handoff && returning && !handoff.checkReturn(timeout)) returning = false;
+            if (handoff && returning && !handoff.checkReturn(timeout)) returning = awaitingNews = false;
+            if (awaitingNews && !document.hidden && Date.now() - started < timeout && !userBusy()) {
+                const close = document.querySelector('#modal-root.open > .modal.dexcard-modal.nw-modal .dc-head .dc-sum > button.dc-x');
+                if (isVisible(close)) {
+                    awaitingNews = false;
+                    readySince = 0;
+                    close.click();
+                    return;
+                }
+            }
             if (document.hidden || (automation.owner && !current()?.canReload()) || runningPreviews.size || plan?.requesting) return;
             const dialog = document.querySelector('#modal-root.open > .modal');
             const reload = dialog?.querySelector(':scope.up-modal > .modal-actions.solo > button.btn.primary:only-child');
@@ -1929,7 +2008,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -1940,7 +2019,7 @@
         [353, '怨影娃娃'], [354, '诅咒娃娃'], [355, '夜巡灵'], [356, '彷徨夜灵'], [477, '黑夜魔灵'],
         [292, '脱壳忍者'], [425, '飘飘球'], [426, '随风球'], [478, '雪妖女'], [479, '普通洛托姆'],
     ]);
-    const SPECIAL_CONDITION_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a1d85fb417')]);
+    const SPECIAL_CONDITION_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '279cf4dacc')]);
     const SPECIAL_TARGETS = [
         {id: 442, name: '花岩怪', region: 'sinnoh', chapter: 51, place: '御灵塔'},
         {id: 637, name: '火神蛾', region: 'unova', chapter: 69, place: '荒野名胜区',
@@ -2690,7 +2769,7 @@
         "698": "冰雪龙",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const OPAL_TIER = '蛋白石';
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
@@ -2776,7 +2855,7 @@
             'fairy dark flying dragon ground rock psychic ghost fire water',
         ]},
     ];
-    const GEODE_TYPE_OVERRIDE_BUILDS = new Set([...pastBuilds('4a1547283b', 'a1d85fb417')]);
+    const GEODE_TYPE_OVERRIDE_BUILDS = new Set([...pastBuilds('4a1547283b', '279cf4dacc')]);
     const GEODE_TYPE_OVERRIDES = {
         kanto: {2: 'grass poison fire flying water psychic ice ghost fighting normal bug electric rock dragon'},
         johto: {
@@ -2789,7 +2868,7 @@
         },
         sinnoh: {2: 'grass ground fire fighting water steel rock ghost dark dragon flying normal electric fairy ice psychic'},
     };
-    const SUPREME_GEODE_BUILDS = new Set([...pastBuilds('04653a29e3', 'a1d85fb417')]);
+    const SUPREME_GEODE_BUILDS = new Set([...pastBuilds('04653a29e3', '279cf4dacc')]);
     const SUPREME_GEODE_NAME = '至尊晶洞';
     const SUPREME_GEM_NAME = '至尊宝石';
     const SUPREME_GEODE_TYPES = 'psychic fighting dragon water ground fire flying rock fairy'.split(' ');
@@ -2801,6 +2880,9 @@
             throw Error('存档中的宝可梦列表格式无法识别。');
         }
         const arceus = new Set();
+        // v0.6.40 moved Arceus to Supreme. Its forms no longer extend
+        // the legendary geode pool or make a poison:3 pusher prize usable.
+        if (build === '279cf4dacc') return arceus;
         const rememberForm = mon => {
             const id = Array.isArray(mon) ? mon[7]?.id ?? mon[1] : mon?.id;
             const type = id === 49317 && FAIRY_ARCEUS_BUILDS.has(build) ? 'fairy' : GEODE_ARCEUS_TYPES[id - 49301];
@@ -2867,7 +2949,7 @@
         return {completed, regions, tiers, totalRegions};
     }
 
-    const MEGA_PITY_V2_BUILDS = new Set([...pastBuilds('4fd8e4e847', 'a1d85fb417')]);
+    const MEGA_PITY_V2_BUILDS = new Set([...pastBuilds('4fd8e4e847', '279cf4dacc')]);
 
     function predictGeodeStones(save, build) {
         const opened = save.under?.opened?.[4] ?? 0;
@@ -3174,6 +3256,8 @@
             scope: 'As', timer: 'hs', interval: 'br', names: '/bundle/lang-zh-Hans.7a36835a1c.js', tradeLayout: 28}],
         ['a1d85fb417', {hash: 'a1d85fb417e219a91033558c1585adf8fa86c87c79a43aa329e50549142d033f',
             scope: 'Rs', timer: 'us', interval: 'fr', names: '/bundle/lang-zh-Hans.e79afa5bf7.js', tradeLayout: 29}],
+        ['279cf4dacc', {hash: '279cf4daccc126b521cc522d9eab0b46a28fc6f61db3fe986e8ccc383f02138b',
+            scope: 'hs', timer: 'Yn', interval: 'Xi', names: '/bundle/lang-zh-Hans.96a2d3afcf.js', tradeLayout: 30}],
         ['34dfb8a4eb', {hash: '34dfb8a4eba87dd27d7867a9cc76f1f2ac8f91eb69828ced0bff134444d98919',
             timer: 'ds', interval: 'tr', names: '/bundle/lang-zh-Hans.d66374e368.js'}],
         ['3e8639af06', {hash: '3e8639af06550ec5b03af6c80d4e9af0a927f6b4a508e0dd8b318085b6e6d713',
@@ -3341,13 +3425,13 @@
     };
 
     function undergroundEngineSource(source) {
-        const scope = source.includes('As.POKEDEX=[') ? 'As' : source.includes('Os.POKEDEX=[') ? 'Os' : source.includes('Es.POKEDEX=[') ? 'Es' : source.includes('Rs.POKEDEX=[') ? 'Rs' : source.includes('t.POKEDEX=[') ? 't' : 'a';
+        const scope = source.includes('hs.POKEDEX=[') ? 'hs' : source.includes('As.POKEDEX=[') ? 'As' : source.includes('Os.POKEDEX=[') ? 'Os' : source.includes('Es.POKEDEX=[') ? 'Es' : source.includes('Rs.POKEDEX=[') ? 'Rs' : source.includes('t.POKEDEX=[') ? 't' : 'a';
         const sections = [
             [scope + '.POKEDEX=[', ',' + scope + '.I18n=function'],
             [scope + '.DAYTIME=function', ',' + scope + '.Events=function'],
         ];
-        // These bundles register modules through Rs, Es, Os or As but read them through t.
-        const bindings = ['Rs', 'Es', 'Os', 'As'].includes(scope) ? `const t=${scope};\n` : '';
+        // These bundles register modules through Rs, Es, Os, As or hs but read them through t.
+        const bindings = ['Rs', 'Es', 'Os', 'As', 'hs'].includes(scope) ? `const t=${scope};\n` : '';
         return bindings + sections.map(([start, end]) => {
             const first = source.indexOf(start);
             const last = source.indexOf(end, first + start.length);
@@ -3946,7 +4030,7 @@
                     const amount = guard ? loot.GUARD_MULT : 1;
                     for (const row of pool) {
                         if (guard && !row.guard) continue;
-                        const weight = row.w[index] || 0;
+                        const weight = (guard && row.g ? row.g : row.w)[index] || 0;
                         sum += weight;
                         if (row.kind === 'geode') {
                             weights.geodes += weight;
@@ -4192,6 +4276,26 @@
                 for (const group of must.values()) if (group.some(mon => occupied.has(mon.uid) || blocked.has(mon.uid)))
                     throw Error('本坑必带队员与保留方案的成员或好友借用次数冲突。');
                 available = available.filter(mon => !blocked.has(mon.uid) && !occupied.has(mon.uid));
+                // Different plates of one colour share a daily departure. The
+                // simulator still needs the entire collection for form changes.
+                if (game.isArceus && !helper) {
+                    const fixed = new Set([...must.values()].flat().map(mon => mon.uid));
+                    const chosen = new Map();
+                    for (const mon of roster.values()) {
+                        if (mon.lent || !game.isArceus(mon.id)) continue;
+                        const priority = occupied.has(mon.uid) || fixed.has(mon.uid) ? 4 :
+                            assignment.has(mon.uid) ? 3 : blocked.has(mon.uid) ? 0 : 1;
+                        if (!priority) continue;
+                        const colour = !!mon.shiny;
+                        const old = chosen.get(colour);
+                        if (priority === 4 && old?.priority === 4)
+                            throw Error('同一闪光状态的阿尔宙斯每天只能派遣一次，请核对其他坑位和必带成员。');
+                        const power = Object.values(game.statsOf(mon)).reduce((sum, n) => sum + (typeof n === 'number' ? n : 0), 0);
+                        if (!old || priority > old.priority || priority === old.priority && power > old.power)
+                            chosen.set(colour, {mon, priority, power});
+                    }
+                    available = available.filter(mon => mon.lent || !game.isArceus(mon.id) || chosen.get(!!mon.shiny)?.mon === mon);
+                }
                 if (locks.length && available.length < Math.max(1, must.size) * 3)
                     throw Error('执行禁用和预留后剩 ' + available.length + ' 只可派队员，不足以配满 ' + Math.max(1, must.size) + ' 队。请减少限制或改为单坑模拟。');
                 const need = bay => must.get(bay) || [];
@@ -4241,7 +4345,8 @@
                     return {floor, ...adjusted, duration: steps * a.CONFIG.UNDERGROUND.STEP_MS};
                 }
                 if (helper) {
-                    const roster = new Map(available.map(mon => [mon.uid, mon]));
+                    // The coordinator may have selected another plate via a lock.
+                    // Its UID must resolve against the full eligible collection.
                     helper.onmessage = async ({data: {uids, key, from, trial}}) => {
                         try {
                             const theme = ready.find(row => row.theme.key === key).theme;
@@ -4621,6 +4726,13 @@
             'STATUS_FX STATUS_RESIST THAW_CHANCE FULL_PARA_CHANCE CONFUSION_SELF_HIT STATUS_MOVE_CHANCE STALL_ROUNDS ' +
             'EXP_CANDIES ONLINE_TRADE FRIENDS MOVE_LEVELS MOVE_FLOOR_FROM MOVE_RECHARGE MOVE_GAP_MAX MOVE_STEP';
         for (const key of keys.split(' ')) config[key] = field(',' + key + ':', configStart);
+        // Apply battle overrides before inheriting form data or building learnsets.
+        if (bundle.indexOf(',BASE_STATS:', configStart) >= 0) {
+            for (const key of ['BASE_STATS', 'MOVE_DATA', 'POWER_IF', 'POWER_HP', 'POWER_HP_MEAN',
+                'ARCEUS_FORM_STAT', 'ARCEUS_ALL_STAT']) config[key] = field(',' + key + ':', configStart);
+            for (const [id, stats] of Object.entries(config.BASE_STATS)) if (dex[id]) Object.assign(dex[id].stats, stats);
+            for (const [key, move] of Object.entries(config.MOVE_DATA)) if (moves[key]) Object.assign(moves[key], move);
+        }
         config.WORLDBOSS = {UNLOCK: field('UNLOCK:', after('WORLDBOSS:{', configStart))};
         config.PENSION = {ONE_ONLY: field('ONE_ONLY:', configStart)};
         config.RAID = {LENT: field(',LENT:', configStart)};
@@ -4846,7 +4958,13 @@
             guards[theme.key] = native.length ? native : common;
             wild[theme.key] = common.length ? common : native;
         }
-        return {readAt:at, family, dex, moves, types, forms, config, story, evolutions, guards, wild, items:ug.LOOT.ITEMS, status, regionDone, regionOfDex};
+        const isArceus = id => !!config.ARCEUS_FORM_STAT && forms.baseOf(id) === 493;
+        const plates = (save.mons || []).filter(mon => isArceus(mon.id));
+        const sameSide = mon => !save.link || (mon.reg === save.link.to);
+        const godFaces = mon => !mon.lent && isArceus(mon.id) ? plates.filter(other =>
+            other.uid !== mon.uid && !!other.shiny === !!mon.shiny && sameSide(other) === sameSide(mon)) : [];
+        return {readAt:at, family, dex, moves, types, forms, config, story, evolutions, guards, wild, items:ug.LOOT.ITEMS,
+            status, regionDone, regionOfDex, isArceus, godFaces};
     }
 
     // The compatibility calculator consumes numeric tables from the verified build.
@@ -4856,7 +4974,14 @@
         const ug = config.UNDERGROUND;
         const gains = config.TASTES;
         const ranks = mon => Math.min(ug.RANK_MAX, Math.max(0, Math.floor(Number(mon.rank) || 0)));
-        const owned = new Set(save.mons.map(mon => mon.uid));
+        const collection = [...save.mons, ...(save.pension?.mons || []).map(row => row.mon),
+            ...(save.under?.slots || []).flatMap(slot => slot.mons || []).filter(mon => !mon.lent)].filter(Boolean);
+        const owned = new Set(collection.map(mon => mon.uid));
+        const {isArceus} = data;
+        const completed = new Set(collection.filter(mon => isArceus(mon.id) && ranks(mon) >= 5).map(mon => mon.id)).size;
+        const godBonus = completed === 1 + forms.LIST.filter(row => row.base === 493).length ?
+            config.ARCEUS_ALL_STAT : completed * config.ARCEUS_FORM_STAT;
+        const godStat = mon => !mon.foe && isArceus(mon.id) && (owned.has(mon.uid) || owned.has(mon.src)) ? godBonus || 0 : 0;
         const quests = new Set(config.ONLINE_TRADE?.QUEST || []);
         const shiny = new Set();
         for (const [key, row] of Object.entries(save.dex || {})) {
@@ -4927,12 +5052,12 @@
         const cache = new Map();
         function base(mon) {
             const key = [mon.uid,mon.src,mon.underTeam,mon.id,mon.level,mon.rank||0,mon.statMult||1,mon.shiny,mon.sb,mon.ban,
-                !!mon.learn,mon.taste && JSON.stringify(mon.taste)].join(':');
+                !!mon.learn,!!mon.foe,mon.taste && JSON.stringify(mon.taste)].join(':');
             if (cache.has(key)) return cache.get(key);
             const entry = dex[mon.id];
             if (!entry?.stats) throw Error('缺少编号 ' + mon.id + ' 的能力数据。');
             const level = mon.level;
-            const multiplier = (1 + shinyStat(mon)) * (mon.statMult || 1) * ug.RANK_STAT ** ranks(mon);
+            const multiplier = (1 + shinyStat(mon)) * (1 + godStat(mon)) * (mon.statMult || 1) * ug.RANK_STAT ** ranks(mon);
             const stat = name => {
                 const raw = Math.floor(2 * entry.stats[name] * level / 100);
                 if (name === 'hp') return Math.floor((raw + level + 10) * multiplier);
@@ -4949,7 +5074,7 @@
             cache.set(key, result);
             return result;
         }
-        function stats(mon, foe) {
+        function stats(mon, foe, estimate = false) {
             const own = base(mon), entry = dex[mon.id];
             const enemy = foe && (foe.types ? foe : base(foe));
             let score = -1, move;
@@ -4960,7 +5085,10 @@
                 let hit = entry.stats[category] * option.power;
                 if (enemy) {
                     const defense = Math.max(1, (option.special ? enemy.spd : enemy.def) || 1);
-                    hit = ((2 * mon.level / 5 + 2) * option.power * own[category] / defense / 50 + 2) *
+                    const variable = config.POWER_HP?.[option.key];
+                    const power = estimate ? (variable && !variable.low ? option.power * config.POWER_HP_MEAN : option.power) :
+                        variable?.low?.at(-1)[1] ?? option.power;
+                    hit = ((2 * mon.level / 5 + 2) * power * own[category] / defense / 50 + 2) *
                         matchup(option.type, enemy.types);
                 }
                 const expected = hit * (stab * option.acc / 100);
@@ -4970,16 +5098,18 @@
             return {...own, move:enemy && !score ? struggle : move, score};
         }
         function counterParts(mon, opponent, cap=opponent.level) {
-            const attacker = cap < mon.level ? {...mon,level:cap} : mon;
+            // Match the game's neutral counter ranking. Actual fights apply
+            // the owned plate bonus and can switch between available forms.
+            const attacker = cap < mon.level || isArceus(mon.id) ? {...mon, level: Math.min(cap, mon.level), foe: true} : mon;
             const score = (user,foe) => {
                 const unit = user.id===132 && foe.id!==132 ? {...user,id:foe.id} : user;
-                return stats(unit,foe).score * config.LEVEL_GAP ** (unit.level-foe.level);
+                return stats(unit,foe,true).score * config.LEVEL_GAP ** (unit.level-foe.level);
             };
             const hpScale=Math.min(config.HP_LEVEL_MAX,1+config.HP_LEVEL_SCALE*attacker.level/100);
             const hp = Math.floor(base(attacker).hp * hpScale * config.HP_BOOST * (attacker.hpMult || 1));
             return {value:score(attacker,opponent)*hp/Math.max(1,hp/10,score(opponent,attacker)),dot:0,para:0};
         }
-        return {stats, matchup, counterParts, ranks};
+        return {stats, matchup, counterParts, ranks, isArceus, godStat};
     }
 
     // In-memory combatants only. Decisions are cached for each direction of a duel.
@@ -5029,7 +5159,7 @@
                 const chance = effect ? Math.min(effect[1], highCap.has(slot.key) ? 75 : 30) : 0;
                 actions.push({kind, key: slot.key, type: slot.type, power: slot.power, chance, effect: effect?.[0],
                     coeff: scale[kind], factor: type * gap, acc: slot.acc / 100, minimum, each, group,
-                    drain: config.DRAIN?.[slot.key] || 0});
+                    drain: config.DRAIN?.[slot.key] || 0, hp: config.POWER_HP?.[slot.key], condition: config.POWER_IF?.[slot.key]});
             }
             if (!actions.length && source.some(slot => slot.power)) {
                 const [low, high, floor] = config.ACC_CURVE;
@@ -5047,6 +5177,18 @@
             return {actions, utility: utility.reverse()};
         }
         const adjust = (base, power) => power === 1 ? base : Math.max(1, Math.round(base * power));
+        function powerFactor(action, user, target) {
+            if (action.hp) {
+                const unit = action.hp.foe ? target : user;
+                const fraction = Math.min(1, Math.max(0, unit.health / Math.max(1, unit.info.hp)));
+                if (action.hp.low) return action.hp.low.find(([threshold]) => Math.floor(48 * fraction) <= threshold)[1] / action.power;
+                return Math.max(1 / action.power, fraction);
+            }
+            const rule = action.condition;
+            if (!rule || !(rule.foe ? rule.foe.includes(target.status) : rule.self ?
+                rule.self.includes(user.status) : target.health * 2 <= target.info.hp)) return 1;
+            return rule.fullAtk && user.status === 'burn' ? 2 / fx.STAT.burn[1] : 2;
+        }
         function attack(user, target, move, random, power) {
             // Both sides choose a target even when only one combatant remains.
             random();
@@ -5061,11 +5203,12 @@
             let best, guaranteed, top = -1;
             for (const action of pair.actions) {
                 const ratio = action.coeff * (action.kind ? spec : phys);
-                const low = Math.max(1, Math.floor((ratio * action.minimum + 2) * action.factor * .85));
+                const factor = powerFactor(action, user, target);
+                const low = Math.max(1, Math.floor((ratio * (action.minimum * factor) + 2) * action.factor * .85));
                 if (!action.typeless && adjust(low, power) >= target.health &&
                     (!guaranteed || action.acc > guaranteed.acc ||
                     (action.acc === guaranteed.acc && action.power > guaranteed.power))) guaranteed = action;
-                const score = (ratio * action.power + 2) * action.factor * action.acc;
+                const score = (ratio * (action.power * (action.condition?.cure ? 1 : factor)) + 2) * action.factor * action.acc;
                 if (score > top) { best = action; top = score; }
             }
             const picked = guaranteed || best;
@@ -5091,7 +5234,7 @@
                 }
             } else if (parts) count = Array.isArray(parts) ? parts.length : parts;
             for (let i = 0; i < count; i++) {
-                const strength = !parts ? picked.power : Array.isArray(parts) ? parts[i] : picked.each;
+                const strength = !parts ? picked.power * powerFactor(picked, user, target) : Array.isArray(parts) ? parts[i] : picked.each;
                 const critical = random() < config.CRIT_CHANCE ? config.CRIT_MULT : 1;
                 const damage = (ratio * strength + 2) * picked.factor * critical * (.85 + .15 * random());
                 target.health = Math.max(0, target.health - adjust(Math.max(1, Math.floor(damage)), power));
@@ -5099,6 +5242,7 @@
             if (picked.drain)
                 user.health = Math.min(user.info.hp, user.health + Math.ceil(user.info.hp * picked.drain));
             if (target.health > 0) {
+                if (picked.condition?.cure && picked.condition.foe.includes(target.status)) target.status = '';
                 if (target.status === 'freeze' && picked.type === 'fire') target.status = '';
                 if (picked.effect) apply(target, picked.effect, picked.chance, random);
             }
@@ -5132,7 +5276,7 @@
             }
             return changed;
         }
-        return {hit, speed, build, canReceive};
+        return {hit, speed, build, canReceive, powerFactor};
     }
 
     // Play each floor on disposable combatants. Route and fight use separate
@@ -5191,7 +5335,8 @@
             const ratio = special ? user.spa / target.spd : user.atk / target.def;
             const affinity = !move.typeless && user.types.includes(move.type) ? 1.5 : 1;
             const factor = move.typeless ? 1 : matchup(move.type, target.types);
-            const base = (.4 * user.level + 2) * move.power * ratio / 50 + 2;
+            const strength = config.POWER_HP?.[move.key]?.low?.at(-1)[1] ?? move.power;
+            const base = (.4 * user.level + 2) * strength * ratio / 50 + 2;
             const damage = move.power ? base * affinity * factor * config.LEVEL_GAP ** (user.level - target.level) : 0;
             const accuracy = (move.acc ?? 100) / 100;
             const mean = Math.max(1, Math.floor(damage * .925)) * accuracy;
@@ -5213,6 +5358,18 @@
             const key = theme.key ?? theme, pool = wild[key], keepers = guards[key];
             if (!pool?.length || !keepers?.length) throw Error('缺少当前坑位的敌人资料。');
             const party = team.map(fighter), teamOrder = party.slice();
+            const arceus = party.find(unit => !unit.info.mon.lent && data.isArceus(unit.info.id));
+            const initial = arceus?.info;
+            const faces = initial && [initial, ...data.godFaces(initial.mon).map(mon => fighter(mon).info)];
+            const missed = initial && new Set();
+            function changeFace(face) {
+                // The native engine tracks accuracy compensation by individual
+                // form. HP proportion and status instead follow the active slot.
+                if (arceus.missed) missed.add(arceus.info);
+                else missed.delete(arceus.info);
+                arceus.missed = missed.has(face);
+                arceus.info = face;
+            }
             const wall = rules.WALL_FROM?.[from] ?? rules.WALL_MS;
             const power = config.ENEMY_DAMAGE?.trainer ?? .9;
             let alive = party.length, steps = 0, delay = 0, floors = from - 1;
@@ -5234,6 +5391,7 @@
             function heal() {
                 nextNode();
                 alive = party.length;
+                if (arceus) changeFace(initial);
                 for (let i = 0; i < party.length; i++) party[i] = teamOrder[i];
                 for (const ally of party) {
                     ally.health = ally.info.hp;
@@ -5245,6 +5403,17 @@
                 nextNode();
                 random(); // new enemy
                 const enemy = {info, health: info.hp, missed: false, status: '', turns: 0};
+                if (arceus && arceus.health > 0 && faces.length > 1) {
+                    let best = arceus.info, score = Math.log2(pairing(best, info).score) + .05;
+                    for (const face of faces) {
+                        const value = Math.log2(pairing(face, info).score);
+                        if (value > score) { score = value; best = face; }
+                    }
+                    if (best !== arceus.info) {
+                        arceus.health = Math.max(1, Math.round(best.hp * (arceus.health / arceus.info.hp)));
+                        changeFace(best);
+                    }
+                }
                 for (const unit of party) unit.resist = unit.confused = 0;
                 let round = 0, stale = 0, waiting = false;
                 while (alive && enemy.health > 0) {
@@ -5324,7 +5493,7 @@
         if (!attempts.remaining) throw Error('今日探险次数已用完。');
         const data = undergroundPortableData(bundle, save, now);
         const {config, dex, forms, story, regionOfDex, regionDone} = data;
-        const {stats, matchup, ranks, counterParts} = undergroundPortableStats(data, save);
+        const {stats, matchup, ranks, counterParts, isArceus} = undergroundPortableStats(data, save);
         const battle = undergroundPortableBattle(data, save, stats, matchup);
         const dayKey = date => {
             const {year, month, day} = parisDateParts(date);
@@ -5349,13 +5518,15 @@
         const rules = config.UNDERGROUND;
         const base = id => forms.baseOf(id) ?? id;
         const own = new Map(save.mons.map(mon => [mon.uid, mon]));
+        const unavailable = new Set([...save.mons.filter(mon => used?.[mon.uid]),
+            ...(under.slots || []).flatMap(slot => slot.mons || [])].filter(mon => isArceus(mon.id)).map(mon => !!mon.shiny));
         const runtime = {
             CONFIG: config, FORMS: forms, EVOLUTIONS: data.evolutions || {},
             STORY: story,
             TASTES: {valid: taste => typeof taste?.h === 'string' && Object.hasOwn(config.TASTES.FLAVORS, taste.h)},
             Mega: {open: () => !!story.REGIONS.find(row => row.key === 'kalos' && !row.wip)},
             Game: {
-                S: save, DEX: dex, regionOfDex, regionDone, rankOf: ranks, load() {},
+                S: save, DEX: dex, regionOfDex, regionDone, rankOf: ranks, isArceus, load() {},
                 statsOf: mon => stats(mon.lent ? {...mon, underTeam:true} : mon),
                 getMon: uid => own.get(uid) || runtime.FriendLend?.mon(uid),
                 isLegend: id => !!(dex[id]?.legendary || dex[id]?.mythical),
@@ -5374,7 +5545,8 @@
             Underground: {
                 ...battle, dayKey, dayEnds, unlocked: () => true, left: () => attempts.remaining,
                 slots: () => under.slots || [], slotsMax: () => Math.max((under.slots || []).length, 1 + Math.min(3, under.extra || 0)),
-                why: mon => !!used?.[mon.uid] || busy.has(mon.uid) || runtime.Game.can(mon),
+                why: mon => !!used?.[mon.uid] || busy.has(mon.uid) || runtime.Game.can(mon) ||
+                    !mon.lent && isArceus(mon.id) && unavailable.has(!!mon.shiny),
                 starts: () => [1, ...rules.START_FLOORS.filter(floor => floor <=
                     Math.max(under.best || 0, rules.RECORD_FROM == null ? 0 : under.top || 0))],
                 bonusOf: from => rules.START_BONUS?.[from] || 1,
@@ -5529,9 +5701,9 @@
         launch(mobile || typeof MessageChannel !== 'function' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0, false);
     }
 
-    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a1d85fb417')]);
+    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '279cf4dacc')]);
 
-    function currentMegaRaid(now) {
+    function currentMegaRaid(now, build) {
         const {year, month, day} = parisDateParts(now);
         const week = year + '-' + month + '-' + day;
         if (new Date(week + 'T12:00:00Z').getUTCDay() !== 2) return null;
@@ -5539,11 +5711,13 @@
         try { file = JSON.parse(localStorage.getItem('pokecatch.dayfile')); } catch {}
         // Use today's published boss only. Previews for next Tuesday are also shown in the game.
         const boss = file?.day === week && file.mega?.week === week && Number(file.mega.boss);
-        if (boss) return {week, boss};
-        const button = document.querySelector('[data-mr-team][data-mr-tier]');
-        const shown = Number(button?.dataset.mrTeam);
-        if (shown && button.getClientRects().length) return {week, boss: shown};
-        return null;
+        const button = !boss && document.querySelector('[data-mr-team][data-mr-tier]');
+        const id = boss || (button && button.getClientRects().length && Number(button.dataset.mrTeam));
+        if (!id) return null;
+        if (build !== '279cf4dacc') return {week, boss:id};
+        const bosses = [[71501,71502], [77191], [73801,73811], [73821,73831,73841]]
+            .find(group => group.includes(id));
+        return bosses ? {week, boss:id, bosses} : null;
     }
 
 
@@ -5568,7 +5742,7 @@
         for (const name of ['ELITE', 'RAID', 'TEAM_SIZE', 'LEGEND_ZONE', 'ENEMY_HP_PER_ALLY', 'BOSS_STATUS', 'WEATHER', 'NIGHT_DAMAGE'])
             config[name] = table(',' + name + ':', bundle.indexOf('.CONFIG={'));
         const elite = config.ELITE, rules = config.LEGEND_ZONE;
-        const firstRankCapture = ['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(buildId);
+        const firstRankCapture = ['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(buildId);
         // Resolve the exported field names within this verified module. Minified
         // identifiers can refer to a different function even in adjacent game builds.
         const exportAt = bundle.indexOf('.LegendZones={',section);
@@ -5593,8 +5767,8 @@
             throw Error('无法核对本机精英挑战规则，请更新插件。');
         // Zones omit the adventure HP boost. The daily raid still uses it.
         if (!target?.daily) config.HP_BOOST = 1;
-        const {stats, matchup, ranks, counterParts} = undergroundPortableStats(data, save);
-        const {speed, build, canReceive} = undergroundHitModel(data);
+        const {stats, matchup, ranks, counterParts, isArceus} = undergroundPortableStats(data, save);
+        const {speed, build, canReceive, powerFactor} = undergroundHitModel(data);
         const date = new Date(now);
         const night = date.getHours() < 8 || date.getHours() >= 20;
         const monday = Math.floor(now / 86400000) - (date.getUTCDay() + 6) % 7;
@@ -5645,7 +5819,7 @@
                 const unit = mon.foe ? mon : {...mon, rank: 0,
                     statMult: (mon.statMult || 1) * config.UNDERGROUND.RANK_STAT ** effective(mon)};
                 const base = stats(unit);
-                const hp = Math.floor(base.hp * Math.min(config.HP_LEVEL_MAX, 1 + config.HP_LEVEL_SCALE) * config.HP_BOOST * hpScale);
+                const hp = Math.floor(base.hp * Math.min(config.HP_LEVEL_MAX, 1 + config.HP_LEVEL_SCALE * unit.level / 100) * config.HP_BOOST * hpScale);
                 combatants.set(key, {...base, mon: unit, id: unit.id, level: unit.level, hp, attack: {}, defense: {}});
             }
             const info = combatants.get(key);
@@ -5709,10 +5883,11 @@
             let best, guaranteed, high = -1;
             for (const action of pair.actions) {
                 const value = ratio(action, attacker, target);
-                const expected = (value * action.power + 2) * action.factor * action.acc;
+                const factor = powerFactor(action, attacker, target);
+                const expected = (value * (action.power * (action.condition?.cure ? 1 : factor)) + 2) * action.factor * action.acc;
                 if (expected > high) { high = expected; best = action; }
                 if (!execute || action.typeless) continue;
-                const low = Math.floor((value * action.minimum + 2) * action.factor * .85);
+                const low = Math.floor((value * (action.minimum * factor) + 2) * action.factor * .85);
                 if (scale(Math.max(1, low), execute) >= target.health && (!guaranteed ||
                     action.acc > guaranteed.acc || action.acc === guaranteed.acc && action.power > guaranteed.power))
                     guaranteed = action;
@@ -5722,7 +5897,7 @@
         function turns(attacker, target, pair) {
             const {best} = chooseMove(pair, attacker, target);
             if (!best) return 1000;
-            const damage = Math.max(1, Math.floor((best.coeff * best.power + 2) * best.factor * .925));
+            const damage = Math.max(1, Math.floor((best.coeff * (best.power * powerFactor(best, attacker, target)) + 2) * best.factor * .925));
             return Math.max(1, target.info.hp / (damage * best.acc));
         }
         function allowed(unit, effect) {
@@ -5793,11 +5968,12 @@
                 }
             } else if (group) count = Array.isArray(group) ? group.length : group;
             for (let i = 0; i < count; i++) {
-                const strength = !group ? action.power : Array.isArray(group) ? group[i] : action.each;
+                const strength = !group ? action.power * powerFactor(action, user, target) : Array.isArray(group) ? group[i] : action.each;
                 const crit = random() < config.CRIT_CHANCE ? config.CRIT_MULT : 1;
                 const raw = (base * strength + 2) * action.factor * crit * (.85 + .15 * random());
                 target.health = Math.max(0, target.health - scale(Math.max(1, Math.floor(raw)), power));
             }
+            if (alive(target) && action.condition?.cure && action.condition.foe.includes(target.status)) wake(target);
             if (!counter) {
                 if (action.drain) user.health = Math.min(user.info.hp, user.health + Math.ceil(user.info.hp * action.drain));
                 if (alive(target)) {
@@ -5833,7 +6009,8 @@
             if (!zone.burst) {
                 const total = new Map();
                 for (const target of live) for (const action of target.info.defense.byKey.values()) {
-                    const expected = (ratio(action, boss, target) * action.power + 2) * action.factor * action.acc;
+                    const factor = action.condition?.cure ? 1 : powerFactor(action, boss, target);
+                    const expected = (ratio(action, boss, target) * (action.power * factor) + 2) * action.factor * action.acc;
                     total.set(action.key, (total.get(action.key) || 0) + expected);
                 }
                 let high = 0;
@@ -5868,15 +6045,26 @@
             const boss = fighter({id: foe, level: config.MAX_LEVEL, rank: useZoneStats ? 0 : rankTier, shiny: !!chroma, foe: true,
                 sb: chroma && elite.CHROMA?.STAT != null ? elite.CHROMA.STAT * 100 : undefined},
                 hpScale * (1 + config.ENEMY_HP_PER_ALLY * (config.TEAM_SIZE - 1)));
-            const allies = team.map(mon => fighter(mon));
-            for (const unit of allies) {
+            function prepare(mon) {
+                const unit = fighter(mon);
                 const info = unit.info;
-                if (info.scoreVsBoss != null) continue;
+                if (info.scoreVsBoss != null) return unit;
                 info.attack = actions(info, boss.info, zone);
                 info.defense = actions(boss.info, info, zone);
                 info.defense.byKey = new Map(info.defense.actions.filter(a => a.key).map(a => [a.key, a]));
                 info.scoreVsBoss = Math.log2(turns(boss, unit, info.defense) / turns(unit, boss, info.attack));
+                return unit;
             }
+            const allies = team.map(mon => {
+                let best = prepare(mon);
+                if (!isArceus(mon.id)) return best;
+                let score = best.info.scoreVsBoss + .05;
+                for (const face of data.godFaces(mon)) {
+                    const candidate = prepare(face);
+                    if (candidate.info.scoreVsBoss > score) { best = candidate; score = candidate.info.scoreVsBoss; }
+                }
+                return best;
+            });
             if (save.autoSwitch !== false) allies.sort((a,b) => b.info.scoreVsBoss - a.info.scoreVsBoss);
             const random = trialDice(seed);
             random(); // Static encounter initialization precedes the first speed sort.
@@ -5930,7 +6118,9 @@
         }
         return runtime => {
             const game = {
-                S: save, DEX: dex, regionDone, regionOfDex, rankOf: ranks, fightRank: effective, load() {},
+                S: save, DEX: dex, regionDone, regionOfDex, rankOf: ranks, fightRank: effective, isArceus, load() {},
+                godOut: mon => isArceus(mon.id) && save.under?.slots?.some(slot =>
+                    slot.mons?.some(member => isArceus(member.id) && !!member.shiny === !!mon.shiny)),
                 getMon: uid => own.get(uid) || runtime.FriendLend?.mon(uid),
                 isLegend: id => !!(dex[id]?.legendary || dex[id]?.mythical),
                 isMegaMon: mon => forms.isMega(mon.id),
@@ -5982,6 +6172,7 @@
                     today: () => !!weekly, unlocked: () => regionDone('kalos'), BOSSES: raids.map(row => row.id),
                     weekKey: () => weekly.week, async loadWeek() {}, zone: id => locations.get(id),
                     boss: () => raids.find(row => row.id === weekly?.boss)?.id,
+                    bosses: () => weekly?.bosses || (weekly?.boss ? [weekly.boss] : []),
                     ready: id => owned.has(locations.get(id).base), open: id => !records[id]?.cx?.caught,
                     nextStep: id => !records[id]?.mc?.caught && records[id]?.got?.[1] !== 'capture' ? 7 : next(id) || 6,
                     tips: id => locations.get(id).tips || [],
@@ -6220,7 +6411,7 @@
             const ownCount = config.RAID.MINE;
             const limit = target.region ? config.RAID.LENT || 0 : 0;
             const loans = loanRoster(runtime, limit ? friends : null, names, now, {daily: true, region: target.region});
-            const own = save.mons.filter(mon => mon.uid && mon.level === 100 && mon.shiny && game.DEX[mon.id]);
+            const own = save.mons.filter(mon => mon.uid && mon.level === 100 && mon.shiny && game.DEX[mon.id] && !game.godOut?.(mon));
             const options = [...own, ...loans.mons].map(mon => ({uid: mon.uid, mon, legend: game.isLegend(mon.id),
                 ...adventure.counterParts(mon, boss)}));
             // Fill the personal slots first. Use the native team scorer for both groups,
@@ -6269,15 +6460,21 @@
                 try { await raid.loadWeek(); }
                 finally { delete runtime.Cloud; delete runtime.DayFile; }
             }
-            const boss = raid.boss();
-            if (!boss) raidHint = '请打开游戏的传说超级团体战，等今日首领加载后再读取。';
-            else if (!raid.ready(boss)) raidHint = '传说超级团体战需要先拥有' + name(raid.zone(boss).base) + '。';
-            else if (raid.open(boss)) {
+            const bosses = raid.bosses?.() ?? [raid.boss()].filter(Boolean);
+            const available = bosses.filter(boss => raid.ready(boss) && raid.open(boss));
+            if (!bosses.length) raidHint = '请打开游戏的传说超级团体战，等今日首领加载后再读取。';
+            else if (target?.megaRaid && !bosses.includes(target.id)) raidHint = '本周首领已变化，请重新读取挑战。';
+            else if (target?.megaRaid && !raid.ready(target.id)) raidHint = '传说超级团体战需要先拥有' + name(raid.zone(target.id).base) + '。';
+            else if (!available.length) {
+                const missing = bosses.filter(boss => !raid.ready(boss)).map(boss => name(raid.zone(boss).base));
+                raidHint = missing.length ? '传说超级团体战需先拥有' + missing.join('、') + '。' : '今日传说超级团体战已完成。';
+            }
+            for (const boss of available.reverse()) {
                 const tier = raid.nextStep(boss);
                 const stage = tier === 7 ? '普通捕获' : tier === 6 ? '异色捕获' : '精英 ' + ['I', 'II', 'III', 'IV', 'V'][tier - 1];
                 targets.unshift({id: boss, foe: boss, tier, megaRaid: true, chroma: tier === 6 ? 2 : 0,
                     label: '传说超级团体战 · ' + name(boss) + ' · ' + stage});
-            } else raidHint = '今日传说超级团体战已完成。';
+            }
         }
         if (!target) return {targets, raidHint};
         if (target.megaRaid && raidHint) throw Error(raidHint);
@@ -6300,7 +6497,7 @@
         const effectiveRanks = new Map();
         const preview = {...save, adv: {...save.adv, zone: {id, foe, elite: rankTier, chroma, mcap, level: enemy.level}, league: null, event: null}};
         const candidates = game.sandbox(preview, () => usable
-            .filter(mon => mon.level === 100 && mon.shiny && mon.uid && game.DEX[mon.id] && !game.can(mon, 'zone', id))
+            .filter(mon => mon.level === 100 && mon.shiny && mon.uid && game.DEX[mon.id] && !game.godOut?.(mon) && !game.can(mon, 'zone', id))
             .map(mon => {
                 const rank = game.rankOf(mon);
                 const effective = game.fightRank(mon);
@@ -6374,11 +6571,15 @@
             if (!adventure.startZone(id, tier)) throw Error('当前无法进入该精英挑战，请重新读取。');
         });
         const roster = new Map(trialState.mons.map(mon => [mon.uid, mon]));
+        const faces = trialState.mons.filter(mon => !mon.lent && game.isArceus?.(mon.id));
         let enemyStats;
         function fight(team, seed) {
             if (runtime.previewFight) return runtime.previewFight(team.map(uid => roster.get(uid)), seed, current);
+            const mons = team.filter(uid => !borrowed.has(uid)).map(uid => roster.get(uid));
+            const arceus = faces.length && mons.find(mon => game.isArceus(mon.id));
+            if (arceus) mons.push(...faces.filter(mon => mon.uid !== arceus.uid && !!mon.shiny === !!arceus.shiny));
             const state = structuredClone({
-                ...trialState, mons: team.filter(uid => !borrowed.has(uid)).map(uid => roster.get(uid)), team, road: [...team],
+                ...trialState, mons, team, road: [...team],
                 eventTeams: {['zone:' + id]: [...team]},
             });
             if (borrowed.size) trialLoans = new Map(team.filter(uid => borrowed.has(uid)).map(uid => [uid, structuredClone(roster.get(uid))]));
@@ -6573,9 +6774,14 @@
         // Some builds unlock raids at rank V without a prior shiny trial win.
         const directRaid = chroma === 2 && !current.linked && !zones.cxOf?.(id, foe)?.won && zones.eliteBest(id) >= 5;
         const {hp, atk, def, spa, spd, spe} = enemyStats ?? runtime.enemyStats();
+        const capture = current.megaRaid && (mcap || chroma === 2);
+        const pity = capture && (config.MEGA_RAID?.PITY || (weekly?.bosses && {FROM:250, STEP:0.001}));
+        const attempts = capture ? Number(save.elite?.[id]?.[mcap ? 'mc' : 'cx']?.tries || 0) : 0;
+        const rate = capture ? config.ELITE.CHROMA.CATCH : null;
         return {id, depth: rounds, planned: [...planned], recordTrainer: (save.trainer?.since || 0) + ':' + (save.trainer?.id || ''),
             bossStats: {hp, atk, def, spa, spd, spe}, tier, best, alternatives, previous, chroma, foe, replay: !!current.replay, loans: loans.info, megaRaid: !!current.megaRaid,
-            catchRate: current.megaRaid && (mcap || chroma === 2) ? config.ELITE.CHROMA.CATCH : null,
+            catchRate: capture ? (raid.odds?.(id, !mcap) ?? Math.min(1,rate + (pity ? Math.max(0, attempts - pity.FROM + 1) * pity.STEP : 0))) : null,
+            catchPity: pity ? {base:rate, tries:attempts, from:pity.FROM, step:pity.STEP} : null,
             capture: !!mcap || chroma === 2, linked: current.linked, directRaid, hadTeam: !!planned.length, forms, available: candidates.length,
             megaCount: megas.size, numbers, tested: tested.length, label: current.label};
     }
@@ -6811,7 +7017,7 @@
         }
     }
 
-    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', 'a1d85fb417')]);
+    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', '279cf4dacc')]);
 
     let elitePreview, openElitePicker, openTeamShelf;
     // Per-tab only. Never reuse a lineup for a different trainer, build, mode, team or guest pool.
@@ -6849,7 +7055,8 @@
         const pension = (save.pension?.mons || []).map(row => [row?.mon?.uid, row?.mon?.id]);
         const away = (under?.slots || []).map(slot => slot?.mons?.map(mon =>
             [mon?.uid, mon?.id, !!mon?.lent]) ?? slot?.team);
-        return JSON.stringify([gameBuild().build, Math.floor(now / 3600000), currentMegaRaid(now), loanKey,
+        const build = gameBuild().build;
+        return JSON.stringify([build, Math.floor(now / 3600000), currentMegaRaid(now, build), loanKey,
             trainerKey(save), save.autoSwitch, save.team, eliteProgress(save.elite), shiny, save.adv?.badges, save.adv?.unlocked,
             save.link, save.travel, pension, save.items?.auroraticket, save.gear, save.buddy?.uid,
             under?.day, under?.used, away,
@@ -7022,7 +7229,27 @@
             refreshStats();
             box.append(title, scores);
             if (data.capture || data.local) box.append(mini([data.local && '本机估算', data.capture && '不含捕获判定'].filter(Boolean).join(' · ')));
-            if (data.catchRate != null) box.append(mini('每球捕获率 ' + +(100 * data.catchRate).toFixed(2) + '% · 无法预测第几球会成功'));
+            if (data.catchRate != null) {
+                const line = mini('');
+                box.append(line);
+                const historyRefresh = refreshStats;
+                refreshStats = () => {
+                    historyRefresh();
+                    const pity = data.catchPity;
+                    let tries = pity?.tries, rate = data.catchRate;
+                    if (pity) {
+                        try {
+                            const row = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[data.id];
+                            tries = row?.[data.tier === 7 ? 'mc' : 'cx']?.tries ?? tries;
+                        } catch {}
+                        rate = Math.min(1, pity.base + Math.max(0, tries - pity.from + 1) * pity.step);
+                    }
+                    line.textContent = (pity ? '该首领本阶段已失败 ' + tries + ' 球 · ' : '') +
+                        '下一球捕获率 ' + +(100 * rate).toFixed(2) + '%' +
+                        (pity ? ' · 累计失败 ' + pity.from + ' 球起每球增加 ' + +(100 * pity.step).toFixed(2) + ' 个百分点' : ' · 无法预测第几球会成功');
+                };
+                refreshStats();
+            }
             if (data.previous) {
                 const before = percent(data.previous), after = percent(current);
                 const delta = +(after - before).toFixed(2);
@@ -7086,7 +7313,8 @@
                 if (preview.inputs !== eliteInputs(JSON.parse(localStorage.getItem(SAVE_KEY)), undergroundNow(), preview.loanKey)) return false;
             } catch { return false; }
             if (preview.data.megaRaid) {
-                if (currentMegaRaid(undergroundNow())?.boss !== preview.id) return false;
+                const today = currentMegaRaid(undergroundNow(), gameBuild().build);
+                if (!(today?.bosses ?? [today?.boss]).includes(preview.id)) return false;
                 try {
                     const state = JSON.parse(localStorage.getItem(SAVE_KEY))?.elite?.[preview.id];
                     if (!state?.mc?.caught && state?.got?.[1] !== 'capture') return preview.tier === 7;
@@ -7481,7 +7709,7 @@
             try {
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
-                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
+                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
                 if (cached?.build !== build) {
                     const {signal} = job.controller;
                     const {bundle, names} = await forecastAssets(build, native, output, signal);
@@ -7570,7 +7798,7 @@
                     } catch (error) { output.textContent = error.message; }
                     finish();
                 };
-                const weekly = LEGEND_MEGA_BUILDS.has(build) ? currentMegaRaid(now) : null;
+                const weekly = LEGEND_MEGA_BUILDS.has(build) ? currentMegaRaid(now, build) : null;
                 const request = {raw, now, names: cached.names, target, selected, weekly, friends, depth: level};
                 monitor();
                 const local = async () => {
@@ -7939,7 +8167,27 @@
             return false;
         }
 
+        function sharedDepartures(rows, save) {
+            const isGod = mon => mon && (mon.id === 493 || mon.id >= 49301 && mon.id <= 49317);
+            if (!rows.some(row => row.team.some(isGod)) || gameBuild().build !== '279cf4dacc') return true;
+            const under = save.under, used = under.day === dayKey() && under.used;
+            const roster = pcRoster(save);
+            const unavailable = new Set([...roster.filter(mon => used?.[mon.uid]),
+                ...(under.slots || []).flatMap(slot => slot.mons || [])].filter(isGod).map(mon => !!mon.shiny));
+            const own = new Map(roster.filter(isGod).map(mon => [mon.uid, mon]));
+            for (const row of rows) {
+                const gods = row.team.filter(isGod);
+                if (gods.length > 1) return false;
+                const god = gods[0];
+                if (!god || friendUID(god.uid)) continue;
+                const current = own.get(god.uid);
+                if (!current || unavailable.has(!!current.shiny)) return false;
+                unavailable.add(!!current.shiny);
+            }
+            return true;
+        }
         function respectsQuota(rows, save) {
+            if (!sharedDepartures(rows, save)) return false;
             const from = uid => uid.split(':')[1];
             const used = save.fl?.day === dayKey() && save.fl.used;
             const seen = new Set(), borrowed = new Map();
@@ -7970,6 +8218,7 @@
             if (lockedElsewhere(save, row, size, occupied)) throw Error('其他坑位已选用这些队员，请重新模拟。');
             const team = new Map(row.team.map(mon => [mon.uid, mon.id]));
             const used = under.day === run.identity.day && under.used;
+            if (!sharedDepartures([row], save)) throw Error('阿尔宙斯已派遣或今日已出发，请重新模拟。');
             if (team.size !== 3 || row.team.some(mon => used?.[mon.uid]) ||
                 save.candy?.run?.mons?.some(mon => team.has(mon.src))) throw Error('队员已被占用。');
             for (const entry of (save.fmt === 2 ? save.mz?.m : save.mons) || []) {
@@ -7995,7 +8244,7 @@
                 if (document.querySelector('#evt-pick.open')) throw Error('配队窗口已被占用。');
                 if (view.hidden || document.hidden || !view.getClientRects().length || automation.owner !== 'underground')
                     throw Error('派遣页已关闭，请核对已提交的队伍。');
-                if (!respectsQuota(plan.slice(i), readSave())) throw Error('队员重复或剩余好友借用次数不足。');
+                if (!respectsQuota(plan.slice(i), readSave())) throw Error('有队员重复、已派遣或剩余好友借用次数不足。');
                 const uids = row.team.map(mon => mon.uid);
                 const fromSelector = '[data-ug-from="' + row.bay + '"]';
                 // A collected reward can still cover an idle bay. Only dismiss the receipt for the requested bay.
@@ -9142,7 +9391,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -9177,7 +9426,7 @@
 
     const isMegaDexId = id => id >= 70000 && id < 80000 && id !== 72001 && KALOS_NO_EGGS.has(id);
 
-    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
 
     // Like Game.shinyGot, a recorded form also counts for its base, but not for sibling forms.
     function shinyFamilyDex(dex, build) {
@@ -9685,7 +9934,7 @@
         aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟', ['Grotte Granite']]]],
         lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场', ['Square Paisible']], [49, '花苑花田', ['Pré de Floraville']]]],
     };
-    const MEGA_REBALANCE_BUILDS = new Set([...pastBuilds('04653a29e3', 'a1d85fb417')]);
+    const MEGA_REBALANCE_BUILDS = new Set([...pastBuilds('04653a29e3', '279cf4dacc')]);
     const MEGA_REBALANCED_WILD_RATES = {
         pinsirite: 3, scizorite: 3, heracronite: 3, houndoominite: 1.5, tyranitarite: 3, mawilite: 3,
     };
@@ -9760,8 +10009,8 @@
         return MEGA_ROAM_WEATHER[visit?.[0]];
     }
 
-    const ROAM_EXTENDED_RAID_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
-    const NATURAL_RAID_BUILDS = new Set(['6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const ROAM_EXTENDED_RAID_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
+    const NATURAL_RAID_BUILDS = new Set(['6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
     const MEGA_RAID_CLIMATES = {
         slowbronite: {rain: 3, storm: 1},
         glalitite: MEGA_SPOT_WEATHER.fog,
@@ -9778,16 +10027,29 @@
         return specialWeather({chapter, climate}, isSpecialNight(save, at), at) === weather;
     }
 
+    const MEGA_RAID_GAP_BUILDS = new Set([...pastBuilds('279cf4dacc', '279cf4dacc')]);
+
     function megaRaidActive(key, slot, save, now, build) {
-        if (megaRaidBase(key, slot, save, now, build)) return true;
+        const base = hour => megaRaidBase(key, hour, save, now, build);
+        const scheduled = base(slot);
         const buff = save.buffs?.roam;
         if (!buff || !ROAM_EXTENDED_RAID_BUILDS.has(build) ||
-            (buff.side === 'from' && save.link?.side === 'to')) return false;
-        const end = slot * MEGA_HOUR;
-        const overlaps = (start, until) => start < end && until > end - MEGA_HOUR;
-        // Saves without a start time use the maximum stack of eight one-hour boosts.
-        return (overlaps(buff.at ?? buff.until - 8 * MEGA_HOUR, buff.until) ||
-            overlaps(buff.was?.[0], buff.was?.[1])) && megaRaidBase(key, slot - 1, save, now, build);
+            (buff.side === 'from' && save.link?.side === 'to')) return scheduled;
+        const boosted = hour => {
+            const end = hour * MEGA_HOUR;
+            const overlaps = (start, until) => start < end && until > end - MEGA_HOUR;
+            // Saves without a start time use the maximum stack of eight one-hour boosts.
+            return overlaps(buff.at ?? buff.until - 8 * MEGA_HOUR, buff.until) ||
+                overlaps(buff.was?.[0], buff.was?.[1]);
+        };
+        if (!MEGA_RAID_GAP_BUILDS.has(build)) return scheduled || (boosted(slot) && base(slot - 1));
+        // A carried hour cancels the next scheduled start, including its own extension.
+        // Walk back over alternating starts to determine which extensions really happened.
+        let active = scheduled;
+        for (let hour = scheduled ? slot - 1 : slot; boosted(hour) && !base(hour) && base(hour - 1); hour -= 2) {
+            active = !active;
+        }
+        return active;
     }
 
     function megaRaidWindow(key, save, now, build) {
@@ -9824,20 +10086,21 @@
         return MEGA_REBALANCE_BUILDS.has(build) ? .03 : .05;
     }
 
-    function megaRaidWins(save, key) {
-        const wins = Math.max(0, Math.floor(Number(save.mega?.r?.[key]) || 0));
-        return isCounter(wins) ? wins : null;
+    // Both won() and lost() advance the drop sequence. Only wins update the dry streak.
+    function megaRaidAttempts(save, key) {
+        const attempts = Math.max(0, Math.floor(Number(save.mega?.r?.[key]) || 0));
+        return isCounter(attempts) ? attempts : null;
     }
 
     function megaRaidProgress(save, key, build) {
-        const wins = megaRaidWins(save, key);
-        if (wins === null) return '无法读取该首领的累计胜场。';
-        let tally = `累计胜利 ${wins} 场`;
+        const attempts = megaRaidAttempts(save, key);
+        if (attempts === null) return '无法读取该首领的累计挑战次数。';
+        let tally = `累计挑战 ${attempts} 场`;
         const missing = (key === 'lucarionite' ? ['s'] : ['g', 's']).filter(variant => !hasMegaStone(save, key, variant));
         if (!missing.length) return tally + ' · 可掉落的进化石已获得';
         const boosted = raidPity(build) && key !== 'lucarionite';
         const saved = save.mega?.dry?.[key];
-        const dry = {g: saved?.n ?? wins, s: saved?.s ?? Math.floor(wins * .1)};
+        const dry = {g: saved?.n ?? attempts, s: saved?.s ?? Math.floor(attempts * .1)};
         const chance = variant => {
             const base = megaRaidDropRate(key, build);
             if (!boosted) return base;
@@ -9852,7 +10115,7 @@
         if (boosted) tally += ' · ' + missing.map(v =>
             (v === 's' ? '异色' : '普通') + `累计 ${dry[v]} 胜未掉落，下次同色胜利掉率 ${chanceLabel(chance(v))}`).join(' · ');
         const {id, since} = save.trainer ?? {};
-        if (!isSeedPart(since) || !isSeedPart(id) || !isCounter(wins + MEGA_RAID_SCAN_LIMIT)) {
+        if (!isSeedPart(since) || !isSeedPart(id) || !isCounter(attempts + MEGA_RAID_SCAN_LIMIT)) {
             return tally + ' · 存档信息不足，无法预测掉落';
         }
         let forceShiny = boosted && hasMegaStone(save, key, 'g');
@@ -9862,7 +10125,7 @@
         const currentEnemy = battle?.megaRaid === key ? battle.enemies?.[0] : null;
         const next = new Map();
         for (let offset = 0; offset < MEGA_RAID_SCAN_LIMIT && next.size < missing.length; offset++) {
-            const rollKey = seed + (wins + offset) + '|';
+            const rollKey = seed + (attempts + offset) + '|';
             const shiny = key === 'lucarionite' || (forceShiny && !(offset === 0 && currentEnemy)) ||
                 (offset === 0 && currentEnemy ? Boolean(currentEnemy.shiny) : hashRoll(rollKey + '0') < .1);
             const variant = shiny ? 's' : 'g';
@@ -9875,10 +10138,10 @@
         const forecast = missing.map(variant => {
             const label = variant === 's' ? '异色' : '普通';
             const remaining = next.get(variant);
-            return remaining ? `${label}预计再胜 ${remaining} 场（第 ${wins + remaining} 胜）`
+            return remaining ? `${label}预计再胜 ${remaining} 场（第 ${attempts + remaining} 场）`
                 : `${label}未来 ${MEGA_RAID_SCAN_LIMIT} 胜内未预测到掉落`;
         });
-        return [tally, ...forecast].join(' · ');
+        return [tally, '按后续全胜预测，战败后重算', ...forecast].join(' · ');
     }
 
     function queuedMegaSpot(save, key) {
@@ -9999,7 +10262,8 @@
         if (chapter === 0) {
             if (megaRaidActive('pidgeotite', Math.floor(now / MEGA_HOUR), save, now, gameBuild().build)) return '等待强风结束后下雨';
         }
-        const weather = specialWeather({chapter, climate: MEGA_RAIN_CLIMATES[chapter]}, night, now);
+        const weather = megaRoamingWeather(chapter, save, now) ??
+            specialWeather({chapter, climate: MEGA_RAIN_CLIMATES[chapter]}, night, now);
         return weather === 'rain' ? '' : '等待雨天';
     }
 
@@ -10391,12 +10655,12 @@
                         if (switchChapter(entry, chapter, false)) completeFarm(obtainedMessage);
                     }
                 } else {
-                    const wins = megaRaidWins(save, stone.key);
-                    if (farm.lastRaidWins !== wins) {
-                        farm.lastRaidWins = wins;
+                    const attempts = megaRaidAttempts(save, stone.key);
+                    if (farm.lastRaidAttempts !== attempts) {
+                        farm.lastRaidAttempts = attempts;
                         updateMegaDetails();
                     }
-                    farmStatus(wins === null ? '正在挑战超级首领' : `正在挑战超级首领 · 累计胜利 ${wins} 场`);
+                    farmStatus(attempts === null ? '正在挑战超级首领' : `正在挑战超级首领 · 累计挑战 ${attempts} 场`);
                 }
                 return;
             }
@@ -10931,7 +11195,7 @@
 
     function encounterEngineSource(bundle, build) {
         const engine = undergroundEngineSource(bundle);
-        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) return engine;
+        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) return engine;
         // Include the chapter weather used by Mega raids in both encounter workers.
         const scope = UNDERGROUND_TEAM_BUILDS.get(build).scope;
         const first = bundle.indexOf(scope + '.MegaChapters=function');
@@ -10953,7 +11217,7 @@
             const index = bundle.indexOf(start);
             const end = bundle.indexOf(stop, index);
             if (index < 0 || end < 0) fail();
-            const tokens = /"(?:[^"\\]|\\.)*"|\.\.\.t\.UNOWN\.ids|[\p{L}_$][\p{L}\d_$]*\s*(?=:)|\b(?:Vd|Ol|Dl|Wd|Cl|Nl|ql|Fl|_l|au|su|jl|Bl)\b|![01]|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gu;
+            const tokens = /"(?:[^"\\]|\\.)*"|\.\.\.t\.UNOWN\.ids|[\p{L}_$][\p{L}\d_$]*\s*(?=:)|\b(?:Vd|Ol|Dl|Wd|Cl|Nl|ql|Fl|_l|au|su|jl|Bl|Jc|_c|hu|Xc)\b|![01]|-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gu;
             try {
                 return JSON.parse(bundle.slice(index + start.length, end).replace(tokens, (part, i, source) => {
                     if (part.startsWith('"')) return part;
@@ -10962,8 +11226,8 @@
                     if (part === '!0' || part === '!1') return String(part === '!0');
                     // Nl and Fl can refer to an egg reward or a trainer pool, depending on the build.
                     if (part === 'Nl' || part === 'Fl') return source.slice(i - 5, i) === 'pool:' ? '[]' : '{}';
-                    if (part === 'Dl' || part === 'ql' || part === '_l' || part === 'jl' || part === 'Bl') return '{}';
-                    if (part === 'Vd' || part === 'Ol' || part === 'Wd' || part === 'Cl' || part === 'au' || part === 'su') return '[]';
+                    if (part === 'Dl' || part === 'ql' || part === '_l' || part === 'jl' || part === 'Bl' || part === 'Jc' || part === '_c') return '{}';
+                    if (part === 'Vd' || part === 'Ol' || part === 'Wd' || part === 'Cl' || part === 'au' || part === 'su' || part === 'hu' || part === 'Xc') return '[]';
                     return String(Number(part));
                 }));
             } catch { fail(); }
@@ -11040,7 +11304,7 @@
             }
             if (!forRoutes) {
                 // After the Kalos League these routes only get blizzards during the Abomasnow raid.
-                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
+                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
                     (step.name === 'Route 216' || step.name === 'Route 217')) {
                     if (megaRaidActive('abomasite', slot, save, now, build)) sky = 'blizzard';
                     else if (sky === 'blizzard') sky = 'snow';
@@ -11240,7 +11504,7 @@
             runtime.STORY = {REGIONS: data.story.REGIONS, CHAPTERS: chapters, TOWN_TRADES: trades};
             runtime.CONFIG = data.config;
             runtime.EVOLUTIONS = data.evolutions;
-            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) {
+            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) {
                 for (const id of [41201, 41202]) {
                     const mon = data.dex[id];
                     mon.name = mon.name + ' (' + mon.form + ')';
@@ -11424,7 +11688,7 @@
                 const input = {raw, key: run.region, now: undergroundNow(), names: source.names, specialIds};
                 const fallback = () => {
                     if (pending !== run) return;
-                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
+                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
                     let report;
                     try { report = buildLocalDexReport(source.bundle, input, build); }
                     catch (error) { return complete({error: error.message}); }
@@ -11626,7 +11890,7 @@
         setInterval(tick, 750);
     }
 
-    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', 'a1d85fb417')]);
+    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', '279cf4dacc')]);
     const WILD_FORECAST_REGIONS = {
         kanto: [0, 1, 151], johto: [14, 152, 251], hoenn: [31, 252, 386],
         sinnoh: [48, 387, 493], unova: [66, 494, 649], kalos: [84, 650, 721],
@@ -11646,9 +11910,9 @@
     const SLOT_PAYOUTS = {seven: 220, bar: 66, pika: 15, magneti: 12, psy: 10, koki: 8, berry: 6};
     const SLOT_NAMES = {seven: '7', bar: 'BAR', pika: '皮卡丘', magneti: '小磁怪', psy: '可达鸭', koki: '大舌贝', berry: '树果'};
     const SLOT_MULTIPLIERS = [1, 5, 10, 50, 100, 250];
-    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', 'a1d85fb417')]);
-    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', 'a1d85fb417')]);
-    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', '279cf4dacc')]);
+    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', '279cf4dacc')]);
+    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
     const PUSHER_GEM_TYPES = [
         'normal', 'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
         'flying', 'psychic', 'bug', 'rock', 'ghost', 'dragon', 'dark', 'steel', 'fairy',
@@ -12100,7 +12364,7 @@
         if (once && !save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
         if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
         if (!save.team?.length) throw Error('请先配置冒险队伍。');
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
         const {chapters, zonePool} = localDexMap(bundle, save, now, undefined, build);
         const routes = chapters[chapter].steps.filter(step => step.kind === 'route' && step.wild);
         const index = routes.findIndex(step => step.name === area);
@@ -12713,7 +12977,7 @@
                 const {build, problem} = gameBuild();
                 const before = pcSnapshot();
                 const owner = trainerKey(before);
-                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
+                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
                 task.build = build;
                 if (!before?.adv) throw Error('没有冒险存档。');
                 task.seed = encounterSeed(before);
@@ -12941,14 +13205,14 @@
     function routeWildEngineSource(bundle, build) {
         const source = encounterEngineSource(bundle, build);
         const scope = UNDERGROUND_TEAM_BUILDS.get(build)?.scope;
-        const mark = scope + '.Adventure={ensure:';
+        const mark = scope + '.Adventure={';
         const pick = source.match(/=([\w$]+)\(([\w$]+)\(([\w$]+)\([\w$]+,[\w$]+\.chapter\),[\w$]+\.chapter\),[\w$]+\),[\w$]+\.way\?/);
         const roll = source.match(/(?:const |,)([\w$]+)=\([\w$]+,[\w$]+="wildsp"\)=>/);
         const stages = source.match(/const [\w$]+=([\w$]+)\([\w$]+,[\w$]+,[\w$]+\);return [\w$]+\([\w$]+,!0,([\w$]+)\([\w$]+\)\)\}/);
         if (!scope || source.split(mark).length !== 2 || !pick || !roll || !stages) throw Error('当前构建的普通遇敌规则需本地核对。');
         const methods = 'routeRoll:' + roll[1] + ',routePick:' + pick[1] + ',routeWeight:' + pick[2] +
             ',routePool:' + pick[3] + ',routeStages:' + stages[1] + ',routeOdds:' + stages[2];
-        return source.replace(mark, () => scope + '.Adventure={' + methods + ',ensure:');
+        return source.replace(mark, () => mark + methods + ',');
     }
 
     function routeWildPlan(engine, {raw, now, region, k}, cache = {}) {
@@ -13035,7 +13299,7 @@
     async function localRouteWildForecast(bundle, build, {raw, now, region, k}, signal, cache = {}) {
         if (signal?.aborted) throw signal.reason || new DOMException('已取消', 'AbortError');
         if (!Number.isSafeInteger(k) || k < 0) return [];
-        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
+        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
         if (!cache.routeData) {
             const save = JSON.parse(raw);
             if (!Number.isInteger(save.adv?.unlocked)) return [];
@@ -13538,10 +13802,10 @@
     }
 
     // Only load the market and settlement code from a verified public bundle, in the worker.
-    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'a1d85fb417')]);
+    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '279cf4dacc')]);
 
     // Check the same offers and settlements with Worker disabled whenever the layout changes.
-    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417']);
+    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc']);
 
     // This path uses only data tables from the verified release and the
     // player's snapshot. All mutations are private to this one forecast.
@@ -13591,6 +13855,8 @@
         config.WORLD_TRADE = field(',WORLD_TRADE:', start);
         config.TIER_MIN = field(',TIER_MIN:', start);
         config.SOLO = field(',SOLO:', start);
+        const tradeLayout = UNDERGROUND_TEAM_BUILDS.get(build)?.tradeLayout ?? 0;
+        const hold = tradeLayout >= 30 ? field(',SUPPORT_HOLD_MS:', start) : 0;
         data.habitats = field('.HABITATS=');
         const names = new Map(KALOS_GEODE_REGIONS.map(row => [row.key, row.fallbackFrom]));
         story.firstChapterOf = key => names.get(key) ?? -1;
@@ -13612,8 +13878,14 @@
             while (prior(id)) id = prior(id);
             return id;
         };
+        // Tier scoring ignores baby parents. Mystery exchange ownership includes them.
+        const familyRoot = id => {
+            if (forms.isMega(id)) id = base(id);
+            while (parent[id]) id = parent[id].from;
+            return id;
+        };
         const familyKids = id => [...(evolutions[id] || []).map(x => x.to), ...(family[id] || [])]
-            .filter(n => dex[n] && root(n) === root(id));
+            .filter(n => dex[n] && familyRoot(n) === familyRoot(id));
         const common = {}, requirements = {}, strength = {}, peaks = {}, megaFloor = {};
         for (const area of Object.values(data.habitats)) {
             for (const [cond, update] of Object.entries(area)) {
@@ -13646,6 +13918,7 @@
             if (mon.mega) return legend(base(id)) ? 5 : Math.max(megaFloor[base(id)] || 1, Math.min(3,tierIndex(base(id))));
             if (base(id) !== id) return tierIndex(base(id));
             if (mon.unique) return 4;
+            if (id === 493 && tradeLayout >= 30) return 5;
             if (legend(id)) return 3;
             let tier;
             if (mon.baby) {
@@ -13733,6 +14006,13 @@
         const game = {S:save, DEX:dex, PREVO:parent, familyKids, regionOfDex,groupOf,onSideWild,tierIndex,
             normalCaught:config.WORLD_TRADE.SHINY_MYST ? undefined : normalCaught,shinyGot:id=>shiny.has(id),questTrade,shinyTradeOk,roadLastUid,load(){},
             underMons:()=>under,
+            tradingMons:()=>tradeLayout >= 30 ? [save.tradeOut?.mon, ...(save.worldOuts || []).map(t => t?.mon),
+                save.tradeIn?.mon, ...(save.mktOut || []).map(t => t?.mon)].filter(Boolean) : [],
+            supportHeld(uid) {
+                if (!hold) return false;
+                const row = save.pension?.mons?.find(t => t.sup && t.mon?.uid === uid);
+                return !!row?.at && row.at + (row.hold || hold) > now;
+            },
             pension:()=>save.pension?.mons ? save.pension : {mons:[],eggs:[]},
             tradeBlock(m,{last}) {
                 const id=m.id;
@@ -14321,7 +14601,7 @@
         function poolFor(offer) {
             const family = new Set();
             const nursery = (game.S.pension?.mons || []).map(row => row?.mon);
-            const own = [offer.mon, ...game.S.mons, ...nursery, ...game.underMons()];
+            const own = [offer.mon, ...game.S.mons, ...nursery, ...game.underMons(), ...game.tradingMons()];
             const base = id => forms?.baseOf?.(id) ?? id;
             for (const mon of own) {
                 if (!mon?.shiny) continue;
@@ -14444,10 +14724,10 @@
             16: {roll: 'Oe', outs: 'Z', region: 'ue', any: 'Qt', owned: 'ta'},
             17: {roll: 'Pe', outs: 'Z', region: 'de', any: 'ta', owned: 'aa'},
         }[native.tradeLayout];
-        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].includes(native.tradeLayout);
+        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].includes(native.tradeLayout);
         const board = tradeSymbols || mystery ? `{
             let at = data.now;
-            const ${native.tradeLayout === 29 ? 'Fn' : native.tradeLayout === 28 ? '_n' : [25, 26, 27].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
+            const ${native.tradeLayout === 30 ? 'Ko' : native.tradeLayout === 29 ? 'Fn' : native.tradeLayout === 28 ? '_n' : [25, 26, 27].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
             class Date extends globalThis.Date {
                 constructor(...args) { super(...(args.length ? args : [at])); }
                 static now() { return at; }
@@ -14459,9 +14739,21 @@
                 return draw(options);
             };
         }` : boardSource;
-        const post = source.indexOf('.WORLD_TRADE?.ON&&' + (['Rs', 'Es', 'Os', 'As'].includes(scope) ? 't' : scope) + '.WorldTrade');
+        const post = source.indexOf('.WORLD_TRADE?.ON&&' + (['Rs', 'Es', 'Os', 'As', 'hs'].includes(scope) ? 't' : scope) + '.WorldTrade');
         if (post < 0) throw Error('找不到交换结算规则。');
-        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 29 ? [
+        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 30 ? [
+            'Ko', 'ot', 'settleWorld',
+            section('O=()=>t.Clock?.steady?.()', ',Qe=()=>!!kt.WORLD_TRADE', post) + ',' +
+                section('na=k=>{let _=2166136261;', 'const rt=()=>Array.isArray(re.S.worldOuts)', post),
+            [
+                section('const ls=(k,_=O())=>{ke(k,_)', 'async function co(', post),
+                'const re=t.Game,ma=0,' + section('Z=k=>re.regionOfDex(k)', ',It=k=>!!t.CONFIG.SOLO', post) + ';',
+                'const ' + section('le=()=>re.pension().mons.map(k=>k.mon)', ',ie=k=>le().includes(k)', post) + ';',
+                section('function Ss(k){const _=new Set([...re.S.mons', 'const Xs=()=>`pokecatch-trades-sp-', post),
+                section('const La=new Map;function ln(k)', 'function Vs(k,_)', post),
+                'function settleWorld(k,_){' + section('ls(k,_),k.want===ma&&k.anyId', 'const Pe=k.want===ma?k.anyId:k.want', post) + '}',
+            ].join('\n'),
+        ] : native.tradeLayout === 29 ? [
             'Fn', 'Ze', 'settleWorld',
             section('ge=()=>t.Clock?.steady?.()', ',U=()=>!!Mt.WORLD_TRADE', post) + ',' +
                 section('xt=p=>{let fe=2166136261;', 'const nt=()=>Array.isArray(A.S.worldOuts)', post),
@@ -14794,7 +15086,7 @@
         const allowed = m => !save.link || game.groupOf(m.reg) === view && inView(m.id);
         const stock = save.mons.filter(m => allowed(m) && !game.tradeBlock(m, {last}));
         for (const {mon: m} of game.pension().mons) {
-            if (!m.fav && !excluded(m.id) && game.questTrade(m.id, m.shiny) &&
+            if (!m.fav && !excluded(m.id) && !game.supportHeld?.(m.uid) && game.questTrade(m.id, m.shiny) &&
                 (!m.shiny || game.shinyTradeOk(m.id)) && allowed(m)) stock.push(m);
         }
         const byId = new Map();
@@ -16057,7 +16349,7 @@
             if (rank !== old[2] || level < old[0]) {state.skipped++; continue;}
             let delta = xp - old[1];
             if (level !== old[0]) {
-                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
+                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
                     state.skipped++;
                     continue;
                 }
@@ -16435,7 +16727,7 @@
         return result.value;
     }
     function* shinyReportSteps(bundle, names, save, now, build) {
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
         if (!Number.isInteger(save.adv?.unlocked) || !save.dex) throw Error('请先进入冒险并保存。');
         const {data:common, tables} = pcCatalogue(bundle, build);
         const regions = common.story.REGIONS.map(r => save.travel?.to?.includes(r.key) ? {...r, open:true} : r);
@@ -16761,12 +17053,14 @@
         let weekly = '每周二开放（巴黎时间）';
         if (!(league || save.megaRaid?.ignoreLock)) weekly = '需先通过卡洛斯联盟';
         else if (new Date(date + 'T12:00:00Z').getUTCDay() === 2) {
-            const boss = LEGEND_MEGA_BUILDS.has(build) && currentMegaRaid(now)?.boss;
-            const info = ({71501:[150,'超级超梦 X'],71502:[150,'超级超梦 Y'],73801:[380,'超级拉帝亚斯'],
+            const raid = LEGEND_MEGA_BUILDS.has(build) && currentMegaRaid(now, build);
+            const infoById = {71501:[150,'超级超梦 X'],71502:[150,'超级超梦 Y'],73801:[380,'超级拉帝亚斯'],
                 73811:[381,'超级拉帝欧斯'],73821:[382,'原始盖欧卡'],73831:[383,'原始固拉多'],
-                73841:[384,'超级烈空坐'],77191:[719,'超级蒂安希']})[boss];
-            weekly = '今日开放，等待游戏加载首领';
-            if (info) {
+                73841:[384,'超级烈空坐'],77191:[719,'超级蒂安希']};
+            const events = [];
+            for (const boss of raid?.bosses ?? [raid?.boss]) {
+                const info = infoById[boss];
+                if (!info) continue;
                 const state = save.elite?.[boss];
                 const rank = (state?.r || state)?.t || 0;
                 const need = !state?.mc?.caught && state?.got?.[1] !== 'capture' ? '普通捕获' :
@@ -16775,9 +17069,11 @@
                     (Array.isArray(m) ? m[7]?.id ?? m[1] : m.id) === info[0]) ||
                     save.pension?.mons?.some(m => m.mon?.id === info[0]) ||
                     slots.some(s => s.mons?.some(m => !m.lent && m.id === info[0]));
-                weekly = info[1] + ' · ' + (!need ? '已完成' : owned ? need : '需拥有对应的普通形态');
-                if (need && owned) notify('daily', date + ':' + boss, '传说超级团体战 · ' + weekly);
+                const status = info[1] + ' · ' + (!need ? '已完成' : owned ? need : '需拥有对应的普通形态');
+                events.push(status);
+                if (need && owned) notify('daily', date + ':' + boss, '传说超级团体战 · ' + status);
             }
+            weekly = events.join(' ｜ ') || '今日开放，等待游戏加载首领';
         }
 
         let nextRaid = Infinity;
