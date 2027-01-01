@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.123
-// @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
+// @version      1.3.124
+// @description  孵蛋预测、指定神兽捕获、神兽捕获预测、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.124', '新增神兽捕获预测，按本机共享投球序号和各目标的失败记录估算下一球与预计捕获球数。支持固定、游走、精英异色、传说超级普通和异色捕获，以及世界首领。可对比两种捕获树果，识别游走大师球，配队结果同步显示捕获预测。'],
         ['1.3.123', '孵蛋预测新增双蛋位置清单，按组列出范围内每枚蛋的位置和蛋号。金色标出按当前待用果会闪的蛋，支持按含闪光、用果可闪筛选和分页跳转。'],
         ['1.3.122', '本地孵蛋版本直接显示普通或闪光，绑定账号也不再提示待开蛋确认。读取后直接展开未来蛋预测，保留旧版服务器开蛋提示。'],
         ['1.3.121', '适配游戏 v0.6.41（b24eef4629）。孵蛋预测区分百变怪产蛋专位和异色辅助位，按新规则计算闪光加成和双蛋概率。精英Ⅴ、异色挑战使用调整后的首领参数。同步适配地下通道、世界交换、定向路闪和图鉴。'],
@@ -1483,18 +1484,215 @@
         return task;
     }
 
+    const ROAMERS = new Map([
+        [243, { name: '雷公', region: 'johto' }],
+        [244, { name: '炎帝', region: 'johto' }],
+        [245, { name: '水君', region: 'johto' }],
+        [380, { name: '拉帝亚斯', region: 'hoenn' }],
+        [381, { name: '拉帝欧斯', region: 'hoenn' }],
+        [481, { name: '艾姆利多', region: 'sinnoh' }],
+        [641, { name: '龙卷云', region: 'unova' }],
+        [642, { name: '雷电云', region: 'unova' }],
+    ]);
+
+    // Only builds whose shared throw sequence, zone lists and rates were checked.
+    const BOSS_CAPTURE_BUILDS = new Set(['b24eef4629']);
+    const BOSS_FIXED = {
+        144:'急冻鸟',145:'闪电鸟',146:'火焰鸟',150:'超梦',151:'梦幻',249:'洛奇亚',250:'凤王',251:'时拉比',
+        377:'雷吉洛克',378:'雷吉艾斯',379:'雷吉斯奇鲁',382:'盖欧卡',383:'固拉多',384:'烈空坐',385:'基拉祈',
+        386:'代欧奇希斯 · 普通',38601:'代欧奇希斯 · 攻击',38602:'代欧奇希斯 · 防御',38603:'代欧奇希斯 · 速度',
+        480:'由克希',482:'亚克诺姆',483:'帝牙卢卡',484:'帕路奇亚',485:'席多蓝恩',486:'雷吉奇卡斯',
+        487:'骑拉帝纳 · 别种',48701:'骑拉帝纳 · 起源',488:'克雷色利亚',491:'达克莱伊',492:'谢米 · 陆上',
+        49201:'谢米 · 天空',494:'比克提尼',638:'勾帕路翁',639:'代拉基翁',640:'毕力吉翁',643:'莱希拉姆',
+        644:'捷克罗姆',645:'土地云',64101:'龙卷云 · 灵兽',64201:'雷电云 · 灵兽',64501:'土地云 · 灵兽',
+        646:'酋雷姆',64601:'暗黑酋雷姆',64602:'焰白酋雷姆',647:'凯路迪欧',648:'美洛耶塔 · 歌声',
+        64801:'美洛耶塔 · 舞步',649:'盖诺赛克特',64901:'盖诺赛克特 · 水流',64902:'盖诺赛克特 · 闪电',
+        64903:'盖诺赛克特 · 火焰',64904:'盖诺赛克特 · 冰冻',716:'哲尔尼亚斯',717:'伊裴尔塔尔',718:'基格尔德',
+        719:'蒂安希',720:'胡帕 · 惩戒',72001:'解放胡帕',721:'波尔凯尼恩',
+    };
+    const BOSS_MEGA = {71501:'超级超梦 X',71502:'超级超梦 Y',73801:'超级拉帝亚斯',73811:'超级拉帝欧斯',
+        73821:'原始盖欧卡',73831:'原始固拉多',73841:'超级烈空坐',77191:'超级蒂安希'};
+    const BOSS_FRUIT = [[1,'不用果'], [1.25,'蔓莓果'], [1.5,'金色蔓莓果']];
+    const BOSS_SCAN = 10000;
+
+    function captureBuff(save, now) {
+        const buff = save.buffs?.capture;
+        if (!(buff?.until > now) || (buff.side === 'from' && save.link?.side === 'to')) return 1;
+        return buff.key === 'golden-razz-berry' ? 1.5 : buff.key === 'razz-berry' ? 1.25 : 1;
+    }
+
+    function captureProfile(save, mode, id) {
+        const stage = save.elite?.[id];
+        const mega = mode === 'mega' || mode === 'mega-shiny';
+        const record = mode === 'mega' ? stage?.mc : stage?.cx;
+        const tries = (mega ? record?.tries : mode === 'fixed' ? save.legTries?.[id] : 0) ?? 0;
+        if (!isCounter(tries)) throw Error('当前目标的投球次数无效，请等待游戏保存。');
+        const master = mode === 'roam' && save.items?.['master-ball'] > 0;
+        return {mode, id, tries, master, mega, fruit: !master && (mode === 'fixed' || mode === 'roam'),
+            caught: mega ? !!(record?.caught || (mode === 'mega' && stage?.got?.[1] === 'capture')) :
+                (mode === 'fixed' || mode === 'roam') && !!(save.dex?.[id] || save.roam?.caught?.includes?.(id))};
+    }
+
+    function bossCatchRate(profile, failures, mult) {
+        if (profile.master) return 1;
+        if (profile.mode === 'roam') return .04 * mult;
+        // Pity is per species for normal zones, per stage for legendary Mega raids.
+        const bonus = Math.max(0, profile.tries + failures - 249) * .001;
+        if (profile.mode === 'fixed') return Math.min(.6 * mult, (3 / 255 + bonus) * mult);
+        if (profile.mega) return Math.min(1, .01 + bonus);
+        if (profile.mode === 'chroma' || profile.mode === 'world') return .01;
+        throw Error('尚未核对这一捕获模式。');
+    }
+
+    function bossCaptureForecast(save, build, now) {
+        if (!BOSS_CAPTURE_BUILDS.has(build)) throw Error('当前游戏版本尚未核对神兽捕获规则。');
+        if (!save) throw Error('请先进入游戏并等待训练家存档。');
+        const seed = encounterSeed(save);
+        const count = save.bossN ?? 0;
+        if (!isCounter(count) || count > Number.MAX_SAFE_INTEGER - BOSS_SCAN) throw Error('共享投球序号无效，请等待游戏保存。');
+        const buff = captureBuff(save, now);
+        // All four rolls must pass the same threshold. Reuse them across targets
+        // without consuming another throw or mutating any game state.
+        const draws = [], hits = new Map();
+        function forecast(profile, mult = buff) {
+            const rate = bossCatchRate(profile, 0, mult);
+            const key = [profile.mode, profile.tries, rate].join('|');
+            if (hits.has(key)) return hits.get(key);
+            let ball = null;
+            for (let offset = 0; offset < BOSS_SCAN; offset++) {
+                if (draws[offset] === undefined) {
+                    const prefix = seed + '|bosscatch|' + (count + 1 + offset) + '|';
+                    draws[offset] = Math.max(hashRoll(prefix + 0), hashRoll(prefix + 1), hashRoll(prefix + 2), hashRoll(prefix + 3));
+                }
+                if (draws[offset] < Math.pow(bossCatchRate(profile, offset, mult), .25)) {
+                    ball = offset + 1;
+                    break;
+                }
+            }
+            const hit = {ball, rate};
+            hits.set(key, hit);
+            return hit;
+        }
+        return {seed, count, buff, forecast};
+    }
+
+    const bossBallLabel = ball => ball === 1 ? '下一球命中' : ball ? '第 ' + ball + ' 球' : BOSS_SCAN + ' 球内未命中';
+    const bossRateLabel = rate => +(rate * 100).toFixed(3) + '%';
+
+    function mountBossForecast(view, automation) {
+        view.classList.add('boss-forecast');
+        const mode = pcSelect('捕获模式', [['fixed','固定神兽'], ['roam','游走神兽'], ['chroma','精英异色团体战'],
+            ['mega','传说超级 · 普通捕获'], ['mega-shiny','传说超级 · 异色捕获'], ['world','世界首领']]);
+        const target = element('select');
+        target.setAttribute('aria-label', '预测神兽');
+        const bar = element('div', undefined, 'bc-tools');
+        bar.append(mode, pcButton('重新读取', () => refresh(true)));
+        const output = element('div');
+        output.setAttribute('role', 'status');
+        view.append(bar, target, output);
+        let selected, last, trainer;
+        const roam = Object.fromEntries([...ROAMERS].map(([id, row]) => [id, row.name]));
+        const catalogues = {fixed:BOSS_FIXED, roam, mega:BOSS_MEGA, 'mega-shiny':BOSS_MEGA,
+            chroma:{0:'所有非超级首领'}, world:{493:'阿尔宙斯'}};
+
+        function refresh(force = false) {
+            try {
+                const {build, problem} = gameBuild();
+                if (problem) throw Error(problem);
+                const save = pcSnapshot(), now = undergroundNow();
+                const plan = bossCaptureForecast(save, build, now);
+                if (trainer && trainer !== plan.seed) selected = null;
+                trainer = plan.seed;
+                const kind = mode.value;
+                const weekly = kind.startsWith('mega') ? currentMegaRaid(now, build)?.bosses : null;
+                const rows = Object.entries(catalogues[kind]).map(([key, name]) => {
+                    const profile = captureProfile(save, kind, +key);
+                    return {...profile, name, weekly:!!weekly?.includes(+key)};
+                });
+                const expiry = plan.buff !== 1 ? save.buffs.capture.until : 0;
+                const signature = JSON.stringify([plan.seed, plan.count, plan.buff, expiry, kind,
+                    rows.map(r => [r.tries, r.master, r.caught, r.weekly])]);
+                if (!force && signature === last) return;
+                rows.sort((a, b) => Number(b.weekly) - Number(a.weekly) || Number(a.caught) - Number(b.caught) ||
+                    b.tries - a.tries || pcDexNumber(a.id) - pcDexNumber(b.id) || a.id - b.id);
+                const focus = save.adv?.zone?.foe ?? save.adv?.zone?.id;
+                const row = rows.find(r => r.id === selected) || rows.find(r => r.id === focus) || rows[0];
+                selected = row.id;
+                target.hidden = rows.length === 1;
+                target.replaceChildren();
+                for (const item of rows) {
+                    const status = item.mega ? (item.caught ? '已完成' : item.weekly ? '本期' : '') :
+                        item.caught ? '已收录' : '';
+                    const label = item.name + (status ? ' · ' + status : '') + ' · ' + bossBallLabel(plan.forecast(item).ball);
+                    target.add(new Option(label, String(item.id)));
+                }
+                target.value = String(row.id);
+                const {ball, rate} = plan.forecast(row);
+                const card = element('div', undefined, 'bc-card');
+                const detail = element('div', undefined, 'bc-head');
+                detail.append(element('b', row.name), element('span', '下一球 #' + (plan.count + 1), 'muted'));
+                const result = ball === 1 ? '下一球命中' : ball ? '预计第 ' + ball + ' 球捕获' : bossBallLabel(ball);
+                card.append(detail, element('strong', result, ball === 1 ? 'egg-shiny' : 'bc-hit'));
+                card.append(element('div', (ball === 1 ? '下一球捕获率 ' : '下一球未命中 · 捕获率 ') + bossRateLabel(rate) +
+                    (ball && ball !== 1 ? ' · 命中序号 #' + (plan.count + ball) : ''), 'bc-sub'));
+                output.replaceChildren(card);
+                if (row.master) {
+                    output.append(element('p', '背包有大师球，游走神兽会自动用掉 1 个。必定捕获，也占用一个共享序号。', 'egg-shiny'));
+                } else if (row.fruit) {
+                    const table = element('div', undefined, 'bc-rates');
+                    const head = element('div');
+                    head.append(element('span','捕获加成'), element('span','下一球概率'), element('span','预计命中'));
+                    table.append(head);
+                    for (const [mult, name] of BOSS_FRUIT) {
+                        const hit = plan.forecast(row, mult);
+                        const line = element('div', undefined, mult === plan.buff ? 'bc-active' : '');
+                        line.append(element('span', name + (mult === plan.buff ? ' · 当前' : '')),
+                            element('span', bossRateLabel(hit.rate)),
+                            element('b', bossBallLabel(hit.ball), hit.ball === 1 ? 'egg-shiny' : ''));
+                        table.append(line);
+                    }
+                    output.append(table);
+                    const until = expiry ? '当前加成到 ' + new Date(expiry).toLocaleTimeString('zh-CN') + '。' : '';
+                    output.append(element('p', until + '各行假设相应加成持续到命中，切换树果后以最新存档为准。', 'muted'));
+                } else {
+                    output.append(element('p', '此模式不受蔓莓果或金色蔓莓果影响。', 'muted'));
+                }
+                if (kind === 'fixed' || row.mega) {
+                    output.append(element('p', (row.mega ? '本阶段' : '本形态') + '已记录 ' + row.tries +
+                        ' 球 · 连续失败 250 球后，每球基础捕获率增加 0.1 个百分点。', 'muted'));
+                }
+                if (row.mega) {
+                    output.append(element('p', (row.caught ? '该阶段已完成，仅供对照。' :
+                        row.weekly ? '该首领在本期名单内。' : '未在本机读取到该首领本期开放记录。') +
+                        '普通和异色分别累计失败次数。', 'muted'));
+                } else if (kind === 'chroma') {
+                    output.append(element('p', '非超级首领的异色捕获共用相同判定，精英Ⅰ至Ⅴ没有投球。', 'muted'));
+                }
+                output.append(element('p', '从下一球算起，只计实际投球。假设连续对同一目标投球，其他首领投球也会推进共享序号。', 'muted'));
+                if (!target.hidden) output.append(element('p', '名单用于预测，能否进入以游戏为准。', 'muted'));
+                last = signature;
+            } catch (error) {
+                last = null;
+                target.hidden = true;
+                target.replaceChildren();
+                output.replaceChildren(element('p', error.message || '暂时无法读取神兽投球数据。', 'notice'));
+            }
+        }
+        mode.addEventListener('change', () => { selected = null; refresh(true); });
+        target.addEventListener('change', () => { selected = Number(target.value); refresh(true); });
+        automation.openBossForecast = entry => {
+            mode.value = entry?.id === 493 ? 'world' : ROAMERS.has(entry?.id) ? 'roam' : 'fixed';
+            selected = entry?.id;
+            automation.openView(15);
+        };
+        pcWhenVisible(view, () => refresh(true));
+        setInterval(() => {
+            if (!document.hidden && !view.hidden && view.getClientRects().length) refresh();
+        }, 1500);
+    }
+
     function mountRoamer(controls, automation) {
         const BUTTON_ID = 'pokecatch-roamer-restart';
-        const ROAMERS = new Map([
-            [243, { name: '雷公', region: 'johto' }],
-            [244, { name: '炎帝', region: 'johto' }],
-            [245, { name: '水君', region: 'johto' }],
-            [380, { name: '拉帝亚斯', region: 'hoenn' }],
-            [381, { name: '拉帝欧斯', region: 'hoenn' }],
-            [481, { name: '艾姆利多', region: 'sinnoh' }],
-            [641, { name: '龙卷云', region: 'unova' }],
-            [642, { name: '雷电云', region: 'unova' }],
-        ]);
         const ESCAPE_MESSAGES = {
             'zh-Hans': ['糟糕！{mon}挣脱了！它还在附近徘徊……'],
             'zh-Hant': ['糟糕！{mon}掙脫了！它還在附近徘徊……'],
@@ -1707,7 +1905,8 @@
             const chapterLabel = element('label', '起始章节');
             chapterLabel.append(chapterPicker);
             settings.append(speciesLabel, chapterLabel, addTarget);
-            controls.replaceChildren(loadTargets, settingsStatus, settings, queueList, toggle);
+            const prediction = pcButton('捕获预测', () => automation.openBossForecast?.(target || selectedTarget() || queue[0]));
+            controls.replaceChildren(loadTargets, prediction, settingsStatus, settings, queueList, toggle);
             const schedule = queueTaskButton(automation, 'roamer', settingsStatus, () => {
                 const list = queue.length ? queue : [selectedTarget()].filter(Boolean);
                 if (!list.length) throw Error('请先选择未捕获的神兽。');
@@ -7721,12 +7920,31 @@
             refreshStats();
             box.append(title, scores);
             if (data.capture || data.local) box.append(mini([data.local && '本机估算', data.capture && '不含捕获判定'].filter(Boolean).join(' · ')));
-            if (data.catchRate != null) {
+            if (data.catchRate != null || (data.chroma === 2 && !data.daily)) {
                 const line = mini('');
                 box.append(line);
                 const historyRefresh = refreshStats;
                 refreshStats = () => {
                     historyRefresh();
+                    const build = gameBuild().build;
+                    if (BOSS_CAPTURE_BUILDS.has(build)) {
+                        try {
+                            const save = pcSnapshot();
+                            const plan = bossCaptureForecast(save, build, undergroundNow());
+                            if (data.recordTrainer && plan.seed !== data.recordTrainer) {
+                                line.textContent = '训练家已变化，请重新模拟。';
+                                return;
+                            }
+                            const mode = data.megaRaid ? (data.tier === 7 ? 'mega' : 'mega-shiny') : 'chroma';
+                            const profile = captureProfile(save, mode, data.id);
+                            const {rate, ball} = plan.forecast(profile);
+                            line.textContent = (profile.mega ? '本阶段已投 ' + profile.tries + ' 球 · ' : '') +
+                                '下一球 #' + (plan.count + 1) + ' · 捕获率 ' + bossRateLabel(rate) + ' · ' +
+                                (ball && ball > 1 ? '预计第 ' + ball + ' 球捕获' : bossBallLabel(ball));
+                        } catch { line.textContent = '请等待本机投球记录保存后重新预测。'; }
+                        return;
+                    }
+                    if (data.catchRate == null) { line.textContent = ''; return; }
                     const pity = data.catchPity;
                     let tries = pity?.tries, rate = data.catchRate;
                     if (pity) {
@@ -18182,7 +18400,7 @@
         const groups = [
             ['探索与挑战', [[2, '地下通道', 'cave'], [8, '神兽精英配队', 'shield'], [5, '刷联盟', 'cup']]],
             ['捕获与收集', [[1, '指定神兽捕获', 'target'], [3, '特殊获取', 'star'], [4, '超级石获取', 'stone'], [6, '图鉴补全', 'book']]],
-            ['预测与交换', [[0, '孵蛋预测', 'egg'], [7, '路闪与游戏城', 'game'], [9, '世界交换预测', 'swap']]],
+            ['预测与交换', [[0, '孵蛋预测', 'egg'], [15, '神兽捕获预测', 'target'], [7, '路闪与游戏城', 'game'], [9, '世界交换预测', 'swap']]],
             ['计划与记录', [[10, '任务队列', 'plan'], [11, '每日待办与提醒', 'time'], [12, '闪光图鉴助手', 'star'],
                 [13, '挂机收益统计', 'growth'], [14, '阵容收藏', 'heart']]],
         ];
@@ -18789,6 +19007,27 @@
             .egg-list { display: flex; flex-wrap: wrap; gap: 4px 7px; margin-top: 3px; }
             .egg-item { border: 1px solid #41605d; border-radius: 5px; padding: 0 4px; }
             .egg-shiny { color: #ffdf88; font-weight: 700; }
+            .bc-tools { display:flex; gap:7px; margin-bottom:8px; }
+            .bc-tools select { flex:1; }
+            .boss-forecast > select { width:100%; margin-bottom:9px; }
+            .boss-forecast { font-variant-numeric:tabular-nums; }
+            .bc-card, .bc-rates { background:var(--card); border-radius:11px; padding:10px 12px; }
+            .bc-head { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px; }
+            .bc-card strong { display:block; font-size:19px; margin:5px 0 2px; }
+            .bc-hit { color:var(--mint); }
+            .bc-sub { color:#c2d8d5; font-size:12px; }
+            .bc-rates { margin:8px 0; padding-block:2px; }
+            .bc-rates > div { display:grid; gap:4px; grid-template-columns:1.35fr .9fr 1fr;
+                align-items:center; padding:8px 0; font-size:13px; }
+            .bc-rates > div + div { border-top:1px solid var(--line); }
+            .bc-rates > div:first-child { font-size:12px; color:var(--dim); }
+            .bc-rates > div > :not(:first-child) { text-align:right; }
+            .bc-rates .bc-active { color:var(--mint); }
+            @media (max-width:365px) {
+                .bc-tools select { padding-inline:4px; }
+                .bc-rates > div { font-size:12px; }
+                .bc-rates { padding-inline:7px; }
+            }
             .egg-twins { background:var(--card); border-radius:10px; padding:3px 9px 5px; }
             .egg-twins > summary { font-weight:650; padding:7px 0; }
             .egg-filters, .egg-pages { display:flex; gap:4px; align-items:center; }
@@ -18892,13 +19131,15 @@
         const encounterView = element('section');
         const eliteView = element('section');
         const tradeView = element('section');
+        const bossView = element('section');
         const [planView,dailyView,shinyView,incomeView,shelfView] = Array.from({length:5},()=>element('section'));
         const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView, eliteView, tradeView,
-            planView,dailyView,shinyView,incomeView,shelfView];
+            planView,dailyView,shinyView,incomeView,shelfView,bossView];
         const choices = mountNavigation(panel, views, automation, readMegaStones);
         root.append(style, panel, launcher);
         document.body.append(host);
         mountMegaRewardDismissal();
+        mountBossForecast(bossView, automation);
         mountRoamer(roamerView, automation);
         mountUnderground(undergroundView, automation);
         mountSpecial(specialView, automation);
