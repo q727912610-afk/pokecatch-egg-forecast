@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.124
+// @version      1.3.125
 // @description  孵蛋预测、指定神兽捕获、神兽捕获预测、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.125', '新增自动垫球捕获。选择目标和垫球神兽，每次投球按共享序号、目标保底和树果重新预测，下一球能命中就切换到目标。支持任务队列，游走垫球时保护大师球。'],
         ['1.3.124', '新增神兽捕获预测，按本机共享投球序号和各目标的失败记录估算下一球与预计捕获球数。支持固定、游走、精英异色、传说超级普通和异色捕获，以及世界首领。可对比两种捕获树果，识别游走大师球，配队结果同步显示捕获预测。'],
         ['1.3.123', '孵蛋预测新增双蛋位置清单，按组列出范围内每枚蛋的位置和蛋号。金色标出按当前待用果会闪的蛋，支持按含闪光、用果可闪筛选和分页跳转。'],
         ['1.3.122', '本地孵蛋版本直接显示普通或闪光，绑定账号也不再提示待开蛋确认。读取后直接展开未来蛋预测，保留旧版服务器开蛋提示。'],
@@ -892,7 +893,7 @@
 
     function mountTaskQueue(view, automation) {
         const handlers = automation.queueHandlers ??= Object.create(null);
-        const titles = {mega: '超级石', special: '特殊获取', dex: '图鉴补全', roamer: '指定神兽'};
+        const titles = {mega: '超级石', special: '特殊获取', dex: '图鉴补全', roamer: '指定神兽', bossPad: '自动垫球'};
         const toolbar = element('div', undefined, 'toolbar');
         const status = element('p', '', 'muted');
         const list = element('div');
@@ -1589,7 +1590,8 @@
         bar.append(mode, pcButton('重新读取', () => refresh(true)));
         const output = element('div');
         output.setAttribute('role', 'status');
-        view.append(bar, target, output);
+        const padding = pcButton('自动垫球捕获', () => automation.openPadding?.({mode:mode.value, id:Number(target.value)}));
+        view.append(bar, target, output, padding);
         let selected, last, trainer;
         const roam = Object.fromEntries([...ROAMERS].map(([id, row]) => [id, row.name]));
         const catalogues = {fixed:BOSS_FIXED, roam, mega:BOSS_MEGA, 'mega-shiny':BOSS_MEGA,
@@ -1604,6 +1606,7 @@
                 if (trainer && trainer !== plan.seed) selected = null;
                 trainer = plan.seed;
                 const kind = mode.value;
+                padding.hidden = kind === 'world';
                 const weekly = kind.startsWith('mega') ? currentMegaRaid(now, build)?.bosses : null;
                 const rows = Object.entries(catalogues[kind]).map(([key, name]) => {
                     const profile = captureProfile(save, kind, +key);
@@ -1691,7 +1694,7 @@
         }, 1500);
     }
 
-    function mountRoamer(controls, automation) {
+    function mountRoamer(controls, automation, padView) {
         const BUTTON_ID = 'pokecatch-roamer-restart';
         const ESCAPE_MESSAGES = {
             'zh-Hans': ['糟糕！{mon}挣脱了！它还在附近徘徊……'],
@@ -1803,7 +1806,7 @@
             return [number, rowTitle(row)].filter(Boolean).join(' · ') || `章节 ${row.dataset.ch}`;
         }
 
-        function scanMap(save) {
+        function scanMap(save, chroma) {
             try {
                 const initial = openMap();
                 if (!initial) return null;
@@ -1823,6 +1826,15 @@
                         const row = findRoamer(map, { id, ...roamer });
                         const chapter = chapters.find(item => item.value === row?.dataset.ch);
                         if (chapter) entries.set(id, {id, ...roamer, chapters, location: chapter.label});
+                    }
+                    if (chroma) {
+                        for (const row of map.querySelectorAll('button.mp-row.lz-todo[data-ch^="Z"]')) {
+                            const badge = row.querySelector('.lz-el-go');
+                            if (!badge || !row.classList.contains('lz-v5') && !badge.textContent.includes('✦')) continue;
+                            const zoneId = Number(row.dataset.ch.slice(1)), id = rowSpecies(row);
+                            if (zoneId && id && zoneId !== 493) chroma.push({mode:'chroma', zoneId, id, region,
+                                name:BOSS_FIXED[id] || ROAMERS.get(id)?.name || rowTitle(row)});
+                        }
                     }
                     for (const row of fixedZoneRows(map)) {
                         const zone = /^Z(\d+)$/.exec(row.dataset.ch);
@@ -1869,6 +1881,395 @@
             }
         }
 
+        // Keep the padding encounter separate from the user's normal capture queue.
+        function mountPadding(view) {
+            view.classList.add('pad-view');
+            const read = pcButton('读取可捕获神兽', load, 'pad-read');
+            const goal = element('select', undefined, 'pad-goal');
+            const helper = element('select', undefined, 'pad-helper');
+            const status = element('p', '在普通冒险中读取地图，选择目标和一只容易打的神兽。', 'pad-status');
+            status.setAttribute('role', 'status');
+            const preview = element('div', undefined, 'pad-preview');
+            const run = pcButton('开始自动垫球', () => {
+                if (job) stop('已手动停止自动垫球。');
+                else try { start(config()); } catch (error) { report(error.message); }
+            }, 'pad-toggle');
+            const schedule = queueTaskButton(automation, 'bossPad', status, () => {
+                const data = config();
+                return {label: chosen(goal).name + ' · ' + chosen(helper).name + ' 垫球', config:data};
+            });
+            function fieldFor(name, select) {
+                const label = element('label', name);
+                select.setAttribute('aria-label', name);
+                label.append(select);
+                return label;
+            }
+            const fallback = element('input');
+            fallback.type = 'checkbox';
+            fallback.checked = true;
+            const after = element('label', undefined, 'pad-after');
+            after.append(fallback, '垫球神兽先被抓到后，直接抓目标');
+            const fields = element('div', undefined, 'pad-fields');
+            fields.append(fieldFor('目标神兽', goal), fieldFor('垫球神兽', helper), after);
+            const bar = element('div', undefined, 'pad-buttons');
+            bar.append(run, schedule);
+            view.append(read, fields, preview, status, bar, element('p',
+                '每次实际投球后重读存档。目标下一球能命中就切过去。垫球神兽也可能被捕获。', 'muted'));
+            let entries = new Map(), owner, job, wanted, busy = false, generation = 0;
+            const task = registerAutoTask(automation, 'bossPad', status, () => ({
+                title:'自动垫球捕获', target:job?.goal.name || '', detail:status.textContent,
+                queue:job ? ['垫球 · ' + job.helper.name, '目标 · ' + job.goal.name] : [],
+            }), {changed(paused) {
+                if (!job) return;
+                if (paused) leaveHelper();
+                else {
+                    try { job.count = current().count; } catch { return stop('存档异常，请重新读取。', false, false); }
+                    job.retry = 0;
+                    tick(true);
+                }
+            }});
+            const key = row => row.mode + ':' + row.id;
+            const chosen = select => entries.get(select.value);
+            const ongoing = () => document.querySelector('#screen-adventure.active');
+            const blocked = () => document.querySelector('#modal-root.open, .cu-veil, #evt-pick.open, .title-fx, .sleep-fx');
+            const inside = (zone, row) => !!zone && !!row && row.zoneId != null && zone.id === row.zoneId &&
+                !zone.riddle && !zone.mch && (row.mode === 'chroma' || row.mode === 'mega-shiny'
+                    ? !!zone.chroma : row.mode === 'mega' ? !!zone.mcap : !zone.elite && !zone.mcap && !zone.chroma) &&
+                (zone.foe == null || zone.foe === row.id);
+            function caught(save, row) {
+                if (!row || !save) return false;
+                const record = save.elite?.[row.zoneId];
+                if (row.mode === 'chroma') return !!(row.zoneId === 386 ? record?.cxf?.[row.id] : record?.cx)?.caught;
+                if (row.mode === 'mega' || row.mode === 'mega-shiny') return captureProfile(save, row.mode, row.id).caught;
+                return wasCaptured(save, row.id);
+            }
+            function report(message) {
+                if (status.textContent !== message) status.textContent = message;
+            }
+            function controlsState() {
+                const active = !!job;
+                fields.hidden = !entries.size;
+                read.disabled = goal.disabled = helper.disabled = fallback.disabled = active;
+                const valid = chosen(goal) && chosen(helper) && chosen(goal).id !== chosen(helper).id;
+                run.textContent = active ? '停止自动垫球' : '开始自动垫球';
+                run.setAttribute('aria-pressed', String(active));
+                run.disabled = !active && !valid;
+                schedule.disabled = active || !valid;
+            }
+            function current(save = pcSnapshot()) {
+                const {build, problem} = gameBuild();
+                if (problem || !BOSS_CAPTURE_BUILDS.has(build)) throw Error(problem || '当前版本尚未核对投球规则。');
+                if (!save?.adv || !save.team?.length) throw Error('请先配置冒险队伍并等待游戏保存。');
+                return bossCaptureForecast(save, build, undergroundNow());
+            }
+            function showPlan(save, plan, row) {
+                const profile = captureProfile(save, row.mode, row.id);
+                const stamp = [plan.count, plan.buff, profile.master, profile.tries].join('/');
+                if (job?.stamp === stamp) return job.hit;
+                const {ball, rate} = plan.forecast(profile);
+                if (job) { job.stamp = stamp; job.hit = ball === 1; }
+                const text = row.name + ' · ' + (ball && ball > 1 ? '连投预计第 ' + ball + ' 球' : bossBallLabel(ball));
+                const detail = '下一球 #' + (plan.count + 1) + ' · 捕获率 ' + bossRateLabel(rate) +
+                    (profile.master ? ' · 将使用大师球' : profile.fruit && plan.buff > 1 ? ' · 树果 ×' + plan.buff : '');
+                if (preview.textContent !== text + detail) {
+                    preview.replaceChildren(element('strong', text, ball === 1 ? 'egg-shiny' : ''),
+                        element('div', detail, 'muted'));
+                }
+                return ball === 1;
+            }
+            function eligible(save) {
+                if (!ongoing() || document.hidden || blocked() || protectedAdventure(save?.adv))
+                    throw Error('请在普通冒险中等待捕获和弹窗结束后再读取。');
+                const extra = [];
+                const pool = scanMap(save, extra);
+                if (!pool) throw Error('当前无法读取地图，请稍后再试。');
+                const all = new Map();
+                function add(row) { if (!caught(save, row)) all.set(key(row), row); }
+                for (const entry of pool.values()) {
+                    if (entry.zoneId && BOSS_FIXED[entry.id]) add({...entry, mode:'fixed', name:BOSS_FIXED[entry.id]});
+                    if (!entry.zoneId && ROAMERS.has(entry.id)) add({...entry, mode:'roam'});
+                }
+                for (const row of extra) add(row);
+                const weekly = currentMegaRaid(undergroundNow(), gameBuild().build);
+                for (const id of weekly?.bosses || []) {
+                    const elite = save.elite?.[id];
+                    const base = pcDexNumber(id);
+                    if (!save.dex?.[base]) continue;
+                    const shiny = elite?.mc?.caught || elite?.got?.[1] === 'capture';
+                    if (shiny && (elite?.r?.t ?? elite?.t ?? 0) < 5) continue;
+                    add({id, zoneId:id, mode:shiny ? 'mega-shiny' : 'mega', name:BOSS_MEGA[id]});
+                }
+                return all;
+            }
+            const caption = row => ({fixed:'固定',roam:'游走',chroma:'异色',mega:'传说超级', 'mega-shiny':'传说超级异色'})[row.mode] +
+                ' · ' + row.name;
+            function fill(select, rows, placeholder, value) {
+                select.replaceChildren(new Option(placeholder, ''));
+                for (const row of rows) select.add(new Option(caption(row), key(row)));
+                select.value = rows.some(row => key(row) === value) ? value : '';
+            }
+            function updateHelpers() {
+                const desired = chosen(goal);
+                const choices = [...entries.values()].filter(row => row.id !== desired?.id &&
+                    (row.mode === 'fixed' || row.mode === 'roam'));
+                fill(helper, choices, '请选择垫球神兽', helper.value);
+                controlsState();
+            }
+            function describe() {
+                controlsState();
+                preview.replaceChildren();
+                const row = chosen(goal);
+                if (row) {
+                    try {
+                        const save = pcSnapshot(), plan = current(save);
+                        if (plan.seed !== owner) throw Error('训练家已变更，请重新读取。');
+                        const direct = showPlan(save, plan, row);
+                        if (direct) return report('目标下一球可命中，启动后直接挑战目标。');
+                        if (chosen(helper)?.mode === 'roam' && save.items?.['master-ball'] > 0)
+                            return report('游走垫球会消耗大师球，请改选固定神兽。');
+                    } catch (error) { return report(error.message); }
+                }
+                report(!row ? '选择要捕获的目标。' : !chosen(helper) ? '选择另一只未捕获的神兽垫球。' :
+                    '先挑战' + chosen(helper).name + '，每球后重新判断。');
+            }
+            function load() {
+                if (job) return;
+                if (automation.owner) return report('请先停止当前自动任务。');
+                try {
+                    const save = pcSnapshot(), plan = current(save);
+                    let priorGoal = wanted || (owner === plan.seed ? goal.value : '');
+                    if (owner !== plan.seed) helper.value = '';
+                    entries = eligible(save);
+                    if (wanted === 'chroma:0') priorGoal = [...entries.keys()].find(k => k.startsWith('chroma:'));
+                    owner = plan.seed;
+                    fill(goal, [...entries.values()], '请选择目标神兽', priorGoal);
+                    updateHelpers();
+                    describe();
+                    if (!entries.size) report('没有读取到可进入的捕获目标。');
+                    else if (wanted && !goal.value) report('所选目标当前不可进入，请核对开放条件。');
+                    else if (helper.options.length < 2) report('暂无其他可垫球的固定或游走神兽。');
+                    wanted = null;
+                } catch (error) { report(error.message); }
+            }
+            function config() {
+                const g = chosen(goal), h = chosen(helper);
+                if (!g || !h || g.id === h.id) throw Error('请选择两只不同的神兽。');
+                if (current().seed !== owner) throw Error('训练家已变更，请重新读取。');
+                return {goal:key(g), helper:key(h), zone:g.zoneId, direct:fallback.checked};
+            }
+            function saveTurn() {
+                // The native speed handler saves immediately without changing the current speed.
+                document.querySelector('#speed-btns button.on:not(:disabled)')?.click();
+            }
+            function leaveHelper(previous = job, remaining = 24) {
+                if (previous?.active?.mode !== 'fixed' || previous.active !== previous.helper ||
+                    previous.generation !== generation || !ongoing() || blocked() || document.hidden) return;
+                if (remaining < 24 && (job ? !task.paused : automation.owner)) return;
+                try {
+                    const save = pcSnapshot();
+                    if (previous.seed !== encounterSeed(save) || previous.build !== gameBuild().build ||
+                        !inside(save.adv?.zone, previous.helper)) return;
+                    if (captureInProgress(save.adv)) {
+                        if (remaining) setTimeout(() => leaveHelper(previous, remaining - 1), 150);
+                        return;
+                    }
+                    const back = save.adv.zone.back;
+                    if (!isCounter(back)) return;
+                    const root = openMap()?.map;
+                    if (!root) return;
+                    const regions = [...root.querySelectorAll('button.rg.open[data-rg]')].map(b => b.dataset.rg);
+                    for (const region of regions) {
+                        const map = selectMapRegion(document.querySelector('#screen-map.active #map-root'), region);
+                        const row = map?.querySelector('button.mp-row:not(.locked)[data-ch="' + back + '"]');
+                        if (row && clickChapter(map, row, String(back), false)) break;
+                    }
+                } catch { /* Never take an unrelated map action when the save cannot be verified. */ }
+                finally { closeMap(); }
+            }
+            function stop(message, success = false, exit = true) {
+                if (!job) return;
+                if (!success && exit) leaveHelper();
+                const finished = job;
+                job = null;
+                observer.disconnect();
+                preview.replaceChildren();
+                if (success || finished.retired) {
+                    if (success) entries.delete(key(finished.goal));
+                    if (finished.retired) entries.delete(key(finished.helper));
+                    fill(goal, [...entries.values()], '请选择目标神兽', success ? '' : goal.value);
+                    updateHelpers();
+                }
+                controlsState();
+                report(message);
+                task.stop(success, message);
+            }
+            function start(spec) {
+                if (job || automation.owner) throw Error('请先停止其他自动任务。');
+                if (!ongoing() || blocked() || document.hidden) throw Error('请回到普通冒险并处理弹窗。');
+                const expected = current().seed;
+                saveTurn();
+                const save = pcSnapshot(), plan = current(save);
+                if (expected !== plan.seed) throw Error('训练家已变更，请重新读取。');
+                const choices = eligible(save);
+                const g = choices.get(spec.goal);
+                let h = choices.get(spec.helper);
+                if (!g) throw Error('目标不可用或已捕获，请重新读取。');
+                const direct = plan.forecast(captureProfile(save, g.mode, g.id)).ball === 1;
+                if (!h) {
+                    const [mode, code] = String(spec.helper).split(':');
+                    const id = Number(code), name = mode === 'roam' ? ROAMERS.get(id)?.name : BOSS_FIXED[id];
+                    // A prior queued item may already have caught the selected helper.
+                    if (name && wasCaptured(save, id) && (direct || spec.direct !== false)) {
+                        h = {id, mode, name};
+                        choices.set(key(h), h);
+                    }
+                }
+                if (!h || !['fixed','roam'].includes(h.mode) || g.id === h.id) throw Error('垫球神兽不可用，请重新选择。');
+                if (!direct && h.mode === 'roam' && !caught(save, h) && save.items?.['master-ball'] > 0)
+                    throw Error('游走垫球会消耗大师球，请改选固定神兽。');
+                entries = choices;
+                owner = plan.seed;
+                fill(goal, [...entries.values()], '请选择目标神兽', spec.goal);
+                updateHelpers();
+                helper.value = spec.helper;
+                fallback.checked = spec.direct !== false;
+                job = {goal:g, helper:h, generation:++generation, seed:plan.seed, count:plan.count, direct:fallback.checked,
+                    active:null, retry:0, padded:0, build:gameBuild().build};
+                task.start();
+                controlsState();
+                const screen = document.getElementById('screen-adventure');
+                const log = screen.querySelector('#battle-log');
+                const enemies = screen.querySelector('#enemy-slot');
+                if (log) observer.observe(log, {childList:true, subtree:true, characterData:true});
+                if (enemies) observer.observe(enemies, {childList:true, subtree:true, attributes:true, attributeFilter:['class']});
+                tick();
+            }
+
+            function move(row, save) {
+                const adventure = ongoing();
+                if (row.mode === 'mega' || row.mode === 'mega-shiny') {
+                    const tier = row.mode === 'mega' ? 7 : 6;
+                    const tab = document.querySelector('#tabs [data-screen="raid"]:not(.locked), #side [data-screen="raid"]:not(.locked)');
+                    tab?.click();
+                    const root = document.querySelector('#screen-raid.active');
+                    if (root && !root.querySelector('[data-mr-team],[data-mr-go],[data-mr-see]'))
+                        root.querySelector('[data-raid-drawer="mega"]')?.click();
+                    root?.querySelector('[data-mr-see="' + row.id + '"]:not([aria-selected="true"])')?.click();
+                    root?.querySelector('[data-mr-view="raid"]:not(.on)')?.click();
+                    const go = root?.querySelector('button[data-mr-go="' + row.id + '"][data-mr-tier="' + tier + '"]');
+                    if (isVisible(go)) go.click();
+                    if (ongoing() && inside(pcSnapshot()?.adv?.zone, row)) return true;
+                    document.querySelector('#tabs [data-screen="adventure"]')?.click();
+                    return false;
+                }
+                if (row.mode === 'chroma') {
+                    try {
+                        const map = openMap(row.region)?.map;
+                        const tile = map?.querySelector('.mp-row.lz-todo[data-ch="Z' + row.zoneId + '"]');
+                        if (!tile || rowSpecies(tile) !== row.id) return false;
+                        if (!tile.classList.contains('sel')) tile.click();
+                        map.querySelector('[data-lz-view="zone"]:not(.on)')?.click();
+                        const go = map.querySelector('button.mp-go[data-zone="' + row.zoneId + '"][data-tier="6"]');
+                        if (!isVisible(go)) return false;
+                        go.click();
+                        return !!ongoing() && inside(pcSnapshot()?.adv?.zone, row);
+                    } finally { closeMap(); }
+                }
+                const result = navigateToRoamer(adventure, row, true, save.adv.chapter);
+                return result !== 'unavailable' && (row.mode === 'roam' ? !pcSnapshot()?.adv?.zone : inside(pcSnapshot()?.adv?.zone, row));
+            }
+
+            function advance() {
+                const save = pcSnapshot();
+                if (!save) throw Error('未读到游戏存档。');
+                if (job.seed !== encounterSeed(save) || job.build !== gameBuild().build)
+                    return stop('账号或版本变化，已停止自动垫球。', false, false);
+                if (automation.taskQueue?.guard('bossPad', save) === false || !job || automation.monitor?.protect('bossPad', save)) return;
+                const plan = current(save), {goal:g, helper:h} = job;
+                const adv = save.adv, zone = adv.zone;
+                if (!adv || adv.event || adv.tower || adv.league || (zone && !inside(zone, job.active)))
+                    return stop('当前战斗已变化，已停止自动垫球。', false, false);
+                if (plan.count < job.count) return stop('存档投球序号已回退，请重新读取。');
+                if (caught(save, g)) return stop('已捕获' + g.name + ' · 共垫球 ' + job.padded + ' 次。', true);
+                const progressed = plan.count > job.count;
+                if (progressed) {
+                    if (job.active === h) job.padded += plan.count - job.count;
+                    job.count = plan.count;
+                    job.retry = 0;
+                    job.repeat = true;
+                }
+                const hit = showPlan(save, plan, g);
+                const helperDone = caught(save, h);
+                job.retired = helperDone;
+                const desired = hit || helperDone ? g : h;
+                if (!hit && helperDone && !job.direct) {
+                    stop(h.name + '已捕获，请重新读取并更换垫球神兽。');
+                    return;
+                }
+                if (desired === h && h.mode === 'roam' && save.items?.['master-ball'] > 0)
+                    return stop('检测到大师球，已停止游走垫球。');
+                const prefix = '已垫 ' + job.padded + ' 球 · ';
+                const message = desired === h ? '正在挑战' + h.name :
+                    (hit ? '下一球命中，挑战' : '垫球神兽已捕获，改为直抓') + g.name;
+                if (desired === job.active && inside(zone, desired)) { report(prefix + message); return; }
+                if (!ongoing() || blocked() || captureInProgress(adv) || Date.now() < job.retry) return;
+                if (desired === job.active && desired.mode === 'roam' && !job.repeat &&
+                    (battleSpecies(battleEnemy(ongoing()), save) === desired.id || savedRoamerChapter(save, desired.id) === adv.chapter)) return;
+                if (zone && job.active !== desired && (job.active.mode === 'mega' || job.active.mode === 'mega-shiny'))
+                    return stop('传说超级团体战仍在进行，请确认后重新开始。', false, false);
+                job.retry = Date.now() + 3000;
+                if (!move(desired, save)) {
+                    if (desired.mode !== 'roam') return stop(desired.name + '当前无法进入，请检查区域、开放时间或配队。');
+                    if (zone) return stop('目标游走神兽的位置已变化，请重新读取。');
+                    report(prefix + '等待' + desired.name + '的游走位置');
+                    return;
+                }
+                job.active = desired;
+                job.repeat = false;
+                report(prefix + message);
+            }
+            function tick(sync = false) {
+                if (busy || !job || task.paused || document.hidden) return;
+                busy = true;
+                try {
+                    if (sync && ongoing() && job.seed === encounterSeed(pcSnapshot()) && gameBuild().build === job.build) saveTurn();
+                    advance();
+                } catch (error) { stop(error.message || '自动垫球读取失败。'); }
+                finally { busy = false; }
+            }
+            const observer = new MutationObserver(() => {
+                if (!job || task.paused || !ongoing()) return;
+                const enemy = battleEnemy(ongoing());
+                const log = document.querySelector('#screen-adventure #battle-log');
+                const name = log?.querySelector('b')?.textContent.trim();
+                const message = normalize(log?.textContent || '').replace(/\s*\(\d+\s*%\)$/, '');
+                const result = name && [CAPTURE_MESSAGES, ESCAPE_MESSAGES, FIXED_ESCAPE_MESSAGES].some(t => matchesMessage(t, name, message));
+                if (enemy?.classList.contains('in-ball') || result) {
+                    const mark = enemy?.dataset.uid || (result && log.querySelector('b'));
+                    if (mark && job.lastResult !== mark) { job.lastResult = mark; tick(true); }
+                }
+            });
+            (automation.queueHandlers ??= Object.create(null)).bossPad = {
+                done(spec, save) {
+                    const [mode,id] = String(spec.goal).split(':');
+                    return caught(save, {id:Number(id), mode, zoneId:spec.zone});
+                },
+                run(spec) { start(spec); },
+                cancel() { stop('已停止队列垫球。'); },
+            };
+            automation.openPadding = row => {
+                wanted = row?.mode === 'world' ? null : row && key(row);
+                automation.openView(16);
+                if (!job) load();
+            };
+            goal.addEventListener('change', () => { updateHelpers(); describe(); });
+            helper.addEventListener('change', describe);
+            document.addEventListener('visibilitychange', () => tick(true));
+            setInterval(tick, 250);
+            controlsState();
+        }
+        if (padView) mountPadding(padView);
+
         function mount() {
             const toggle = document.createElement('button');
             toggle.id = BUTTON_ID;
@@ -1906,7 +2307,11 @@
             chapterLabel.append(chapterPicker);
             settings.append(speciesLabel, chapterLabel, addTarget);
             const prediction = pcButton('捕获预测', () => automation.openBossForecast?.(target || selectedTarget() || queue[0]));
-            controls.replaceChildren(loadTargets, prediction, settingsStatus, settings, queueList, toggle);
+            const padding = pcButton('自动垫球', () => {
+                const row = selectedTarget() || queue[0];
+                automation.openPadding?.(row && {id:row.id, mode:row.zoneId ? 'fixed' : 'roam'});
+            });
+            controls.replaceChildren(loadTargets, prediction, padding, settingsStatus, settings, queueList, toggle);
             const schedule = queueTaskButton(automation, 'roamer', settingsStatus, () => {
                 const list = queue.length ? queue : [selectedTarget()].filter(Boolean);
                 if (!list.length) throw Error('请先选择未捕获的神兽。');
@@ -16401,7 +16806,7 @@
         const carryKey = prefix + 'tab';
         const settings = panel.querySelector('.plugin-settings');
         const root = panel.getRootNode();
-        const names = {elite:'精英自动连战', mega:'超级石', special:'特殊获取', roamer:'指定神兽', dex:'图鉴补全',
+        const names = {bossPad:'自动垫球捕获', elite:'精英自动连战', mega:'超级石', special:'特殊获取', roamer:'指定神兽', dex:'图鉴补全',
             league:'刷联盟', targetWild:'定向路闪', slotPlan:'老虎机', queueWait:'队列等待'};
         const fmt = n => n.toLocaleString('zh-CN');
         const el = (tag, text, cls) => element(tag, text, cls);
@@ -18399,13 +18804,13 @@
     function mountNavigation(panel, views, automation, readMegaStones) {
         const groups = [
             ['探索与挑战', [[2, '地下通道', 'cave'], [8, '神兽精英配队', 'shield'], [5, '刷联盟', 'cup']]],
-            ['捕获与收集', [[1, '指定神兽捕获', 'target'], [3, '特殊获取', 'star'], [4, '超级石获取', 'stone'], [6, '图鉴补全', 'book']]],
+            ['捕获与收集', [[1, '指定神兽捕获', 'target'], [16, '自动垫球捕获', 'target'], [3, '特殊获取', 'star'], [4, '超级石获取', 'stone'], [6, '图鉴补全', 'book']]],
             ['预测与交换', [[0, '孵蛋预测', 'egg'], [15, '神兽捕获预测', 'target'], [7, '路闪与游戏城', 'game'], [9, '世界交换预测', 'swap']]],
             ['计划与记录', [[10, '任务队列', 'plan'], [11, '每日待办与提醒', 'time'], [12, '闪光图鉴助手', 'star'],
                 [13, '挂机收益统计', 'growth'], [14, '阵容收藏', 'heart']]],
         ];
-        const taskIndex = {queueWait:10, elite: 8, trade: 9, roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
-        const shorts = {queueWait:'候补', elite:'配队', trade:'交换', roamer:'神兽', underground:'通道', special:'特殊获取',
+        const taskIndex = {bossPad:16, queueWait:10, elite: 8, trade: 9, roamer: 1, underground: 2, special: 3, mega: 4, league: 5, dex: 6, slotPlan: 7, targetWild: 7};
+        const shorts = {bossPad:'垫球', queueWait:'候补', elite:'配队', trade:'交换', roamer:'神兽', underground:'通道', special:'特殊获取',
             mega:'超级石', league:'刷联盟', dex:'图鉴', slotPlan:'老虎机', targetWild:'路闪'};
         const pinKey = 'pokecatch-plugin.favorites.v1';
         let pins = [2, 8, 4], editing = false, expanded = false;
@@ -19007,6 +19412,18 @@
             .egg-list { display: flex; flex-wrap: wrap; gap: 4px 7px; margin-top: 3px; }
             .egg-item { border: 1px solid #41605d; border-radius: 5px; padding: 0 4px; }
             .egg-shiny { color: #ffdf88; font-weight: 700; }
+            .pad-fields { display:grid; gap:9px; margin:4px 0 10px; }
+            .pad-fields label { display:grid; gap:4px; color:var(--dim); font-size:13px; }
+            .pad-fields .pad-after { display:flex; gap:6px; align-items:center; }
+            .pad-fields input { accent-color:var(--mint); width:17px; height:17px; flex:none; }
+            .pad-fields select { width:100%; }
+            .pad-preview:not(:empty) { background:var(--card); padding:10px; border-radius:9px; color:var(--mint); }
+            .pad-status { margin:10px 0; font-size:13px; }
+            .pad-buttons { display:flex; gap:7px; flex-wrap:wrap; }
+            .pad-buttons button { flex:auto; }
+            .pad-buttons button:disabled { opacity:.5; }
+            .pad-buttons button[data-queue-add] { background:transparent; color:var(--mint); }
+            .pad-toggle[aria-pressed=true] { background:#ffbc8e; color:#512c15; }
             .bc-tools { display:flex; gap:7px; margin-bottom:8px; }
             .bc-tools select { flex:1; }
             .boss-forecast > select { width:100%; margin-bottom:9px; }
@@ -19132,15 +19549,16 @@
         const eliteView = element('section');
         const tradeView = element('section');
         const bossView = element('section');
+        const padView = element('section');
         const [planView,dailyView,shinyView,incomeView,shelfView] = Array.from({length:5},()=>element('section'));
         const views = [eggView, roamerView, undergroundView, specialView, megaView, leagueView, dexView, encounterView, eliteView, tradeView,
-            planView,dailyView,shinyView,incomeView,shelfView,bossView];
+            planView,dailyView,shinyView,incomeView,shelfView,bossView,padView];
         const choices = mountNavigation(panel, views, automation, readMegaStones);
         root.append(style, panel, launcher);
         document.body.append(host);
         mountMegaRewardDismissal();
         mountBossForecast(bossView, automation);
-        mountRoamer(roamerView, automation);
+        mountRoamer(roamerView, automation, padView);
         mountUnderground(undergroundView, automation);
         mountSpecial(specialView, automation);
         mountLeagueFarm(leagueView, automation);
