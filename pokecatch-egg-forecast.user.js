@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.122
+// @version      1.3.123
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.123', '孵蛋预测新增双蛋位置清单，按组列出范围内每枚蛋的位置和蛋号。金色标出按当前待用果会闪的蛋，支持按含闪光、用果可闪筛选和分页跳转。'],
         ['1.3.122', '本地孵蛋版本直接显示普通或闪光，绑定账号也不再提示待开蛋确认。读取后直接展开未来蛋预测，保留旧版服务器开蛋提示。'],
         ['1.3.121', '适配游戏 v0.6.41（b24eef4629）。孵蛋预测区分百变怪产蛋专位和异色辅助位，按新规则计算闪光加成和双蛋概率。精英Ⅴ、异色挑战使用调整后的首领参数。同步适配地下通道、世界交换、定向路闪和图鉴。'],
         ['1.3.120', '优化精英挑战配队。初筛按实战速度对比首领，保留先手和同速候选，同种宝可梦不同口味分别试战。扩大备选阵容和复试范围，按模拟表现选队。展开出战顺序可查看队员速度和先手情况。'],
@@ -364,6 +365,7 @@
 
         const natural = [];
         const onlyWithBerry = [];
+        const twinGroups = [];
         let nextEgg;
         let nextCurrentShiny;
         const support = snapshot.support;
@@ -374,24 +376,29 @@
             const value = roll(snapshot.seed, number, 0);
             const rate = eggRate(parent.shiny ? 2 : 0, false, support?.boost);
             const egg = {number, position: offset + 1, parent, natural: value < rate, withBerry: value < 2 * rate};
+            egg.currentShiny = offset < snapshot.pendingBerries ? egg.withBerry : egg.natural;
             // A twin gets its own shared number and berry, but shares the
             // original parent. A second egg can never spawn another twin.
             if (twinParent) {
                 egg.twin = 2;
+                twinGroups[twinGroups.length - 1].push(egg);
                 twinParent = null;
             } else if (support?.twins && hashRoll(`${snapshot.seed}|two|${number}|0`) * 100 < support.twins) {
                 const single = support.johto && (parent.id === 25 || parent.id === 26) &&
                     roll(snapshot.seed, number, 2) < .01;
-                if (!single) { egg.twin = 1; twinParent = parent; }
+                if (!single) {
+                    egg.twin = 1;
+                    twinParent = parent;
+                    // The second half may fall outside the requested range.
+                    twinGroups.push([egg]);
+                }
             }
             if (offset === 0) nextEgg = egg;
             if (egg.natural) natural.push(egg);
             else if (egg.withBerry) onlyWithBerry.push(egg);
-            if (!nextCurrentShiny && (offset < snapshot.pendingBerries ? egg.withBerry : egg.natural)) {
-                nextCurrentShiny = egg;
-            }
+            if (!nextCurrentShiny && egg.currentShiny) nextCurrentShiny = egg;
         }
-        return {natural, onlyWithBerry, nextEgg, nextCurrentShiny};
+        return {natural, onlyWithBerry, nextEgg, nextCurrentShiny, twinGroups};
     }
 
     function element(tag, value, className) {
@@ -418,6 +425,81 @@
         group.append(element('summary', `${label} · ${hits.length} 枚${first}`));
         group.append(element('p', hits.length ? hits.map(position).join('、') : '本次范围内没有命中。', 'series'));
         container.append(group);
+    }
+
+    function showTwinGroups(output, groups) {
+        if (!groups.length) {
+            field(output, '双蛋位置　', '本次范围内没有双蛋。');
+            return;
+        }
+        const box = element('details', undefined, 'egg-twins');
+        box.open = true;
+        const shiny = egg => egg.currentShiny;
+        const needsBerry = egg => !egg.currentShiny && egg.withBerry;
+        const shinyCount = groups.reduce((n, pair) => n + pair.filter(shiny).length, 0);
+        const summary = element('summary', '双蛋位置 · ' + groups.length + ' 组');
+        summary.append(element('span', ' · ' + shinyCount + ' 枚闪光', shinyCount ? 'egg-shiny' : 'muted'));
+        const filters = element('div', undefined, 'egg-filters');
+        const list = element('div', undefined, 'egg-pairs');
+        const pager = element('div', undefined, 'egg-pages');
+        const pages = element('select');
+        pages.setAttribute('aria-label', '按双蛋位置跳页');
+        const prev = pcButton('上一页', () => renderPage(page - 1));
+        const next = pcButton('下一页', () => renderPage(page + 1));
+        const size = 10;
+        let matches, page;
+        pages.addEventListener('change', () => renderPage(Number(pages.value)));
+        pager.append(prev, pages, next);
+
+        function cell(egg, index) {
+            const mark = index === 0 ? '① ' : '② ';
+            if (!egg) return element('div', mark + '超出范围', 'egg-half muted');
+            const half = element('div', undefined, 'egg-half' + (shiny(egg) ? ' hit' : ''));
+            const label = egg.natural ? '✦ 闪光' : shiny(egg) ? '✦ 用果闪光' :
+                needsBerry(egg) ? '用果可闪' : '普通';
+            half.append(element('b', mark + '第 ' + egg.position + ' 枚'),
+                element('span', label, shiny(egg) ? 'egg-shiny' : needsBerry(egg) ? 'berry-hit' : 'muted'),
+                element('small', '#' + egg.number, 'muted'));
+            return half;
+        }
+
+        function renderPage(index) {
+            page = index;
+            pages.value = String(page);
+            prev.disabled = page === 0;
+            next.disabled = (page + 1) * size >= matches.length;
+            list.replaceChildren();
+            for (const [first, second] of matches.slice(page * size, (page + 1) * size)) {
+                const row = element('div', undefined, 'egg-pair');
+                row.append(cell(first, 0), cell(second, 1));
+                list.append(row);
+            }
+        }
+
+        function select(button, rows) {
+            for (const btn of filters.children) btn.setAttribute('aria-pressed', String(btn === button));
+            matches = rows;
+            pager.hidden = rows.length <= size;
+            pages.replaceChildren();
+            for (let i = 0; i < rows.length; i += size) {
+                const last = rows[Math.min(i + size, rows.length) - 1];
+                const label = '第 ' + rows[i][0].position + '–' + last[last.length - 1].position + ' 枚';
+                const option = element('option', label);
+                option.value = String(i / size);
+                pages.append(option);
+            }
+            renderPage(0);
+        }
+
+        for (const [name, rows] of [['全部', groups], ['含闪光', groups.filter(pair => pair.some(shiny))],
+            ['用果可闪', groups.filter(pair => pair.some(needsBerry))]]) {
+            const button = pcButton(name + ' ' + rows.length, () => select(button, rows));
+            button.disabled = !rows.length;
+            filters.append(button);
+        }
+        box.append(summary, filters, element('p', '金色为预计闪光，绿色需另用靛莓果。', 'muted'), pager, list);
+        select(filters.children[0], groups);
+        output.append(box);
     }
 
     function describeParent(parent) {
@@ -519,8 +601,9 @@
             (nextCurrentShiny.twin ? ' · 双蛋' + (nextCurrentShiny.twin === 1 ? '①' : '②') : '') : `未来 ${limit} 枚内未找到`);
         showSeries(output, '不用果也闪', natural);
         showSeries(output, '仅该枚用果才闪', onlyWithBerry);
+        if (snapshot.support) showTwinGroups(output, forecast.twinGroups);
         output.append(element('p',
-            '两列都以当前亲本和槽位顺序为条件。一颗靛莓果只加成一枚自然蛋；寄养处排队的赠蛋会占蛋号，对战塔和好友的异色奖励蛋另计。更换亲本、产蛋或领寄养赠蛋后请重新预测。',
+            '按当前亲本和槽位顺序预测。每颗靛莓果只加成一枚自然蛋。寄养处排队的赠蛋会占蛋号，对战塔和好友的异色奖励蛋另计。更换亲本或辅助、产蛋、用果或领寄养赠蛋后请重新预测。',
             'muted'));
     }
 
@@ -18706,6 +18789,29 @@
             .egg-list { display: flex; flex-wrap: wrap; gap: 4px 7px; margin-top: 3px; }
             .egg-item { border: 1px solid #41605d; border-radius: 5px; padding: 0 4px; }
             .egg-shiny { color: #ffdf88; font-weight: 700; }
+            .egg-twins { background:var(--card); border-radius:10px; padding:3px 9px 5px; }
+            .egg-twins > summary { font-weight:650; padding:7px 0; }
+            .egg-filters, .egg-pages { display:flex; gap:4px; align-items:center; }
+            .egg-filters { background:#0e1b1d; border-radius:9px; padding:3px; }
+            .egg-twins button, .egg-pages select { padding:4px 6px; font-size:12px; min-height:33px; }
+            .egg-twins button { background:none; color:var(--mint); }
+            .egg-filters button { flex:1 1 auto; border:none; color:var(--dim); }
+            .egg-filters button[aria-pressed=true] { background:#30534c; color:#e1fff3; }
+            .egg-twins button:disabled { opacity:.5; cursor:default; }
+            .egg-pages select { flex:1; text-align:center; }
+            .egg-pair { display:grid; grid-template-columns:1fr 1fr; padding:5px 0; }
+            .egg-pair + .egg-pair { border-top:1px solid #365153; }
+            .egg-half { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+                gap:1px 4px; padding:3px 6px; font-size:12px; font-variant-numeric:tabular-nums; }
+            .egg-half + .egg-half { border-left:1px solid #365153; }
+            .egg-half small { width:100%; }
+            .egg-half.hit { background:#443c24; border-radius:6px; }
+            .egg-half .berry-hit { color:var(--mint); }
+            @media (max-width:365px) {
+                .egg-half b { flex-basis:100%; }
+                .egg-half small { order:1; width:auto; }
+                .egg-half span { order:2; }
+            }
             .series { overflow-wrap: anywhere; }
             .trade-input { box-sizing: border-box; width: 100%; padding: 6px 8px; font: inherit;
                 background: #213a36; border: 1px solid #539087; border-radius: 6px; color: #e5f1ee; }
