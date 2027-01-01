@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.121
+// @version      1.3.122
 // @description  孵蛋预测、指定神兽捕获、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.122', '本地孵蛋版本直接显示普通或闪光，绑定账号也不再提示待开蛋确认。读取后直接展开未来蛋预测，保留旧版服务器开蛋提示。'],
         ['1.3.121', '适配游戏 v0.6.41（b24eef4629）。孵蛋预测区分百变怪产蛋专位和异色辅助位，按新规则计算闪光加成和双蛋概率。精英Ⅴ、异色挑战使用调整后的首领参数。同步适配地下通道、世界交换、定向路闪和图鉴。'],
         ['1.3.120', '优化精英挑战配队。初筛按实战速度对比首领，保留先手和同速候选，同种宝可梦不同口味分别试战。扩大备选阵容和复试范围，按模拟表现选队。展开出战顺序可查看队员速度和先手情况。'],
         ['1.3.119', '适配游戏 v0.6.401（95b6422fe0），更新配队模拟、培育屋辅助、世界交换预测、定向路闪和图鉴的读取逻辑。精英挑战新增「自动连战」。从所选首领的当前阶开始，每次过阶重新模拟、上阵并核对存档，精英Ⅴ后继续同一首领的异色挑战，捕获或完成后停止。可在游戏配队页或插件内开启和停止，沿用模拟场次和好友借用设置。'],
@@ -440,17 +441,20 @@
         return {build, maxQueuedBerries: VERIFIED_BUILDS.get(build)};
     }
 
+    function needsServerEggConfirmation(build) {
+        // Local hatching takes precedence even when a cloud account is linked.
+        if (!SERVER_EGG_BUILDS.has(build) || LOCAL_HATCH_DEFAULT_BUILDS.has(build)) return false;
+        try {
+            return Boolean(localStorage.getItem('pokecatch-cloud-user'));
+        } catch {
+            return true;
+        }
+    }
+
     function incubatingList(eggs, seed, build) {
         if (eggs === null) return '存档中没有孵化器列表';
         if (eggs.length === 0) return '孵化器内没有蛋';
-        let serverEggs = SERVER_EGG_BUILDS.has(build);
-        if (serverEggs) {
-            try {
-                serverEggs = Boolean(localStorage.getItem('pokecatch-cloud-user'));
-            } catch {
-                // Keep the server confirmation label if account status is unavailable.
-            }
-        }
+        const serverEggs = needsServerEggConfirmation(build);
         const list = element('span', undefined, 'egg-list');
         function appendEgg(egg, index, twin) {
             const number = isCounter(egg?.k) ? `#${egg.k}` : `第 ${index + 1} 枚（无编号）`;
@@ -18827,10 +18831,8 @@
                 const limit = Number(range.value);
                 if (!SCAN_OPTIONS.includes(limit)) throw Error('预测范围无法识别。');
                 let forecastOutput = status;
-                if (SERVER_EGG_BUILDS.has(build)) {
-                    const notice = LOCAL_HATCH_DEFAULT_BUILDS.has(build)
-                        ? '本构建默认在本地孵化。若启用服务器开蛋，单凭本机存档无法确定闪光结果，以开蛋时的确认为准。'
-                        : '绑定游戏账号后，开蛋时由服务器确认闪光。未来哪一枚会闪，单凭本机存档无法确定。';
+                if (needsServerEggConfirmation(build)) {
+                    const notice = '绑定游戏账号后，开蛋时由服务器确认闪光。未来哪一枚会闪，单凭本机存档无法确定。';
                     status.append(element('p', notice, 'notice'));
                     forecastOutput = element('details');
                     forecastOutput.append(element('summary', '查看按本地孵化规则推算的结果'));
