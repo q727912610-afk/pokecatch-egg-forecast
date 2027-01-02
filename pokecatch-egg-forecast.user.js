@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PokéCatch 孵蛋闪光预测
 // @namespace    local.pokecatch.egg-forecast
-// @version      1.3.127
+// @version      1.3.128
 // @description  孵蛋预测、指定神兽捕获、神兽捕获预测、特殊获取、地下通道配队、晶洞预测、超级石获取、地区图鉴补全与世界交换预测
 // @match        https://pokecatch-online.app/*
 // @run-at       document-start
@@ -18,6 +18,7 @@
 
     // Keep the newest release first. The bundled version also works without a userscript manager.
     const RELEASE_NOTES = [
+        ['1.3.128', '适配游戏构建 6dc1e3bcd9，修复晶洞最高档属性顺序和世界交换结算，地下通道配队按普通与闪光分别计算阿尔宙斯加成，更新战斗模块和简体中文资源，覆盖孵蛋、特殊获取、晶洞、捕获、路闪、图鉴、世界交换、游戏城、超级石和经验统计。'],
         ['1.3.127', '适配游戏构建 f69a4c4cb9，修正最高档晶洞新增阿尔宙斯形态后的属性顺序，更新世界交换结算、地下通道和团体战配队及简体中文资源。同步适配孵蛋、特殊获取、捕获、路闪、图鉴、游戏城、超级石与经验统计。'],
         ['1.3.126', '适配游戏 v0.6.42（5af94fde34）。修复闪光百变怪移位后的孵蛋预测、世界交换结算、图鉴补全和章节路闪读取。路闪与神兽捕获按目标地区读取树果效果，自动垫球按所在地区检查大师球。同步适配地下通道和挑战配队。'],
         ['1.3.125', '新增自动垫球捕获。选择目标和垫球神兽，每次投球按共享序号、目标保底和树果重新预测，下一球能命中就切换到目标。支持任务队列，游走垫球时保护大师球。'],
@@ -105,26 +106,26 @@
     ];
 
     const SAVE_KEY = 'gachamon-save-v1';
-    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
-    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const MEGA_ROUTE_BUILDS = new Set(['bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
+    const KALOS_BUILDS = new Set(['6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
     const VERIFIED_BUILDS = new Map([
         ['f1ef0dd44e', 1], ['afec80c6e0', 1],
         ['f3a9382a50', 4], ['e2eb68ec8c', 4], ['f467030697', 4],
         ['0696234a19', 4], ['f87e394696', 4],
         ['ed6f25e306', 4], ['b2ce9ed48e', 4], ['8e590d99d0', 4], ['6e904dfeb4', 4], ['a736e7726c', 4], ['79f563cd7e', 4], ['9a62123d5e', 4], ['232b9ccbdc', 4], ['93f960a5ee', 4], ['adfde98d5a', 4], ['2ad60114f3', 4], ['7a71dbfd30', 4], ['066b3ebbb6', 4], ['763e597814', 4], ['0554e3d69c', 4], ['bdcf5cd612', 4], ['b3bf93876e', 4], ['f8fbc2300c', 4], ['8ef57ae2e4', 4],
-        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4], ['4a1547283b', 4], ['327fba13ff', 4], ['221fb9ce33', 4], ['95e43dca13', 4], ['5718a4349b', 4], ['b2c3cb2405', 4], ['9f5e9f1437', 4], ['1cf3568bf0', 4], ['5dbccb4158', 4], ['0f1c482e35', 4], ['4c6da440b5', 4], ['113c9e7aba', 4], ['be599d53c2', 4], ['45817de6b3', 4], ['fc5403600d', 4], ['a67a76f50a', 4], ['0858e68d80', 4], ['f62bce8f30', 4], ['28dc9071b5', 4], ['21515a1bca', 4], ['784c82c0ab', 4], ['ef06dd7a47', 4], ['4fb5e1334c', 4], ['c76e4027d8', 4], ['242da9ca97', 4], ['4fd8e4e847', 4], ['7babe62851', 4], ['ce35d318f3', 4], ['c2ff35abc4', 4], ['c278bcb03f', 4], ['d188dcffca', 4], ['7262318498', 4], ['a81aa0cb63', 4], ['2c1dc664ea', 4], ['992dd35961', 4], ['87a54a15f7', 4], ['d9a7100d3f', 4], ['bb92ef7de7', 4], ['63f32d0a32', 4], ['1c6ca6eb54', 4], ['89a670ab8f', 4], ['d8f0c00f1d', 4], ['3e8639af06', 4], ['34dfb8a4eb', 4], ['6f10b7a9e6', 4], ['033642135f', 4], ['2f61b064ef', 4], ['fc0cd17bac', 4], ['b82d7dc967', 4], ['6a18c941ea', 4], ['9c5cbb99cb', 4], ['ed54d3cde5', 4], ['a96e004254', 4], ['6e9c1d36ea', 4], ['d2ae51c7ab', 4], ['a209244c0e', 4], ['84d26a2ecc', 4], ['109dfe8b29', 4], ['8ac72a5812', 4], ['b88fc5fa8a', 4], ['b8edcb9121', 4], ['6c8ff59690', 4], ['c66a5bfb29', 4], ['4953f74968', 4], ['dcec7d513c', 4], ['69ed3ef602', 4], ['9cd34683c1', 4], ['cd5ebdd3b7', 4], ['60316f0bbb', 4], ['443c0fff1a', 4], ['a01ad7ce1a', 4], ['ce02d6d06a', 4], ['a363c68c60', 4], ['1d3b846904', 4], ['a8d6877e98', 4], ['a1d85fb417', 4], ['279cf4dacc', 4], ['95b6422fe0', 4], ['b24eef4629', 4], ['5af94fde34', 4], ['f69a4c4cb9', 4],
+        ['355cbfe644', 4], ['c6e894e455', 4], ['f0f2fa4e23', 4], ['f382fb907a', 4], ['e7d3b7b937', 4], ['6cf4932077', 4], ['d9070633e4', 4], ['79501d32e8', 4], ['95859f460f', 4], ['fa3dcbd8be', 4], ['f203bbb4dc', 4], ['034c45c134', 4], ['e530fce102', 4], ['fa7b96559e', 4], ['92755728eb', 4], ['d20503364b', 4], ['3436114ef2', 4], ['9f43635c66', 4], ['37a8208445', 4], ['4eaade859c', 4], ['a41f22be20', 4], ['55e31666b6', 4], ['4bd0f36131', 4], ['6b99d81123', 4], ['a4eb46b02e', 4], ['05fe34b6d4', 4], ['19aec1c39b', 4], ['6a9833760e', 4], ['451f56eae2', 4], ['8735c5e80f', 4], ['b695578207', 4], ['90a6c5cd92', 4], ['9b948e175f', 4], ['7b8dd08ea8', 4], ['6f2c3ea644', 4], ['be9b7301f7', 4], ['f357727372', 4], ['8820ddabc4', 4], ['97fdc92520', 4], ['8154cba652', 4], ['fa3f4f3376', 4], ['73dc76a357', 4], ['bd2af65dff', 4], ['5d38d857f1', 4], ['04653a29e3', 4], ['4a1547283b', 4], ['327fba13ff', 4], ['221fb9ce33', 4], ['95e43dca13', 4], ['5718a4349b', 4], ['b2c3cb2405', 4], ['9f5e9f1437', 4], ['1cf3568bf0', 4], ['5dbccb4158', 4], ['0f1c482e35', 4], ['4c6da440b5', 4], ['113c9e7aba', 4], ['be599d53c2', 4], ['45817de6b3', 4], ['fc5403600d', 4], ['a67a76f50a', 4], ['0858e68d80', 4], ['f62bce8f30', 4], ['28dc9071b5', 4], ['21515a1bca', 4], ['784c82c0ab', 4], ['ef06dd7a47', 4], ['4fb5e1334c', 4], ['c76e4027d8', 4], ['242da9ca97', 4], ['4fd8e4e847', 4], ['7babe62851', 4], ['ce35d318f3', 4], ['c2ff35abc4', 4], ['c278bcb03f', 4], ['d188dcffca', 4], ['7262318498', 4], ['a81aa0cb63', 4], ['2c1dc664ea', 4], ['992dd35961', 4], ['87a54a15f7', 4], ['d9a7100d3f', 4], ['bb92ef7de7', 4], ['63f32d0a32', 4], ['1c6ca6eb54', 4], ['89a670ab8f', 4], ['d8f0c00f1d', 4], ['3e8639af06', 4], ['34dfb8a4eb', 4], ['6f10b7a9e6', 4], ['033642135f', 4], ['2f61b064ef', 4], ['fc0cd17bac', 4], ['b82d7dc967', 4], ['6a18c941ea', 4], ['9c5cbb99cb', 4], ['ed54d3cde5', 4], ['a96e004254', 4], ['6e9c1d36ea', 4], ['d2ae51c7ab', 4], ['a209244c0e', 4], ['84d26a2ecc', 4], ['109dfe8b29', 4], ['8ac72a5812', 4], ['b88fc5fa8a', 4], ['b8edcb9121', 4], ['6c8ff59690', 4], ['c66a5bfb29', 4], ['4953f74968', 4], ['dcec7d513c', 4], ['69ed3ef602', 4], ['9cd34683c1', 4], ['cd5ebdd3b7', 4], ['60316f0bbb', 4], ['443c0fff1a', 4], ['a01ad7ce1a', 4], ['ce02d6d06a', 4], ['a363c68c60', 4], ['1d3b846904', 4], ['a8d6877e98', 4], ['a1d85fb417', 4], ['279cf4dacc', 4], ['95b6422fe0', 4], ['b24eef4629', 4], ['5af94fde34', 4], ['f69a4c4cb9', 4], ['6dc1e3bcd9', 4],
     ]);
     // Reuse only these verified historical entries. Later releases still need explicit opt-in per feature.
     function pastBuilds(first, last) {
         const keys = [...VERIFIED_BUILDS.keys()], a = keys.indexOf(first), b = keys.indexOf(last);
         return a >= 0 && b >= a ? keys.slice(a,b+1) : [];
     }
-    const LOCAL_HATCH_DEFAULT_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
-    const SERVER_EGG_BUILDS = new Set([...pastBuilds('c6e894e455', 'f69a4c4cb9')]);
+    const LOCAL_HATCH_DEFAULT_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
+    const SERVER_EGG_BUILDS = new Set([...pastBuilds('c6e894e455', '6dc1e3bcd9')]);
     const APP_BUNDLE = /^https:\/\/pokecatch-online\.(?:app|pages\.dev)\/bundle\/app\.([a-f0-9]{10})\.js(?:[?#].*)?$/;
-    const FIRST_DITTO_BUILDS = new Set([...pastBuilds('f382fb907a', 'f69a4c4cb9')]);
-    const QUEST_EGG_BUILDS = new Set([...pastBuilds('6cf4932077', 'f69a4c4cb9')]);
-    const FAIRY_ARCEUS_BUILDS = new Set([...pastBuilds('fc5403600d', 'f69a4c4cb9')]);
+    const FIRST_DITTO_BUILDS = new Set([...pastBuilds('f382fb907a', '6dc1e3bcd9')]);
+    const QUEST_EGG_BUILDS = new Set([...pastBuilds('6cf4932077', '6dc1e3bcd9')]);
+    const FAIRY_ARCEUS_BUILDS = new Set([...pastBuilds('fc5403600d', '6dc1e3bcd9')]);
     const DITTO = 132;
     const RANGES = [
         [1, 649], [20101, 20127], [35101, 35103], [38601, 38603],
@@ -168,7 +169,7 @@
     const validFlag = value => value === undefined || [true, false, 1, 0].includes(value);
     const isSeedPart = value => (typeof value === 'string' && value.trim() !== '') || Number.isFinite(value);
 
-    const MEGA_PARENT_BUILDS = new Set([...pastBuilds('5718a4349b', 'f69a4c4cb9')]);
+    const MEGA_PARENT_BUILDS = new Set([...pastBuilds('5718a4349b', '6dc1e3bcd9')]);
     const FERTILE_MEGAS = new Set([
         70031, 70061, 70062, 70091, 70151, 70181, 70651, 70801, 70941, 71151, 71271, 71301, 71421, 71811,
         72081, 72121, 72141, 72291, 72481, 72541, 72571, 72601, 72821, 73021, 73031, 73061, 73081, 73101,
@@ -180,14 +181,14 @@
     function nurserySupports(pension, build, save) {
         if (!Array.isArray(pension.mons)) throw Error('找不到寄养亲本列表。');
         let rows = pension.mons;
-        const dedicated = ['b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build);
+        const dedicated = ['b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build);
         let marked = rows.filter(row => row?.sup);
-        if (!['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build) && !pension.supIn && !marked.length) return null;
+        if (!['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build) && !pension.supIn && !marked.length) return null;
         let layer, order;
         if (dedicated) {
             layer = marked.find(row => row.lay) ||
                 marked.find(row => row.mon?.id === DITTO && !row.mon.shiny);
-            if (['5af94fde34', 'f69a4c4cb9'].includes(build)) {
+            if (['5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) {
                 // Before each nursery tick, v0.6.42 removes surplus ordinary Ditto,
                 // then moves a legacy shiny layer to a compatible, open support slot.
                 const retired = new Set(marked.filter(row => row !== layer && row.mon?.id === DITTO && !row.mon.shiny));
@@ -269,7 +270,7 @@
         });
     }
 
-    const QUEUED_GIFT_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'f69a4c4cb9')]);
+    const QUEUED_GIFT_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '6dc1e3bcd9')]);
     const STORY_EGG_IDS = new Set([172, 173, 174, 175, 236, 238, 239, 240, 447, 490, 636]);
 
     function waitingGiftCount(pension, build) {
@@ -345,7 +346,7 @@
         return baseRate * (berry ? 2 : 1) * (multiplier || 1);
     }
 
-    const MANAPHY_LOCK_BUILDS = new Set(['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const MANAPHY_LOCK_BUILDS = new Set(['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
     const manaphyLocked = (egg, build) => MANAPHY_LOCK_BUILDS.has(build) && Number(egg?.id) === 490;
 
     function incubatingShiny(egg, seed, build) {
@@ -1520,7 +1521,7 @@
     ]);
 
     // Only builds whose shared throw sequence, zone lists and rates were checked.
-    const BOSS_CAPTURE_BUILDS = new Set(['b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const BOSS_CAPTURE_BUILDS = new Set(['b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
     const BOSS_FIXED = {
         144:'急冻鸟',145:'闪电鸟',146:'火焰鸟',150:'超梦',151:'梦幻',249:'洛奇亚',250:'凤王',251:'时拉比',
         377:'雷吉洛克',378:'雷吉艾斯',379:'雷吉斯奇鲁',382:'盖欧卡',383:'固拉多',384:'烈空坐',385:'基拉祈',
@@ -2755,7 +2756,7 @@
     }
 
     // Chapter indices, climate weights and daily encounter locations verified against this game build.
-    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const SPECIAL_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
     const HONEY_BURMY_FORMS = new Map([
         [412, '结草儿（草木蓑衣）'],
         [41201, '结草儿（砂土蓑衣）'],
@@ -2766,7 +2767,7 @@
         [353, '怨影娃娃'], [354, '诅咒娃娃'], [355, '夜巡灵'], [356, '彷徨夜灵'], [477, '黑夜魔灵'],
         [292, '脱壳忍者'], [425, '飘飘球'], [426, '随风球'], [478, '雪妖女'], [479, '普通洛托姆'],
     ]);
-    const SPECIAL_CONDITION_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'f69a4c4cb9')]);
+    const SPECIAL_CONDITION_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '6dc1e3bcd9')]);
     const SPECIAL_TARGETS = [
         {id: 442, name: '花岩怪', region: 'sinnoh', chapter: 51, place: '御灵塔'},
         {id: 637, name: '火神蛾', region: 'unova', chapter: 69, place: '荒野名胜区',
@@ -3516,7 +3517,7 @@
         "698": "冰雪龙",
     }));
 
-    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const GEODE_FORECAST_BUILDS = new Set(['355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
     const GEODE_TIERS = ['普通', '少见', '稀有', '传说'];
     const OPAL_TIER = '蛋白石';
     const GEODE_UPGRADE_RATES = [0.10, 0.06, 0.03];
@@ -3602,7 +3603,7 @@
             'fairy dark flying dragon ground rock psychic ghost fire water',
         ]},
     ];
-    const GEODE_TYPE_OVERRIDE_BUILDS = new Set([...pastBuilds('4a1547283b', 'f69a4c4cb9')]);
+    const GEODE_TYPE_OVERRIDE_BUILDS = new Set([...pastBuilds('4a1547283b', '6dc1e3bcd9')]);
     const GEODE_TYPE_OVERRIDES = {
         kanto: {2: 'grass poison fire flying water psychic ice ghost fighting normal bug electric rock dragon'},
         johto: {
@@ -3615,7 +3616,7 @@
         },
         sinnoh: {2: 'grass ground fire fighting water steel rock ghost dark dragon flying normal electric fairy ice psychic'},
     };
-    const SUPREME_GEODE_BUILDS = new Set([...pastBuilds('04653a29e3', 'f69a4c4cb9')]);
+    const SUPREME_GEODE_BUILDS = new Set([...pastBuilds('04653a29e3', '6dc1e3bcd9')]);
     const SUPREME_GEODE_NAME = '至尊晶洞';
     const SUPREME_GEM_NAME = '至尊宝石';
     const SUPREME_GEODE_TYPES = 'psychic fighting dragon water ground fire flying rock fairy'.split(' ');
@@ -3629,7 +3630,7 @@
         const arceus = new Set();
         // v0.6.40 moved Arceus to Supreme. Its forms no longer extend
         // the legendary geode pool or make a poison:3 pusher prize usable.
-        if (['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) return arceus;
+        if (['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) return arceus;
         const rememberForm = mon => {
             const id = Array.isArray(mon) ? mon[7]?.id ?? mon[1] : mon?.id;
             const type = id === 49317 && FAIRY_ARCEUS_BUILDS.has(build) ? 'fairy' : GEODE_ARCEUS_TYPES[id - 49301];
@@ -3662,7 +3663,7 @@
             if (tier === 3) for (const type of arceus) types.add(type);
             return [...types];
         });
-        if (build === 'f69a4c4cb9') pools.push([...SUPREME_GEODE_TYPES, 'normal', 'grass', 'electric', 'ice', 'poison', 'bug', 'ghost', 'dark', 'steel']);
+        if (['f69a4c4cb9', '6dc1e3bcd9'].includes(build)) pools.push([...SUPREME_GEODE_TYPES, 'normal', 'grass', 'electric', 'ice', 'poison', 'bug', 'ghost', 'dark', 'steel']);
         else if (kalos) pools.push(SUPREME_GEODE_BUILDS.has(build) ? SUPREME_GEODE_TYPES : OPAL_TYPES);
         return {completed, regions, pools, totalRegions: allRegions.length};
     }
@@ -3697,7 +3698,7 @@
         return {completed, regions, tiers, totalRegions};
     }
 
-    const MEGA_PITY_V2_BUILDS = new Set([...pastBuilds('4fd8e4e847', 'f69a4c4cb9')]);
+    const MEGA_PITY_V2_BUILDS = new Set([...pastBuilds('4fd8e4e847', '6dc1e3bcd9')]);
 
     function predictGeodeStones(save, build) {
         const opened = save.under?.opened?.[4] ?? 0;
@@ -4008,6 +4009,8 @@
             scope: 'hs', timer: 'Yn', interval: 'Xi', names: '/bundle/lang-zh-Hans.96a2d3afcf.js', tradeLayout: 30}],
         ['95b6422fe0', {hash: '95b6422fe049dd5f13948a18e9efe90ca6c09f76d7edf0008c0235b67ff78336',
             scope: 'ds', timer: 'Kn', interval: 'Xi', names: '/bundle/lang-zh-Hans.53326db6c1.js', tradeLayout: 31}],
+        ['6dc1e3bcd9', {hash: '6dc1e3bcd9477f01dd188061a403e3ed79e237fbc571fe642c99ec2cfa0d425e',
+            scope: 'vs', timer: 'as', interval: 'Mi', names: '/bundle/lang-zh-Hans.bc7753e0ac.js', tradeLayout: 35}],
         ['f69a4c4cb9', {hash: 'f69a4c4cb9f1f9c219c236d05f53e88977d3eb1d6f316399520e4f836f592e47',
             scope: 'Es', timer: 'is', interval: 'ki', names: '/bundle/lang-zh-Hans.5136bd4549.js', tradeLayout: 34}],
         ['5af94fde34', {hash: '5af94fde344872f0a30bde49125fdb702b36acd4be675f5190cf3ba27773d36e',
@@ -4181,13 +4184,13 @@
     };
 
     function undergroundEngineSource(source) {
-        const scope = source.includes('bs.POKEDEX=[') ? 'bs' : source.includes('cs.POKEDEX=[') ? 'cs' : source.includes('ds.POKEDEX=[') ? 'ds' : source.includes('hs.POKEDEX=[') ? 'hs' : source.includes('As.POKEDEX=[') ? 'As' : source.includes('Os.POKEDEX=[') ? 'Os' : source.includes('Es.POKEDEX=[') ? 'Es' : source.includes('Rs.POKEDEX=[') ? 'Rs' : source.includes('t.POKEDEX=[') ? 't' : 'a';
+        const scope = source.includes('vs.POKEDEX=[') ? 'vs' : source.includes('bs.POKEDEX=[') ? 'bs' : source.includes('cs.POKEDEX=[') ? 'cs' : source.includes('ds.POKEDEX=[') ? 'ds' : source.includes('hs.POKEDEX=[') ? 'hs' : source.includes('As.POKEDEX=[') ? 'As' : source.includes('Os.POKEDEX=[') ? 'Os' : source.includes('Es.POKEDEX=[') ? 'Es' : source.includes('Rs.POKEDEX=[') ? 'Rs' : source.includes('t.POKEDEX=[') ? 't' : 'a';
         const sections = [
             [scope + '.POKEDEX=[', ',' + scope + '.I18n=function'],
             [scope + '.DAYTIME=function', ',' + scope + '.Events=function'],
         ];
         // Module registration and internal references can use different aliases.
-        const bindings = (['bs', 'cs'].includes(scope) || (scope === 'Es' && source.includes('...a.KALOS'))) ? 'const a=' + scope + ';\n' : ['Rs', 'Es', 'Os', 'As', 'hs', 'ds'].includes(scope) ? `const t=${scope};\n` : '';
+        const bindings = (['bs', 'cs', 'vs'].includes(scope) || (scope === 'Es' && source.includes('...a.KALOS'))) ? 'const a=' + scope + ';\n' : ['Rs', 'Es', 'Os', 'As', 'hs', 'ds'].includes(scope) ? `const t=${scope};\n` : '';
         return bindings + sections.map(([start, end]) => {
             const first = source.indexOf(start);
             const last = source.indexOf(end, first + start.length);
@@ -5720,7 +5723,7 @@
         const godFaces = mon => !mon.lent && isArceus(mon.id) ? plates.filter(other =>
             other.uid !== mon.uid && !!other.shiny === !!mon.shiny && sameSide(other) === sameSide(mon)) : [];
         return {readAt:at, family, dex, moves, types, forms, config, story, evolutions, guards, wild, items:ug.LOOT.ITEMS,
-            status, regionDone, regionOfDex, isArceus, godFaces};
+            status, regionDone, regionOfDex, isArceus, godFaces, separateArceus: bundle.includes('vs.POKEDEX=[')};
     }
 
     // The compatibility calculator consumes numeric tables from the verified build.
@@ -5734,10 +5737,12 @@
             ...(save.under?.slots || []).flatMap(slot => slot.mons || []).filter(mon => !mon.lent)].filter(Boolean);
         const owned = new Set(collection.map(mon => mon.uid));
         const {isArceus} = data;
-        const completed = new Set(collection.filter(mon => isArceus(mon.id) && ranks(mon) >= 5).map(mon => mon.id)).size;
-        const godBonus = completed === 1 + forms.LIST.filter(row => row.base === 493).length ?
-            config.ARCEUS_ALL_STAT : completed * config.ARCEUS_FORM_STAT;
-        const godStat = mon => !mon.foe && isArceus(mon.id) && (owned.has(mon.uid) || owned.has(mon.src)) ? godBonus || 0 : 0;
+        const separate = data.separateArceus;
+        const bonuses = [false, true].map(shiny => {
+            const count = new Set(collection.filter(mon => isArceus(mon.id) && ranks(mon) >= 5 && (!separate || !!mon.shiny === shiny)).map(mon => mon.id)).size;
+            return count >= 1 + forms.LIST.filter(row => row.base === 493).length ? config.ARCEUS_ALL_STAT : count * config.ARCEUS_FORM_STAT;
+        });
+        const godStat = mon => !mon.foe && isArceus(mon.id) && (owned.has(mon.uid) || owned.has(mon.src)) ? bonuses[+!!mon.shiny] || 0 : 0;
         const quests = new Set(config.ONLINE_TRADE?.QUEST || []);
         const shiny = new Set();
         for (const [key, row] of Object.entries(save.dex || {})) {
@@ -6457,7 +6462,7 @@
         launch(mobile || typeof MessageChannel !== 'function' ? 0 : cores >= 6 ? 2 : cores >= 4 ? 1 : 0, false);
     }
 
-    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'f69a4c4cb9')]);
+    const LEGEND_MEGA_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '6dc1e3bcd9')]);
 
     function currentMegaRaid(now, build) {
         const {year, month, day} = parisDateParts(now);
@@ -6470,7 +6475,7 @@
         const button = !boss && document.querySelector('[data-mr-team][data-mr-tier]');
         const id = boss || (button && button.getClientRects().length && Number(button.dataset.mrTeam));
         if (!id) return null;
-        if (!['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) return {week, boss:id};
+        if (!['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) return {week, boss:id};
         const bosses = [[71501,71502], [77191], [73801,73811], [73821,73831,73841]]
             .find(group => group.includes(id));
         return bosses ? {week, boss:id, bosses} : null;
@@ -6498,7 +6503,7 @@
         for (const name of ['ELITE', 'RAID', 'TEAM_SIZE', 'LEGEND_ZONE', 'ENEMY_HP_PER_ALLY', 'BOSS_STATUS', 'WEATHER', 'NIGHT_DAMAGE'])
             config[name] = table(',' + name + ':', bundle.indexOf('.CONFIG={'));
         const elite = config.ELITE, rules = config.LEGEND_ZONE;
-        const firstRankCapture = ['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(buildId);
+        const firstRankCapture = ['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(buildId);
         // Resolve the exported field names within this verified module. Minified
         // identifiers can refer to a different function even in adjacent game builds.
         const exportAt = bundle.indexOf('.LegendZones={',section);
@@ -7875,7 +7880,7 @@
         }
     }
 
-    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', 'f69a4c4cb9')]);
+    const ELITE_PICKER_BUILDS = new Set([...pastBuilds('5718a4349b', '6dc1e3bcd9')]);
 
     let elitePreview, openElitePicker, openTeamShelf;
     // Per-tab only. Never reuse a lineup for a different trainer, build, mode, team or guest pool.
@@ -8896,7 +8901,7 @@
             try {
                 const {build, problem} = gameBuild();
                 const native = UNDERGROUND_TEAM_BUILDS.get(build);
-                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
+                if (problem || !native || !['95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) throw Error(problem || '当前构建的精英挑战尚未核对。');
                 if (cached?.build !== build) {
                     const {signal} = job.controller;
                     const {bundle, names} = await forecastAssets(build, native, output, signal);
@@ -9373,7 +9378,7 @@
 
         function sharedDepartures(rows, save) {
             const isGod = mon => mon && (mon.id === 493 || mon.id >= 49301 && mon.id <= 49317);
-            if (!rows.some(row => row.team.some(isGod)) || !['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(gameBuild().build)) return true;
+            if (!rows.some(row => row.team.some(isGod)) || !['279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(gameBuild().build)) return true;
             const under = save.under, used = under.day === dayKey() && under.used;
             const roster = pcRoster(save);
             const unavailable = new Set([...roster.filter(mon => used?.[mon.uid]),
@@ -10602,7 +10607,7 @@
             try {
                 const {build, problem} = gameBuild();
                 if (!build) throw new Error(problem);
-                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) {
+                if (!['ed6f25e306', 'b2ce9ed48e', '8e590d99d0', '6e904dfeb4', '232b9ccbdc', '93f960a5ee', 'adfde98d5a', '2ad60114f3', '8ef57ae2e4', '355cbfe644', 'c6e894e455', 'f0f2fa4e23', 'f382fb907a', 'e7d3b7b937', '6cf4932077', 'd9070633e4', '79501d32e8', '95859f460f', 'fa3dcbd8be', 'f203bbb4dc', '034c45c134', 'e530fce102', 'fa7b96559e', '92755728eb', 'd20503364b', '3436114ef2', '9f43635c66', '37a8208445', '4eaade859c', 'a41f22be20', '55e31666b6', '4bd0f36131', '6b99d81123', 'a4eb46b02e', '05fe34b6d4', '19aec1c39b', '6a9833760e', '451f56eae2', '8735c5e80f', 'b695578207', '90a6c5cd92', '9b948e175f', '7b8dd08ea8', '6f2c3ea644', 'be9b7301f7', 'f357727372', '8820ddabc4', '97fdc92520', '8154cba652', 'fa3f4f3376', '73dc76a357', 'bd2af65dff', '5d38d857f1', '04653a29e3', '4a1547283b', '327fba13ff', '221fb9ce33', '95e43dca13', '5718a4349b', 'b2c3cb2405', '9f5e9f1437', '1cf3568bf0', '5dbccb4158', '0f1c482e35', '4c6da440b5', '113c9e7aba', 'be599d53c2', '45817de6b3', 'fc5403600d', 'a67a76f50a', '0858e68d80', 'f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) {
                     throw new Error('此游戏构建的地下通道存档尚未核对。');
                 }
                 const raw = localStorage.getItem(SAVE_KEY);
@@ -10637,7 +10642,7 @@
 
     const isMegaDexId = id => id >= 70000 && id < 80000 && id !== 72001 && KALOS_NO_EGGS.has(id);
 
-    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const UNOWN_SHINY_BUILDS = new Set(['fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
 
     // Like Game.shinyGot, a recorded form also counts for its base, but not for sibling forms.
     function shinyFamilyDex(dex, build) {
@@ -11145,7 +11150,7 @@
         aggronite: [1, '击败可可多拉一家', [[32, '石之洞窟', ['Grotte Granite']]]],
         lopunnite: [1, '击败卷卷耳或长耳兔', [[50, '互动广场', ['Square Paisible']], [49, '花苑花田', ['Pré de Floraville']]]],
     };
-    const MEGA_REBALANCE_BUILDS = new Set([...pastBuilds('04653a29e3', 'f69a4c4cb9')]);
+    const MEGA_REBALANCE_BUILDS = new Set([...pastBuilds('04653a29e3', '6dc1e3bcd9')]);
     const MEGA_REBALANCED_WILD_RATES = {
         pinsirite: 3, scizorite: 3, heracronite: 3, houndoominite: 1.5, tyranitarite: 3, mawilite: 3,
     };
@@ -11220,8 +11225,8 @@
         return MEGA_ROAM_WEATHER[visit?.[0]];
     }
 
-    const ROAM_EXTENDED_RAID_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
-    const NATURAL_RAID_BUILDS = new Set(['6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const ROAM_EXTENDED_RAID_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
+    const NATURAL_RAID_BUILDS = new Set(['6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
     const MEGA_RAID_CLIMATES = {
         slowbronite: {rain: 3, storm: 1},
         glalitite: MEGA_SPOT_WEATHER.fog,
@@ -11238,7 +11243,7 @@
         return specialWeather({chapter, climate}, isSpecialNight(save, at), at) === weather;
     }
 
-    const MEGA_RAID_GAP_BUILDS = new Set([...pastBuilds('279cf4dacc', 'f69a4c4cb9')]);
+    const MEGA_RAID_GAP_BUILDS = new Set([...pastBuilds('279cf4dacc', '6dc1e3bcd9')]);
 
     function megaRaidActive(key, slot, save, now, build) {
         const base = hour => megaRaidBase(key, hour, save, now, build);
@@ -12406,7 +12411,7 @@
 
     function encounterEngineSource(bundle, build) {
         const engine = undergroundEngineSource(bundle);
-        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) return engine;
+        if (!['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) return engine;
         // Include the chapter weather used by Mega raids in both encounter workers.
         const scope = UNDERGROUND_TEAM_BUILDS.get(build).scope;
         const first = bundle.indexOf(scope + '.MegaChapters=function');
@@ -12518,7 +12523,7 @@
             }
             if (!forRoutes) {
                 // After the Kalos League these routes only get blizzards during the Abomasnow raid.
-                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
+                if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build) && chapter === 55 && !indoor && megaLeagueDone(save) &&
                     (step.name === 'Route 216' || step.name === 'Route 217')) {
                     if (megaRaidActive('abomasite', slot, save, now, build)) sky = 'blizzard';
                     else if (sky === 'blizzard') sky = 'snow';
@@ -12718,7 +12723,7 @@
             runtime.STORY = {REGIONS: data.story.REGIONS, CHAPTERS: chapters, TOWN_TRADES: trades};
             runtime.CONFIG = data.config;
             runtime.EVOLUTIONS = data.evolutions;
-            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) {
+            if (['4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) {
                 for (const id of [41201, 41202]) {
                     const mon = data.dex[id];
                     mon.name = mon.name + ' (' + mon.form + ')';
@@ -12902,7 +12907,7 @@
                 const input = {raw, key: run.region, now: undergroundNow(), names: source.names, specialIds};
                 const fallback = () => {
                     if (pending !== run) return;
-                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
+                    if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) return complete({error: '浏览器无法读取图鉴规则，请更新游戏后重试。'});
                     let report;
                     try { report = buildLocalDexReport(source.bundle, input, build); }
                     catch (error) { return complete({error: error.message}); }
@@ -13104,7 +13109,7 @@
         setInterval(tick, 750);
     }
 
-    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', 'f69a4c4cb9')]);
+    const ENCOUNTER_FORECAST_BUILDS = new Set([...pastBuilds('4a1547283b', '6dc1e3bcd9')]);
     const WILD_FORECAST_REGIONS = {
         kanto: [0, 1, 151], johto: [14, 152, 251], hoenn: [31, 252, 386],
         sinnoh: [48, 387, 493], unova: [66, 494, 649], kalos: [84, 650, 721],
@@ -13124,9 +13129,9 @@
     const SLOT_PAYOUTS = {seven: 220, bar: 66, pika: 15, magneti: 12, psy: 10, koki: 8, berry: 6};
     const SLOT_NAMES = {seven: '7', bar: 'BAR', pika: '皮卡丘', magneti: '小磁怪', psy: '可达鸭', koki: '大舌贝', berry: '树果'};
     const SLOT_MULTIPLIERS = [1, 5, 10, 50, 100, 250];
-    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', 'f69a4c4cb9')]);
-    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', 'f69a4c4cb9')]);
-    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const PUSHER_REWARD_BUILDS = new Set([...pastBuilds('4a1547283b', '6dc1e3bcd9')]);
+    const PUSHER_SHORT_INTERVAL_BUILDS = new Set([...pastBuilds('c76e4027d8', '6dc1e3bcd9')]);
+    const PUSHER_USABLE_GEM_BUILDS = new Set(['109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
     const PUSHER_GEM_TYPES = [
         'normal', 'fire', 'water', 'grass', 'electric', 'ice', 'fighting', 'poison', 'ground',
         'flying', 'psychic', 'bug', 'rock', 'ghost', 'dragon', 'dark', 'steel', 'fairy',
@@ -13578,7 +13583,7 @@
         if (once && !save.adv.gifts?.[once]) throw Error('请先在「特殊获取」完成该形态的首次捕捉。');
         if (!(save.adv.unlocked >= chapter)) throw Error('尚未开放目标章节。');
         if (!save.team?.length) throw Error('请先配置冒险队伍。');
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) throw Error('该构建尚未核对本地定向路闪。');
         const {chapters, zonePool} = localDexMap(bundle, save, now, undefined, build);
         const routes = chapters[chapter].steps.filter(step => step.kind === 'route' && step.wild);
         const index = routes.findIndex(step => step.name === area);
@@ -14191,7 +14196,7 @@
                 const {build, problem} = gameBuild();
                 const before = pcSnapshot();
                 const owner = trainerKey(before);
-                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
+                if (problem || !['f62bce8f30', '28dc9071b5', '21515a1bca', '784c82c0ab', 'ef06dd7a47', '4fb5e1334c', 'c76e4027d8', '242da9ca97', '4fd8e4e847', '7babe62851', 'ce35d318f3', 'c2ff35abc4', 'c278bcb03f', 'd188dcffca', '7262318498', 'a81aa0cb63', '2c1dc664ea', '992dd35961', '87a54a15f7', 'd9a7100d3f', 'bb92ef7de7', '63f32d0a32', '1c6ca6eb54', '89a670ab8f', 'd8f0c00f1d', '3e8639af06', '34dfb8a4eb', '6f10b7a9e6', '033642135f', '2f61b064ef', 'fc0cd17bac', 'b82d7dc967', '6a18c941ea', '9c5cbb99cb', 'ed54d3cde5', 'a96e004254', '6e9c1d36ea', 'd2ae51c7ab', 'a209244c0e', '84d26a2ecc', '109dfe8b29', '8ac72a5812', 'b88fc5fa8a', 'b8edcb9121', '6c8ff59690', 'c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) throw Error(problem || '该构建尚未核对定向路闪。');
                 task.build = build;
                 if (!before?.adv) throw Error('没有冒险存档。');
                 task.seed = encounterSeed(before);
@@ -14513,7 +14518,7 @@
     async function localRouteWildForecast(bundle, build, {raw, now, region, k}, signal, cache = {}) {
         if (signal?.aborted) throw signal.reason || new DOMException('已取消', 'AbortError');
         if (!Number.isSafeInteger(k) || k < 0) return [];
-        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
+        if (!['443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) throw Error('当前游戏版本尚未核对普通路闪遇敌表。');
         if (!cache.routeData) {
             const save = JSON.parse(raw);
             if (!Number.isInteger(save.adv?.unlocked)) return [];
@@ -15025,10 +15030,10 @@
     }
 
     // Only load the market and settlement code from a verified public bundle, in the worker.
-    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', 'f69a4c4cb9')]);
+    const WORLD_TRADE_BUILDS = new Set([...pastBuilds('34dfb8a4eb', '6dc1e3bcd9')]);
 
     // Check the same offers and settlements with Worker disabled whenever the layout changes.
-    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9']);
+    const LOCAL_WORLD_TRADE_BUILDS = new Set(['c66a5bfb29','4953f74968','dcec7d513c','69ed3ef602','9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9']);
 
     // This path uses only data tables from the verified release and the
     // player's snapshot. All mutations are private to this one forecast.
@@ -15954,10 +15959,10 @@
             16: {roll: 'Oe', outs: 'Z', region: 'ue', any: 'Qt', owned: 'ta'},
             17: {roll: 'Pe', outs: 'Z', region: 'de', any: 'ta', owned: 'aa'},
         }[native.tradeLayout];
-        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34].includes(native.tradeLayout);
+        const mystery = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35].includes(native.tradeLayout);
         const board = tradeSymbols || mystery ? `{
             let at = data.now;
-            const ${native.tradeLayout === 34 ? 'To' : native.tradeLayout === 33 ? 'Po' : native.tradeLayout === 32 ? 'Eo' : native.tradeLayout === 31 ? 'Uo' : native.tradeLayout === 30 ? 'Ko' : native.tradeLayout === 29 ? 'Fn' : native.tradeLayout === 28 ? '_n' : [25, 26, 27].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
+            const ${native.tradeLayout === 35 ? 'Po' : native.tradeLayout === 34 ? 'To' : native.tradeLayout === 33 ? 'Po' : native.tradeLayout === 32 ? 'Eo' : native.tradeLayout === 31 ? 'Uo' : native.tradeLayout === 30 ? 'Ko' : native.tradeLayout === 29 ? 'Fn' : native.tradeLayout === 28 ? '_n' : [25, 26, 27].includes(native.tradeLayout) ? 'zn' : native.tradeLayout === 23 ? 'Dn' : native.tradeLayout === 21 ? 'In' : [19, 20, 22, 24].includes(native.tradeLayout) ? 'Ln' : 'qn'} = {now: () => at};
             class Date extends globalThis.Date {
                 constructor(...args) { super(...(args.length ? args : [at])); }
                 static now() { return at; }
@@ -15969,9 +15974,21 @@
                 return draw(options);
             };
         }` : boardSource;
-        const post = source.indexOf('.WORLD_TRADE?.ON&&' + ((['bs', 'cs'].includes(scope) || (scope === 'Es' && source.includes('...a.KALOS'))) ? 'a' : ['Rs', 'Es', 'Os', 'As', 'hs', 'ds'].includes(scope) ? 't' : scope) + '.WorldTrade');
+        const post = source.indexOf('.WORLD_TRADE?.ON&&' + ((['bs', 'cs', 'vs'].includes(scope) || (scope === 'Es' && source.includes('...a.KALOS'))) ? 'a' : ['Rs', 'Es', 'Os', 'As', 'hs', 'ds'].includes(scope) ? 't' : scope) + '.WorldTrade');
         if (post < 0) throw Error('找不到交换结算规则。');
-        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 34 ? [
+        const [clock, trade, resolve, roll, settle] = native.tradeLayout === 35 ? [
+            'Po', 'qe', 'settleWorld',
+            section('he=()=>a.Clock?.steady?.()', ',pt=()=>!!Mt.WORLD_TRADE', post) + ',' +
+                section('h=C=>{let Re=2166136261;', 'const We=()=>Array.isArray(fe.S.worldOuts)', post),
+            [
+                section('const ba=(C,Re=he())=>{Ee(C,Re)', 'async function Sa(', post),
+                'const fe=a.Game,An=0,' + section('je=C=>fe.regionOfDex(C)', ',Qe=C=>!!a.CONFIG.SOLO', post) + ';',
+                'const ' + section('me=()=>fe.pension().mons.map(C=>C.mon)', ',xt=C=>me().includes(C)', post) + ';',
+                section('function Hs(C){const Re=new Set([...fe.S.mons', 'const Fs=()=>`pokecatch-trades-sp-', post),
+                section('const _a=new Map;function Ia(C)', 'function wn(C,Re)', post),
+                'function settleWorld(C,Re){' + section('ba(C,Re),C.want===An&&C.anyId', 'const Tt=C.want===An?C.anyId:C.want', post) + '}',
+            ].join('\n'),
+        ] : native.tradeLayout === 34 ? [
             'To', 'De', 'settleWorld',
             section('ge=()=>a.Clock?.steady?.()', ',mt=()=>!!vt.WORLD_TRADE', post) + ',' +
                 section('h=C=>{let Re=2166136261;', 'const Ge=()=>Array.isArray(me.S.worldOuts)', post),
@@ -17627,7 +17644,7 @@
             if (rank !== old[2] || level < old[0]) {state.skipped++; continue;}
             let delta = xp - old[1];
             if (level !== old[0]) {
-                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
+                if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(frame.build) || prev.build !== frame.build || prev.scale !== frame.scale) {
                     state.skipped++;
                     continue;
                 }
@@ -18005,7 +18022,7 @@
         return result.value;
     }
     function* shinyReportSteps(bundle, names, save, now, build) {
-        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
+        if (!['c66a5bfb29', '4953f74968', 'dcec7d513c', '69ed3ef602', '9cd34683c1', 'cd5ebdd3b7', '60316f0bbb', '443c0fff1a', 'a01ad7ce1a', 'ce02d6d06a', 'a363c68c60', '1d3b846904', 'a8d6877e98', 'a1d85fb417', '279cf4dacc', '95b6422fe0', 'b24eef4629', '5af94fde34', 'f69a4c4cb9', '6dc1e3bcd9'].includes(build)) throw Error('当前版本的进化条件尚未核对。');
         if (!Number.isInteger(save.adv?.unlocked) || !save.dex) throw Error('请先进入冒险并保存。');
         const {data:common, tables} = pcCatalogue(bundle, build);
         const regions = common.story.REGIONS.map(r => save.travel?.to?.includes(r.key) ? {...r, open:true} : r);
